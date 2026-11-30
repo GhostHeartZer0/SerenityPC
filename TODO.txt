@@ -1,7 +1,7 @@
 # SerenityPC TODO List
 
 Needs Fixing:
-- (None currently pending for v1.8.0 - all items resolved and verified)
+- [ ] Human verification (Legacy): Spot-check `Settings -> Inference` (`KV / Context Auto-Scaling` vs `Overfill Behavior` labels/tooltips) and live oversized-prompt recovery on `sm_86`/Legacy hardware.
 
 Completed Log: (Verify)
 - History Turn Deduplication & Merging (`main.py`, `System/tests/test_security_hardening.py`):

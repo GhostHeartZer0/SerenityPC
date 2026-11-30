@@ -395,6 +395,7 @@ def open_settings_window(app, is_generating=None):
             "repeat_mode_var": tk.StringVar(value=app.config.get("repeat_detection_mode", "lazy")),
             "ratio_var": tk.IntVar(value=app.config.get("max_token_ratio", 4)),
             "overfill_behavior_var": tk.StringVar(value=app.config.get("overfill_behavior_mode", app.config.get("budget_recovery_mode", "wrapup"))),
+            "ctx_auto_scale_var": tk.StringVar(value=app.config.get("ctx_auto_scale_mode", "step_up")),
             "halt_behavior_var": tk.StringVar(value=app.config.get("halt_behavior_mode", "off")),
             "stream_var": tk.StringVar(value=app.state.get("streaming_mode", "Buffered")),
             "v_behavior": tk.StringVar(value=app.state.get("deep_cook_behavior", "oneshot")),
@@ -745,6 +746,11 @@ def open_settings_window(app, is_generating=None):
             app.config["format_prompts_markdown"] = vars_dict["format_prompts_var"].get()
             app.config["overfill_behavior_mode"] = vars_dict["overfill_behavior_var"].get()
             app.config["budget_recovery_mode"] = vars_dict["overfill_behavior_var"].get()
+            if "ctx_auto_scale_var" in vars_dict:
+                new_scale_mode = vars_dict["ctx_auto_scale_var"].get()
+                app.config["ctx_auto_scale_mode"] = new_scale_mode
+                if str(new_scale_mode).lower().strip() in ("off", "manual") and hasattr(app, "session_context_overrides") and isinstance(app.session_context_overrides, dict):
+                    app.session_context_overrides.clear()
             app.config["halt_behavior_mode"] = vars_dict["halt_behavior_var"].get()
             app.config["monitor_graph_mode"] = vars_dict["monitor_graph_var"].get()
             app.config["show_tooltips"] = vars_dict["show_tooltips_var"].get()
@@ -785,7 +791,14 @@ def open_settings_window(app, is_generating=None):
                 try: app.gpu_layer_config[t] = int(e.get())
                 except: pass
             for t, e in ctx_ents.items():
-                try: app.context_size_config[t] = int(e.get())
+                try:
+                    new_ctx_val = int(e.get())
+                    old_ctx_val = app.context_size_config.get(t)
+                    app.context_size_config[t] = new_ctx_val
+                    if old_ctx_val != new_ctx_val and hasattr(app, "session_context_overrides") and isinstance(app.session_context_overrides, dict):
+                        app.session_context_overrides.pop(t, None)
+                        if t == getattr(app, "current_model_tier", None) and getattr(app, "kv_manager", None) is not None:
+                            app.kv_manager.set_max_context(new_ctx_val)
                 except: pass
             for t, e in n_batch_ents.items():
                 try: app.n_batch_config[t] = int(e.get())
@@ -972,6 +985,11 @@ def open_settings_window(app, is_generating=None):
                 if "overfill_behavior_var" in vars_dict:
                     app.config["overfill_behavior_mode"] = vars_dict["overfill_behavior_var"].get()
                     app.config["budget_recovery_mode"] = vars_dict["overfill_behavior_var"].get()
+                if "ctx_auto_scale_var" in vars_dict:
+                    new_scale_mode = vars_dict["ctx_auto_scale_var"].get()
+                    app.config["ctx_auto_scale_mode"] = new_scale_mode
+                    if str(new_scale_mode).lower().strip() in ("off", "manual") and hasattr(app, "session_context_overrides") and isinstance(app.session_context_overrides, dict):
+                        app.session_context_overrides.clear()
                 if "halt_behavior_var" in vars_dict:
                     app.config["halt_behavior_mode"] = vars_dict["halt_behavior_var"].get()
                 if "reasoning_var" in vars_dict:

@@ -21,6 +21,8 @@
 ## Current Version:
 
 ### Version 1.8.0
+- **Context Window Overflow Elimination & KV / Context Auto-Scaling Port (`System/kv_manager.py`, `main.py`, `System/settings_tabs.py`, `System/settings_ui.py`, `System/tests/test_context_and_scroll.py`)**:
+  - Ported live model tokenizer hook, non-mutating `KVManager.clamp_messages_to_window` / `clamp_string_to_window` (preserving `system` and `assistant.tool_calls` + `tool` pairs), `_auto_scale_context_as_needed` (with OOM rollback & `llama_model_n_ctx_train` cap), `_open_guarded_chat_stream` / `_open_guarded_raw_stream` across all completion paths, and clarified `KV / Context Auto-Scaling (Input Window n_ctx)` vs `Overfill Behavior (Output Token Limit)` settings UI while preserving `sm_86` Legacy hardware guards.
 - **Wringer Max Guard, Top-5 Leaderboards, History Deduplication & Thought Log Snippets (`benchmarks/wringer/Wringer.py`, `benchmarks/wringer/analyze.py`, `System/kv_manager.py`, `System/vault_manager.py`, `System/tool_registry.py`, `System/orchestration_manager.py`, `main.py`, `System/tests/test_security_hardening.py`)**:
   - Wringer Max-Token Continuation Guard: Implemented multi-pass continuation guard in `Wringer.py` prompting the model to resume seamlessly when reaching or nearing (>= 90%) max output tokens.
   - Per-Level Top-5 Highscore Leaderboards: Implemented score percentage and decode speed (t/s) Top-5 leaderboards per Level with persistence in `wringer_highscores.json` and ranking analysis in `analyze.py`.

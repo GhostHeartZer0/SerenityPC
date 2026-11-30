@@ -208,6 +208,7 @@ def build_models_tab(parent, app, win, vars_dict, generation_sensitive_widgets):
         bind_entry_limit(ctx_ents[key], max_len=8)
         ctx_ents[key].insert(0, str(app.context_size_config.get(key, 4096)))
         ctx_ents[key].pack(side=tk.LEFT, padx=2)
+        ToolTip(ctx_ents[key], "Persistent base KV context window (n_ctx) for this tier. Editing clears any temporary session auto-scale override.", app=app)
         generation_sensitive_widgets.append(ctx_ents[key])
 
         tk.Label(r1b, text="Batch:", bg=THEME["bg_color"], fg=THEME["fg_color"]).pack(side=tk.LEFT, padx=(4, 0))
@@ -465,21 +466,32 @@ def build_inference_tab(parent, app, win, vars_dict):
 
     radio_groups = []
 
-    def _make_push_radios(p, title, tooltip, var, options, width=10):
+    def _make_push_radios(p, title, tooltip, var, options, width=10, subtitle=None):
         lbl = tk.Label(p, text=title, bg=THEME["bg_color"], fg=THEME["electric_blue"], font=app.fonts["ui_label"])
         lbl.pack(anchor="w", pady=(6, 1))
         ToolTip(lbl, tooltip, app=app)
+        if subtitle:
+            sub_lbl = tk.Label(
+                p, text=subtitle, bg=THEME["bg_color"],
+                fg=THEME.get("dim_fg", "#8899aa"), font=app.fonts["ui_small"],
+                wraplength=430, justify=tk.LEFT
+            )
+            sub_lbl.pack(anchor="w", pady=(0, 2))
         row_f = tk.Frame(p, bg=THEME["bg_color"])
         row_f.pack(anchor="w", pady=(0, 4))
         rbs = []
         for opt in options:
-            val, disp = (opt, opt) if isinstance(opt, str) else opt
+            if isinstance(opt, tuple):
+                val, disp = opt[0], opt[1]
+                opt_tip = opt[2] if len(opt) > 2 and opt[2] else f"Select {disp}."
+            else:
+                val, disp, opt_tip = opt, opt, f"Select {opt}."
             rb = tk.Radiobutton(row_f, text=str(disp), variable=var, value=val, indicatoron=False,
                                 bg=THEME["widget_bg_color"], fg=THEME["fg_color"], selectcolor=THEME["electric_blue"],
                                 activebackground=THEME["electric_blue"], activeforeground="#000000",
                                 font=app.fonts["ui_small"], width=width)
             rb.pack(side=tk.LEFT, padx=2, pady=1)
-            ToolTip(rb, f"Select {disp}.", app=app)
+            ToolTip(rb, opt_tip, app=app)
             rbs.append((rb, val))
         bind_radio_contrast(var, rbs)
         radio_groups.append(rbs)
@@ -498,12 +510,45 @@ def build_inference_tab(parent, app, win, vars_dict):
     # 4. Response Headroom (ctx/N)
     _make_push_radios(col1, "Response Headroom (ctx/N):", "Maximum token generation headroom relative to context.", vars_dict["ratio_var"], [(16, "U-Fast (16)"), (8, "Fast (8)"), (4, "Balanced (4)"), (2, "Deep (2)")], width=11)
 
-    # 5. Overfill Behavior (Natural context budget limit reached)
+    # 5. Overfill Behavior (Natural output token budget limit reached)
     overfill_var = vars_dict.get("overfill_behavior_var", vars_dict.get("budget_recovery_var"))
     if overfill_var is None:
         overfill_var = tk.StringVar(value=getattr(app, "config", {}).get("overfill_behavior_mode", "wrapup"))
         vars_dict["overfill_behavior_var"] = overfill_var
-    _make_push_radios(col1, "Overfill Behavior (Token Limit):", "Action taken when token context budget limit is reached naturally.", overfill_var, ["off", "respond", "wrapup", "autocont"], width=9)
+    _make_push_radios(
+        col1,
+        "Overfill Behavior (Output Token Limit):",
+        "What happens mid-response when generated output reaches max_tokens / Response Headroom. Does NOT resize the KV context window.",
+        overfill_var,
+        [
+            ("off", "off", "Stop immediately when generated output hits max_tokens."),
+            ("respond", "respond", "Prompt model to deliver the final answer immediately on output limit."),
+            ("wrapup", "wrapup", "Ask model to concisely wrap up remaining thoughts on output limit."),
+            ("autocont", "autocont", "Automatically continue generation across turns on output limit."),
+        ],
+        width=9,
+    )
+
+    # 5b. Context Auto-Scaling (KV Cache Window Overflow Behavior)
+    ctx_scale_var = vars_dict.get("ctx_auto_scale_var")
+    if ctx_scale_var is None:
+        ctx_scale_var = tk.StringVar(value=getattr(app, "config", {}).get("ctx_auto_scale_mode", "step_up"))
+        vars_dict["ctx_auto_scale_var"] = ctx_scale_var
+    _make_push_radios(
+        col1,
+        "KV / Context Auto-Scaling (Input Window n_ctx):",
+        "Session-only runtime scaling of the model's KV cache (n_ctx) when prompt + history nears capacity. If capped or Off, Serenity trims/clamps safely so inference never fails.",
+        ctx_scale_var,
+        [
+            ("step_up", "Step-Up (+15%)", "Step-Up (+15% headroom): Reloads model to the next KV ladder rung (4k→6k→8k→12k→16k→24k→32k→…→262k) with extra room for follow-up turns. Session-only; resets on restart."),
+            ("2x", "Double (2x)", "Double (2x): Doubles current n_ctx (snapped to KV ladder) on overflow to minimize model reloads during long chats or tool chains. Session-only."),
+            ("fit", "Tight Fit", "Tight Fit (Min VRAM): Reloads to the smallest KV ladder step that fits this turn (+5% margin) to conserve VRAM. Session-only."),
+            ("ask", "Ask First", "Ask Before Reload: Prompts with token count and target n_ctx before reloading. Declining safely prunes/truncates the prompt to fit current n_ctx."),
+            ("off", "Off (Prune)", "Off / Fixed n_ctx: Never reloads KV cache; keeps the Context Size from Models & Params and automatically prunes/truncates oversized prompts or history to fit."),
+        ],
+        width=11,
+        subtitle="Session-only n_ctx expansion when prompt + history nears KV capacity (auto-trims to fit if capped or Off).",
+    )
 
     # 6. Halt Options (Clicking Halt button behavior)
     halt_var = vars_dict.get("halt_behavior_var")

@@ -524,6 +524,7 @@ class ChatbotApp:
         self.context_size_config["high"] = 262144
         self.context_size_config["secret"] = 131072
         self.context_size_config["vision_video_deep"] = 16384
+        self.session_context_overrides: Dict[str, int] = {}
         
         self.kv_manager = None
         self.vault_manager = VaultManager(
@@ -1327,33 +1328,337 @@ class ChatbotApp:
         btn.pack(side=side, **pack_opts)
         return btn
 
-    def _expand_context_config(self, tier, required_ctx):
+    def _get_effective_context_size(self, tier: Optional[str] = None, level: Optional[int] = None) -> int:
+        """Returns session-overridden runtime context size if dynamically scaled, else base config."""
+        t = tier or getattr(self, "current_model_tier", None) or "low"
+        overrides = getattr(self, "session_context_overrides", None)
+        if isinstance(overrides, dict) and t in overrides and overrides[t] > 0:
+            return int(overrides[t])
+        lvl = level if level is not None else getattr(self, "active_persona_level", 3)
+        default_ctx = 2048 if t == "deep_cook" else (8192 if str(t).startswith("vision_") else CONTEXT_SIZE_MAP.get(lvl, 4096))
+        return int(self.context_size_config.get(t, default_ctx))
+
+    def _expand_context_config(self, tier, required_ctx, persist=False):
         """
-        Dynamically adjusts context_size_config in config.json to prevent OOM
-        or truncation on high-res multimodal tasks.
+        Dynamically adjusts context window in session runtime (or config.json if persist=True)
+        to prevent OOM or truncation on high-res multimodal or large context tasks.
         """
-        if self.context_size_config.get(tier, 0) >= required_ctx:
+        cur_eff = self._get_effective_context_size(tier)
+        if cur_eff >= required_ctx:
             return
 
-        print(f"[CONFIG] Expanding context for {tier}: {self.context_size_config.get(tier)} -> {required_ctx}")
+        if not hasattr(self, "session_context_overrides") or not isinstance(self.session_context_overrides, dict):
+            self.session_context_overrides = {}
+        print(f"[CTX AUTO-SCALE] Expanding session context for {tier}: {cur_eff} -> {required_ctx}")
+        self.session_context_overrides[tier] = int(required_ctx)
+        if getattr(self, "kv_manager", None) is not None:
+            self.kv_manager.set_max_context(int(required_ctx))
+
+        if not persist:
+            return
+
         self.context_size_config[tier] = required_ctx
-        
-        # PERSIST TO DISK
         try:
             config_data = {}
             if os.path.exists(self.config_file):
                 with open(self.config_file, 'r') as f: config_data = json.load(f)
-            
             if "context_size_config" not in config_data:
                 config_data["context_size_config"] = {}
-            
             config_data["context_size_config"][tier] = required_ctx
-            
             with open(self.config_file, 'w') as f:
                 json.dump(config_data, f, indent=4)
             print(f"[CONFIG] Updated {self.config_file} with new context budget.")
         except Exception as e:
             print(f"[CONFIG] Failed to persist expanded context: {e}")
+
+    def _get_loaded_model_n_ctx(self, tier: Optional[str] = None, level: Optional[int] = None) -> int:
+        """Returns live loaded model n_ctx() if available, else effective configured context size."""
+        mdl = getattr(self, "model", None)
+        if mdl is not None:
+            try:
+                val = mdl.n_ctx() if hasattr(mdl, "n_ctx") and callable(mdl.n_ctx) else int(getattr(mdl, "_n_ctx", 0) or 0)
+                if isinstance(val, int) and val > 0:
+                    return val
+            except Exception:
+                pass
+        return self._get_effective_context_size(tier, level)
+
+    def _get_model_max_ctx_cap(self) -> int:
+        """Queries GGUF training context ceiling via llama_model_n_ctx_train, capped at 262144."""
+        mdl = getattr(self, "model", None)
+        if LIBRARIES_LOADED and mdl is not None:
+            try:
+                inner = getattr(mdl, "model", None)
+                if inner is not None and hasattr(lcpp, "llama_model_n_ctx_train"):
+                    train_ctx = lcpp.llama_model_n_ctx_train(inner)
+                    if isinstance(train_ctx, int) and train_ctx >= 2048:
+                        return min(262144, train_ctx)
+            except Exception:
+                pass
+        return 262144
+
+    @staticmethod
+    def _get_model_tokenize_fn_for(mdl: Any) -> Optional[Any]:
+        """Returns a safe `str -> int` token counter for a loaded Llama model, else None."""
+        if mdl is None or not callable(getattr(mdl, "tokenize", None)):
+            return None
+        try:
+            probe = mdl.tokenize(b"ok", add_bos=False)
+            if not isinstance(probe, (list, tuple)) or (probe and not isinstance(probe[0], int)):
+                return None
+        except Exception:
+            return None
+        def _count_tokens(text: str) -> int:
+            if not text:
+                return 0
+            return len(mdl.tokenize(text.encode("utf-8", errors="replace"), add_bos=False))
+        return _count_tokens
+
+    def _get_model_tokenize_fn(self) -> Optional[Any]:
+        return ChatbotApp._get_model_tokenize_fn_for(getattr(self, "model", None))
+
+    @staticmethod
+    def _is_ctx_overflow_error(err: Exception) -> Tuple[bool, int, int]:
+        """Detects context-window overflow exceptions and extracts (requested_tokens, window_tokens)."""
+        err_low = str(err or "").lower()
+        is_ctx = any(
+            k in err_low
+            for k in ("exceed context window", "exceeds n_ctx", "requested tokens", "context window of")
+        ) or ("kv_cache" in err_low and any(w in err_low for w in ("exceed", "full", "slot")))
+        if not is_ctx:
+            return False, 0, 0
+        m_req = re.search(r"requested tokens\s*\((\d+)\)", err_low)
+        m_win = re.search(r"context window of\s*(\d+)", err_low)
+        return True, (int(m_req.group(1)) if m_req else 0), (int(m_win.group(1)) if m_win else 0)
+
+    def _auto_scale_context_as_needed(self, required_tokens: int, tier: Optional[str] = None, level: Optional[int] = None) -> bool:
+        """
+        Evaluates whether `required_tokens` exceeds the loaded KV cache capacity (`n_ctx`),
+        and handles scaling according to `ctx_auto_scale_mode` ('step_up', '2x', 'fit', 'ask', 'off').
+        Performs a session-only synchronous model reload with OOM rollback if scaling is approved.
+        """
+        t = tier or getattr(self, "current_model_tier", None) or "low"
+        lvl = int(level if level is not None else getattr(self, "active_persona_level", 3))
+        if "diffusion" in (getattr(self, "model_path", "") or "").lower():
+            return False
+
+        loaded_ctx = ChatbotApp._get_loaded_model_n_ctx(self, t, lvl)
+        if required_tokens <= int(loaded_ctx * 0.9):
+            return False
+
+        mode = str(self.config.get("ctx_auto_scale_mode", "step_up") or "step_up").lower().strip()
+        if mode in ("off", "manual"):
+            warn_msg = f"[CTX OVERFLOW] Prompt (~{required_tokens} tok) > KV window ({loaded_ctx} tok). Auto-Scaling is OFF — pruning/clamping to fit."
+            print(warn_msg)
+            if hasattr(self, "process_queue") and self.process_queue:
+                self.process_queue.put({"status": "diag_log_update", "content": warn_msg})
+                self.process_queue.put({"status": "thinking_status", "content": f"⚠ KV Cache Full ({loaded_ctx} ctx) — Clamping to fit"})
+            return False
+
+        calc_mode = "step_up" if mode == "ask" else mode
+        if calc_mode == "fit":
+            headroom_req = int(required_tokens * 1.05)
+        elif calc_mode == "2x":
+            headroom_req = int(required_tokens * 1.15)
+        else:
+            headroom_req = max(int(required_tokens * 1.15), required_tokens + (2048 if loaded_ctx >= 16384 else 0))
+
+        max_cap = ChatbotApp._get_model_max_ctx_cap(self)
+        new_ctx = KVManager.compute_scaled_context(loaded_ctx, headroom_req, mode=calc_mode, max_cap=max_cap)
+        if new_ctx <= loaded_ctx:
+            return False
+
+        if mode == "ask":
+            approved = [False]
+            ask_ev = threading.Event()
+            def _prompt_user():
+                try:
+                    ans = messagebox.askyesno(
+                        "KV Cache Context Auto-Scale",
+                        f"Current prompt & history (~{required_tokens} tokens) exceeds the active KV cache window ({loaded_ctx} tokens).\n\n"
+                        f"Scale session context window to {new_ctx} tokens and reload {t.upper()}?",
+                        parent=self.root if (getattr(self, "root", None) and self.root.winfo_exists()) else None
+                    )
+                    approved[0] = bool(ans)
+                except Exception:
+                    approved[0] = False
+                finally:
+                    ask_ev.set()
+
+            if getattr(self, "root", None) and hasattr(self.root, "after"):
+                try:
+                    self.root.after(0, _prompt_user)
+                    ask_ev.wait(timeout=60.0)
+                except Exception:
+                    approved[0] = False
+            if not approved[0]:
+                decline_msg = f"[CTX AUTO-SCALE] User declined scaling {loaded_ctx} -> {new_ctx}. Clamping prompt to fit {loaded_ctx}."
+                print(decline_msg)
+                if hasattr(self, "process_queue") and self.process_queue:
+                    self.process_queue.put({"status": "diag_log_update", "content": decline_msg})
+                return False
+
+        scale_msg = f"[CTX AUTO-SCALE] Mode '{mode.upper()}': Scaling {t.upper()} KV cache {loaded_ctx} -> {new_ctx} tokens (needed ~{required_tokens})..."
+        print(scale_msg)
+        if hasattr(self, "process_queue") and self.process_queue:
+            self.process_queue.put({"status": "diag_log_update", "content": scale_msg})
+            self.process_queue.put({"status": "thinking_status", "content": f"Auto-Scaling KV Cache ({loaded_ctx} → {new_ctx})..."})
+
+        overrides = getattr(self, "session_context_overrides", None)
+        had_prev = isinstance(overrides, dict) and t in overrides
+        prev_val = overrides.get(t) if had_prev else None
+        self._expand_context_config(t, new_ctx, persist=False)
+
+        if getattr(self, "model", None) is not None and getattr(self, "model_path", None) and os.path.exists(str(self.model_path)):
+            try:
+                if "model" in getattr(self, "__dict__", {}):
+                    del self.model
+                self.model = None
+                import gc
+                gc.collect()
+                if TORCH_AVAILABLE and torch is not None and torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+                reloaded = self._load_model_worker(lvl, t, is_subagent_swap=True)
+                if reloaded is not None:
+                    self.model = reloaded
+                    if getattr(self, "kv_manager", None) is not None:
+                        self.kv_manager.set_max_context(new_ctx)
+                        self.kv_manager.set_tokenizer(ChatbotApp._get_model_tokenize_fn(self))
+                    if hasattr(self, "process_queue") and self.process_queue:
+                        self.process_queue.put({"status": "diag_log_update", "content": f"[CTX AUTO-SCALE] Reloaded {t.upper()} with n_ctx={new_ctx}."})
+                    return True
+                raise RuntimeError(f"Reload at n_ctx={new_ctx} returned None")
+            except Exception as sc_err:
+                print(f"[CTX AUTO-SCALE ERROR] Dynamic reload at n_ctx={new_ctx} failed ({sc_err}); rolling back to {loaded_ctx}...")
+                if isinstance(getattr(self, "session_context_overrides", None), dict):
+                    if had_prev:
+                        self.session_context_overrides[t] = prev_val
+                    else:
+                        self.session_context_overrides.pop(t, None)
+                if getattr(self, "kv_manager", None) is not None:
+                    self.kv_manager.set_max_context(loaded_ctx)
+                try:
+                    fallback_model = self._load_model_worker(lvl, t, is_subagent_swap=True)
+                    if fallback_model is not None:
+                        self.model = fallback_model
+                        if getattr(self, "kv_manager", None) is not None:
+                            self.kv_manager.set_tokenizer(ChatbotApp._get_model_tokenize_fn(self))
+                except Exception as rb_err:
+                    print(f"[CTX AUTO-SCALE ROLLBACK ERROR] Failed restoring n_ctx={loaded_ctx}: {rb_err}")
+                if hasattr(self, "process_queue") and self.process_queue:
+                    self.process_queue.put({"status": "diag_log_update", "content": f"[CTX AUTO-SCALE] Reload at n_ctx={new_ctx} failed; restored n_ctx={loaded_ctx} and clamping prompt to fit."})
+                return False
+        return True
+
+    def _open_guarded_chat_stream(
+        self,
+        msgs: List[Dict[str, Any]],
+        params: Dict[str, Any],
+        tier: Optional[str] = None,
+        level: Optional[int] = None,
+        reserve_tokens: int = 512,
+    ):
+        """
+        Opens a streaming chat completion after proactively auto-scaling/clamping `msgs` to `n_ctx`
+        and eagerly pulling the first chunk so lazy llama_cpp ValueError overflows are caught,
+        auto-scaled or clamped, and retried transparently.
+        """
+        import itertools
+        t = tier or getattr(self, "current_model_tier", None) or "low"
+        lvl = int(level if level is not None else getattr(self, "active_persona_level", 3))
+        is_diffusion = "diffusion" in (getattr(self, "model_path", "") or "").lower()
+        tok_fn = self._get_model_tokenize_fn()
+
+        safe_msgs = msgs
+        if not is_diffusion:
+            est_needed = 64 + sum(KVManager._estimate_message_tokens(m, tok_fn) for m in msgs) + reserve_tokens
+            if self._auto_scale_context_as_needed(est_needed, tier=t, level=lvl):
+                tok_fn = self._get_model_tokenize_fn()
+            cur_ctx = self._get_loaded_model_n_ctx(t, lvl)
+            safe_msgs = KVManager.clamp_messages_to_window(msgs, cur_ctx, reserve_tokens=reserve_tokens, tokenize_fn=tok_fn)
+
+        call_params = dict(params or {})
+        call_params["stream"] = True
+
+        for attempt in range(3):
+            try:
+                raw_iter = iter(self.model.create_chat_completion(messages=safe_msgs, **call_params))
+                first_chunk = next(raw_iter)
+                return itertools.chain([first_chunk], raw_iter), safe_msgs
+            except StopIteration:
+                return iter(()), safe_msgs
+            except Exception as prefill_err:
+                is_ctx, req_tok, win_tok = self._is_ctx_overflow_error(prefill_err)
+                if is_ctx and attempt < 2:
+                    cur_ctx = win_tok if win_tok > 0 else self._get_loaded_model_n_ctx(t, lvl)
+                    target_needed = (req_tok if req_tok > 0 else cur_ctx + 4096) + reserve_tokens
+                    self._auto_scale_context_as_needed(target_needed, tier=t, level=lvl)
+                    tok_fn = self._get_model_tokenize_fn()
+                    cur_ctx = self._get_loaded_model_n_ctx(t, lvl)
+                    if req_tok >= cur_ctx and req_tok > 0:
+                        safety_scale = max(0.15, min(0.88, ((cur_ctx - reserve_tokens) / req_tok) * 0.90))
+                    else:
+                        safety_scale = max(0.25, 0.85 * (0.75 ** attempt))
+                    safe_msgs = KVManager.clamp_messages_to_window(
+                        msgs, cur_ctx, reserve_tokens=reserve_tokens, tokenize_fn=tok_fn, safety_scale=safety_scale
+                    )
+                    if hasattr(self, "process_queue") and self.process_queue:
+                        self.process_queue.put({"status": "diag_log_update", "content": f"[CTX GUARD] Clamped prompt to fit n_ctx={cur_ctx} (attempt {attempt + 1})."})
+                    continue
+                if getattr(self.model, "draft_model", None) is not None:
+                    print(f"[ENGINE] Drafter error ({prefill_err}). Detaching draft model and retrying...")
+                    self.model.draft_model = None
+                    continue
+                if hasattr(self.model, "disable_mtp_decode") and not getattr(self.model, "disable_mtp_decode", False):
+                    print(f"[ENGINE] MTP error during init ({prefill_err}). Disabling MTP decode and retrying...")
+                    self.model.disable_mtp_decode = True
+                    continue
+                raise prefill_err
+
+    def _open_guarded_raw_stream(
+        self,
+        prompt_str: str,
+        params: Dict[str, Any],
+        tier: Optional[str] = None,
+        level: Optional[int] = None,
+        reserve_tokens: int = 512,
+    ):
+        """Context-guarded wrapper for raw string `self.model(prompt, ...)` streaming calls."""
+        import itertools
+        t = tier or getattr(self, "current_model_tier", None) or "low"
+        lvl = int(level if level is not None else getattr(self, "active_persona_level", 3))
+        tok_fn = self._get_model_tokenize_fn()
+
+        cur_ctx = self._get_loaded_model_n_ctx(t, lvl)
+        est_needed = KVManager._count_text_tokens(prompt_str, tok_fn, chars_per_tok=3) + reserve_tokens
+        if self._auto_scale_context_as_needed(est_needed, tier=t, level=lvl):
+            tok_fn = self._get_model_tokenize_fn()
+            cur_ctx = self._get_loaded_model_n_ctx(t, lvl)
+        safe_prompt = KVManager.clamp_string_to_window(prompt_str, cur_ctx, reserve_tokens=reserve_tokens, tokenize_fn=tok_fn)
+
+        call_params = {k: v for k, v in dict(params or {}).items() if k != "chat_template_kwargs"}
+        call_params["stream"] = True
+
+        for attempt in range(3):
+            try:
+                raw_iter = iter(self.model(safe_prompt, echo=False, **call_params))
+                first_chunk = next(raw_iter)
+                return itertools.chain([first_chunk], raw_iter), safe_prompt
+            except StopIteration:
+                return iter(()), safe_prompt
+            except Exception as prefill_err:
+                is_ctx, req_tok, win_tok = self._is_ctx_overflow_error(prefill_err)
+                if is_ctx and attempt < 2:
+                    cur_ctx = win_tok if win_tok > 0 else self._get_loaded_model_n_ctx(t, lvl)
+                    self._auto_scale_context_as_needed((req_tok or cur_ctx + 4096) + reserve_tokens, tier=t, level=lvl)
+                    tok_fn = self._get_model_tokenize_fn()
+                    cur_ctx = self._get_loaded_model_n_ctx(t, lvl)
+                    safety_scale = max(0.15, min(0.88, ((cur_ctx - reserve_tokens) / max(1, req_tok)) * 0.90)) if req_tok >= cur_ctx else max(0.25, 0.85 * (0.75 ** attempt))
+                    safe_prompt = KVManager.clamp_string_to_window(
+                        prompt_str, cur_ctx, reserve_tokens=reserve_tokens, tokenize_fn=tok_fn, safety_scale=safety_scale
+                    )
+                    continue
+                raise prefill_err
 
     def _determine_tier(self):
         if self.root is None: return
@@ -3354,6 +3659,13 @@ class ChatbotApp:
         soft_clear = False
         if self.model and getattr(self, "model_path", None) == path and target_tier not in ("transcendent", "Live"):
             soft_clear = True
+            try:
+                loaded_ctx = self._get_loaded_model_n_ctx(target_tier)
+                desired_ctx = self._get_effective_context_size(target_tier, level)
+                if loaded_ctx > 0 and desired_ctx > 0 and loaded_ctx != desired_ctx:
+                    soft_clear = False
+            except Exception:
+                pass
             if SYSTEM_MONITOR_LOADED and getattr(self, "gpu_handle", None):
                 try:
                     mem = nvidia_ml.nvmlDeviceGetMemoryInfo(self.gpu_handle)
@@ -3462,6 +3774,13 @@ class ChatbotApp:
         soft_clear = False
         if self.model and getattr(self, "model_path", None) == path and target_tier not in ("transcendent", "Live"):
             soft_clear = True
+            try:
+                loaded_ctx = self._get_loaded_model_n_ctx(target_tier)
+                desired_ctx = self._get_effective_context_size(target_tier, level)
+                if loaded_ctx > 0 and desired_ctx > 0 and loaded_ctx != desired_ctx:
+                    soft_clear = False
+            except Exception:
+                pass
             if SYSTEM_MONITOR_LOADED and getattr(self, "gpu_handle", None):
                 try:
                     mem = nvidia_ml.nvmlDeviceGetMemoryInfo(self.gpu_handle)
@@ -3996,19 +4315,19 @@ class ChatbotApp:
         
         # Deep cook is a special operational mode, not a standard level
         if tier == "deep_cook":
-            params_specs["n_ctx"] = self.context_size_config.get(tier, 2048) 
+            params_specs["n_ctx"] = self._get_effective_context_size(tier, level)
             params_specs["n_gpu_layers"] = 15
             params_specs["extra_args"]["flash_attn"] = True
         elif tier.startswith("vision_"):
             # Context Expansion: Pull from user settings or fallback to 8192
-            params_specs["n_ctx"] = self.context_size_config.get(tier, 8192)
+            params_specs["n_ctx"] = self._get_effective_context_size(tier, level)
             # APEX SOLO PROJECTOR: Force 0 layers for LLM to reserve VRAM solo for mmproj
             # This ensures the 1.5GB 'Landing Zone' is maintained.
             params_specs["n_gpu_layers"] = 0 
             params_specs["extra_args"]["flash_attn"] = True
         else:
             # Pull directly from configuration maps or overrides
-            params_specs["n_ctx"] = self.context_size_config.get(tier, CONTEXT_SIZE_MAP.get(level, 4096))
+            params_specs["n_ctx"] = self._get_effective_context_size(tier, level)
             
             # Dynamic n_ctx scaling based on HardwareProfile (only for standard tiers)
             ram_gb = HardwareProfile.get_total_ram_gb()
@@ -4645,6 +4964,8 @@ class ChatbotApp:
 
             self._cached_chat_handler = chat_handler
             self._ensure_model_chat_format(model)
+            if getattr(self, "kv_manager", None) is not None:
+                self.kv_manager.set_tokenizer(ChatbotApp._get_model_tokenize_fn_for(model))
 
             if is_subagent_swap:
                 return model
@@ -4931,16 +5252,33 @@ class ChatbotApp:
             if self.config.get("history_usage", "all") == "off":
                 temp_messages = [temp_messages[-1]]
 
+            # Dynamic KV Cache / Context Window Auto-Scaling Check (Before Pruning)
+            if not is_diffusion:
+                tok_fn = self._get_model_tokenize_fn()
+                sys_tok_est = KVManager._count_text_tokens(str(sys_content), tok_fn, chars_per_tok=3)
+                msg_tok_est = 64 + sum(KVManager._estimate_message_tokens(m, tok_fn) for m in temp_messages)
+                total_needed_tokens = sys_tok_est + msg_tok_est + 512
+                if self._auto_scale_context_as_needed(total_needed_tokens, tier=self.current_model_tier, level=self.active_persona_level):
+                    params = self._get_inference_params(temp_messages)
+                    if is_gemma and "<turn|>" not in params.get("stop", []):
+                        params.setdefault("stop", []).append("<turn|>")
+
             # TriAttention KV Pruning
             if is_diffusion:
                 # Diffusion architectures allocate massive contiguous ubatches. Limit history strictly.
                 processed_msgs = temp_messages[-6:]
             elif self.kv_manager and TRI_ATTENTION_ENABLED:
-                processed_msgs = self.kv_manager.enforce_kv_budget(temp_messages)
+                cur_kv_cap = self._get_loaded_model_n_ctx(self.current_model_tier, self.active_persona_level)
+                sys_reserve = KVManager._count_text_tokens(str(sys_content), self._get_model_tokenize_fn(), chars_per_tok=3) + 512
+                self.kv_manager.set_max_context(max(1024, cur_kv_cap - sys_reserve))
+                try:
+                    processed_msgs = self.kv_manager.enforce_kv_budget(temp_messages)
+                finally:
+                    self.kv_manager.set_max_context(cur_kv_cap)
             else:
                 # Token-budgeted fallback: Preserve as much full session history as context headroom permits
                 ctx_tier = self.current_model_tier or "low"
-                ctx_limit = self.context_size_config.get(ctx_tier, 32768)
+                ctx_limit = self._get_effective_context_size(ctx_tier, self.active_persona_level)
                 budget_tokens = int(ctx_limit * 0.9)
                 accumulated = 0
                 fitting_msgs = []
@@ -5039,7 +5377,9 @@ class ChatbotApp:
             token_count = 0
 
             self._ensure_model_chat_format(self.model)
-            gen_iterator = self.model.create_chat_completion(messages=msgs, **params, stream=True)
+            gen_iterator, msgs = self._open_guarded_chat_stream(
+                msgs, params, tier=self.current_model_tier, level=self.active_persona_level
+            )
             for chunk in gen_iterator:
                 if self.stop_process.is_set(): break
                 if "content" in chunk["choices"][0]["delta"]:
@@ -5311,7 +5651,9 @@ class ChatbotApp:
                 
                 msgs = [{"role": "system", "content": sys_msg}, {"role": "user", "content": prompt}]
                 self._ensure_model_chat_format(self.model)
-                stream = self.model.create_chat_completion(messages=msgs, stream=True, **params)
+                stream, msgs = self._open_guarded_chat_stream(
+                    msgs, params, tier=self.current_model_tier, level=self.active_persona_level
+                )
                 
                 if ctype:
                     self.process_queue.put({
@@ -7676,13 +8018,14 @@ class ChatbotApp:
                         if self.model_path and "muse" in self.model_path.lower() and "glimmer" in self.model_path.lower():
                             r_str = self.config.get("muse_reasoning_strength", "xhigh")
                             if r_str != "off": sys_prompt += f"\nReasoning strength: {r_str}"
-                        stream = self.model.create_chat_completion(
-                            messages=[
+                        stream, _ = self._open_guarded_chat_stream(
+                            [
                                 {"role": "system", "content": sys_prompt},
                                 {"role": "user", "content": prompt_content}
                             ],
-                            **self._get_inference_params(),
-                            stream=True
+                            self._get_inference_params(),
+                            tier=self.current_model_tier,
+                            level=self.active_persona_level,
                         )
                         
                         final_analysis = ""
@@ -7802,13 +8145,14 @@ class ChatbotApp:
                         if self.model_path and "muse" in self.model_path.lower() and "glimmer" in self.model_path.lower():
                             r_str = self.config.get("muse_reasoning_strength", "xhigh")
                             if r_str != "off": sys_prompt += f"\nReasoning strength: {r_str}"
-                        stream = self.model.create_chat_completion(
-                            messages=[
+                        stream, _ = self._open_guarded_chat_stream(
+                            [
                                 {"role": "system", "content": sys_prompt},
                                 {"role": "user", "content": prompt_content}
                             ],
-                            **self._get_inference_params(),
-                            stream=True
+                            self._get_inference_params(),
+                            tier=self.current_model_tier,
+                            level=self.active_persona_level,
                         )
                         
                         final_analysis = ""
@@ -9652,6 +9996,8 @@ class ChatbotApp:
             self.config["overfill_behavior_mode"] = self.config.get("budget_recovery_mode", "wrapup")
         if "budget_recovery_mode" not in self.config:
             self.config["budget_recovery_mode"] = self.config["overfill_behavior_mode"]
+        if "ctx_auto_scale_mode" not in self.config:
+            self.config["ctx_auto_scale_mode"] = "step_up"
         if "halt_behavior_mode" not in self.config:
             self.config["halt_behavior_mode"] = "off"
         if "history_mode" not in self.config:
@@ -10064,6 +10410,7 @@ class ChatbotApp:
             'format_prompts_markdown': bool(self.config.get("format_prompts_markdown", False)),
             'overfill_behavior_mode': self.config.get("overfill_behavior_mode", "wrapup"),
             'budget_recovery_mode': self.config.get("budget_recovery_mode", "wrapup"),
+            'ctx_auto_scale_mode': self.config.get("ctx_auto_scale_mode", "step_up"),
             'halt_behavior_mode': self.config.get("halt_behavior_mode", "off"),
             'history_mode': self.config.get("history_mode", "Keyword"),
             'turbovec_mode': self.config.get("turbovec_mode", "fallback"),
@@ -10180,7 +10527,7 @@ class ChatbotApp:
         }
         
         # Dynamic Max Tokens (Context Headroom Management)
-        ctx = self.context_size_config.get(tier, 4096)
+        ctx = self._get_effective_context_size(tier, getattr(self, "active_persona_level", 3))
         if "max_tokens" in self.config and self.config.get("max_tokens"):
             calculated_max = int(self.config["max_tokens"])
         else:
@@ -10283,7 +10630,9 @@ class ChatbotApp:
         try:
             if isinstance(prompt_or_msgs, str):
                 # Raw Completion Path
-                gen = self.model(prompt_or_msgs, echo=False, **safe_params)
+                gen, _ = self._open_guarded_raw_stream(
+                    prompt_or_msgs, safe_params, tier=self.current_model_tier, level=self.active_persona_level
+                )
                 for chunk in gen:
                     if self.stop_process.is_set(): break
                     token = chunk["choices"][0]["text"]
@@ -10293,7 +10642,9 @@ class ChatbotApp:
             else:
                 # Chat Completion Path
                 self._ensure_model_chat_format(self.model)
-                gen = self.model.create_chat_completion(messages=prompt_or_msgs, **safe_params)
+                gen, _ = self._open_guarded_chat_stream(
+                    prompt_or_msgs, safe_params, tier=self.current_model_tier, level=self.active_persona_level
+                )
                 for chunk in gen:
                     if self.stop_process.is_set(): break
                     if "content" in chunk["choices"][0]["delta"]:
