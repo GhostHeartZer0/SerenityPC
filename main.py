@@ -1569,6 +1569,12 @@ class ChatbotApp:
         is_diffusion = "diffusion" in (getattr(self, "model_path", "") or "").lower()
         tok_fn = self._get_model_tokenize_fn()
 
+        if getattr(self, "model", None) is None:
+            if getattr(self, "model_path", None) and os.path.exists(str(self.model_path)) and hasattr(self, "model_swap_synchronous"):
+                self.model_swap_synchronous(target_level=lvl, target_tier=t)
+            if getattr(self, "model", None) is None:
+                raise RuntimeError(f"No active model loaded for tier '{t}' (model reload or subagent swap failed; check VRAM/Logs).")
+
         safe_msgs = msgs
         if not is_diffusion:
             est_needed = 64 + sum(KVManager._estimate_message_tokens(m, tok_fn) for m in msgs) + reserve_tokens
@@ -1628,6 +1634,12 @@ class ChatbotApp:
         t = tier or getattr(self, "current_model_tier", None) or "low"
         lvl = int(level if level is not None else getattr(self, "active_persona_level", 3))
         tok_fn = self._get_model_tokenize_fn()
+
+        if getattr(self, "model", None) is None:
+            if getattr(self, "model_path", None) and os.path.exists(str(self.model_path)) and hasattr(self, "model_swap_synchronous"):
+                self.model_swap_synchronous(target_level=lvl, target_tier=t)
+            if getattr(self, "model", None) is None:
+                raise RuntimeError(f"No active model loaded for tier '{t}' (model reload or subagent swap failed; check VRAM/Logs).")
 
         cur_ctx = self._get_loaded_model_n_ctx(t, lvl)
         est_needed = KVManager._count_text_tokens(prompt_str, tok_fn, chars_per_tok=3) + reserve_tokens
@@ -4874,11 +4886,11 @@ class ChatbotApp:
                         print(f"[APEX] VRAM floor breached ({free_mb:.0f}MB < 500MB). Self-healing...")
                         current_offset = self.state.get("vram_layer_offset", 0)
                         self.state["vram_layer_offset"] = current_offset - 1
-                        # Re-initialization
-                        # Change the re-initialization delay from 0 to 2000ms
-                        print(f"[APEX] VRAM floor breached. Cooling down before retry...")
-                        self.root.after(2000, lambda *args: self.model_swap(target_tier=self.current_model_tier))
-                        return
+                        if not is_subagent_swap:
+                            print(f"[APEX] VRAM floor breached. Cooling down before retry...")
+                            self.root.after(2000, lambda *args: self.model_swap(target_tier=self.current_model_tier))
+                            return
+                        print(f"[APEX] VRAM floor tight during sync/subagent load; keeping loaded model with reduced layer offset for next swap.")
                 except Exception as e:
                     print(f"[APEX] VRAM Floor Check Failed: {e}")
 
@@ -5107,6 +5119,8 @@ class ChatbotApp:
                             sys_content += f"\n\n{del_res['compiled_briefing']}\n[DIRECTIVE]: Synthesize the above subagent findings into your direct final response. Deliver the full solution now."
                     except Exception as e:
                         print(f"[DELEGATION WARNING] Delegation pipeline execution error: {e}")
+                    if self.model is None and hasattr(self, "model_swap_synchronous"):
+                        self.model_swap_synchronous(target_level=self.active_persona_level, target_tier=self.current_model_tier)
 
             # Concise Keyword / History Lookups in Backend Thought Log (not entire history files!)
             if self.config.get("history_usage", "all") != "off" and getattr(self, "turbo_vec", None):

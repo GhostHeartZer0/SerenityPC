@@ -201,5 +201,53 @@ class TestContextAndScroll(unittest.TestCase):
             self.assertEqual(dummy.kv_manager.max_context_tokens, 4096)
             self.assertEqual(load_calls, [8192, 4096])
 
+    def test_open_guarded_chat_stream_recovers_when_model_is_none(self):
+        """Verify _open_guarded_chat_stream recovers via model_swap_synchronous or raises clear RuntimeError."""
+        import tempfile
+        from main import ChatbotApp
+
+        with tempfile.NamedTemporaryFile(suffix=".gguf") as tmp:
+            class _RecoveredLlama:
+                def n_ctx(self):
+                    return 32768
+                def create_chat_completion(self, messages, **kwargs):
+                    yield {"choices": [{"delta": {"content": "Recovered after swap."}}]}
+
+            dummy = type("DummyApp", (), {
+                "current_model_tier": "transcendent",
+                "active_persona_level": 6,
+                "context_size_config": {"transcendent": 32768},
+                "session_context_overrides": {},
+                "config": {"ctx_auto_scale_mode": "fit"},
+                "model": None,
+                "model_path": tmp.name,
+                "kv_manager": None,
+                "process_queue": None,
+            })()
+            dummy._get_effective_context_size = lambda tier=None, level=None: ChatbotApp._get_effective_context_size(dummy, tier, level)
+            dummy._get_loaded_model_n_ctx = lambda tier=None, level=None: ChatbotApp._get_loaded_model_n_ctx(dummy, tier, level)
+            dummy._get_model_max_ctx_cap = lambda: 262144
+            dummy._get_model_tokenize_fn = lambda: None
+            dummy._expand_context_config = lambda tier, req, persist=False: ChatbotApp._expand_context_config(dummy, tier, req, persist)
+            dummy._is_ctx_overflow_error = ChatbotApp._is_ctx_overflow_error
+            dummy._auto_scale_context_as_needed = lambda req, tier=None, level=None: ChatbotApp._auto_scale_context_as_needed(dummy, req, tier, level)
+
+            def _swap_ok(target_level=None, target_tier=None):
+                dummy.model = _RecoveredLlama()
+                return True
+
+            dummy.model_swap_synchronous = _swap_ok
+            stream, _ = ChatbotApp._open_guarded_chat_stream(
+                dummy, [{"role": "user", "content": "hi"}], {"max_tokens": 512}, tier="transcendent", level=6
+            )
+            self.assertEqual(next(stream)["choices"][0]["delta"]["content"], "Recovered after swap.")
+
+            dummy.model = None
+            dummy.model_swap_synchronous = lambda target_level=None, target_tier=None: False
+            with self.assertRaises(RuntimeError):
+                ChatbotApp._open_guarded_chat_stream(
+                    dummy, [{"role": "user", "content": "hi"}], {"max_tokens": 512}, tier="transcendent", level=6
+                )
+
 if __name__ == "__main__":
     unittest.main()
