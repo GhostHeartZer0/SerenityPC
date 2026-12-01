@@ -100,6 +100,7 @@ class GemmaToolRegistry:
         "create_gif": "generate_video",
         "create_video": "generate_video",
         "make_gif": "generate_video",
+        "circuit_sandbox": "exact_circuit_sandbox",
     }
 
     DEFAULT_TOOLS = [
@@ -378,6 +379,42 @@ class GemmaToolRegistry:
                         "required": ["command"]
                     }
                 }
+            },
+            {
+                "function": {
+                    "name": "delegate_subtask",
+                    "description": (
+                        "Invokes a specialized Serenity subagent as a tool and returns its verified output. "
+                        "Lvl 1=Speedy Auditor, Lvl 2=Helper/Searcher (pass clean search_query), "
+                        "Lvl 3=Collaborator (forest-for-trees categorization), Lvl 4=Confidant (tone/subtext), "
+                        "Lvl 5=The Brains (first-principles math/logic), Lvl 6=Serenity Prime (Executive Integrator, Lvl 7 only)."
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "subagent_level": {"type": "integer", "description": "Target subagent level (1-5 for Lvl 6; 1-6 for Lvl 7)."},
+                            "task_description": {"type": "string", "description": "Concrete objective for the subagent."},
+                            "search_query": {"type": "string", "description": "Optional clean, entity-rich search query when calling Lvl 2."},
+                            "context_slice": {"type": "string", "description": "Optional focused excerpt of relevant context (keep concise)."}
+                        },
+                        "required": ["subagent_level", "task_description"]
+                    }
+                }
+            },
+            {
+                "function": {
+                    "name": "exact_circuit_sandbox",
+                    "description": "Evaluates an exact Boolean circuit expression over variables x0..x{n_vars-1} using bitwise/Boolean operators (&, |, ^, ~) and returns its truth table, minterms, gate count, and optional target verification. Never pass '...' placeholders.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "expr": {"type": "string", "description": "Explicit Boolean expression using x0..x{n_vars-1} and &, |, ^, ~, parentheses, 0, 1."},
+                            "n_vars": {"type": "integer", "description": "Number of Boolean input variables (1 to 10, default 4)."},
+                            "target_hex_or_bits": {"type": "string", "description": "Optional expected truth-table bitstring (length 2^n_vars) or hex string (e.g. '0x6') to verify exact equivalence."}
+                        },
+                        "required": ["expr"]
+                    }
+                }
             }
     ]
 
@@ -570,9 +607,152 @@ class GemmaToolRegistry:
 
         @self.registry.register("delegate_subtask")
         def handle_delegate_subtask(args: Dict[str, Any]) -> str:
-            subagent_lvl = args.get("subagent_level", 2)
-            task_desc = args.get("task_description", "")
+            try:
+                subagent_lvl = int(args.get("subagent_level", 2))
+            except (TypeError, ValueError):
+                return "ERROR: 'subagent_level' must be an integer (1-5 for Lvl 6; 1-6 for Lvl 7)."
+            task_desc = str(args.get("task_description", "")).strip()
+            search_q = str(args.get("search_query", "")).strip()
+            ctx_slice = str(args.get("context_slice", "")).strip()
+            orch = getattr(self.app, "orchestration_manager", None) if self.app else None
+            orch_lvl = int(getattr(self.app, "active_persona_level", 6)) if self.app else 6
+            max_sub = 5 if orch_lvl == 6 else 6
+            if subagent_lvl < 1 or subagent_lvl > max_sub:
+                return f"ERROR: 'subagent_level'={subagent_lvl} out of range (1..{max_sub} for Lvl {orch_lvl})."
+            if orch and hasattr(orch, "run_subagent"):
+                res = orch.run_subagent(
+                    orchestrator_level=orch_lvl,
+                    subagent_level=subagent_lvl,
+                    task_description=task_desc,
+                    context_slice=ctx_slice,
+                    search_query=search_q,
+                    params={},
+                )
+                return f"[SUBAGENT LVL {subagent_lvl} DISPATCH]\n{res.get('output', '')}"
             return f"[SUBAGENT LVL {subagent_lvl} DISPATCH]: Task '{task_desc}' received and queued for handoff."
+
+        @self.registry.register("exact_circuit_sandbox")
+        def handle_exact_circuit_sandbox(args: Any) -> str:
+            if not isinstance(args, dict):
+                args = {"expr": args}
+            try:
+                n_vars = int(args.get("n_vars", 4) or 4)
+            except (TypeError, ValueError):
+                return "ERROR: 'n_vars' must be an integer between 1 and 10."
+            if n_vars < 1 or n_vars > 10:
+                return f"ERROR: 'n_vars'={n_vars} out of range (1..10)."
+
+            expr = args.get("expr", Ellipsis if not args else "")
+            try:
+                from System.exact_circuit_sandbox_guard import validate_circuit_expression_boundary
+            except ImportError:
+                from exact_circuit_sandbox_guard import validate_circuit_expression_boundary
+
+            guard_err = validate_circuit_expression_boundary(expr, n_vars=n_vars)
+            if guard_err:
+                return guard_err
+
+            expr_str = str(expr or "").strip()
+            if not expr_str:
+                return (
+                    f"ERROR: Empty 'expr'. Pass an explicit Boolean expression "
+                    f"using variables x0..x{n_vars - 1} and operators &, |, ^, ~."
+                )
+            if len(expr_str) > 512:
+                return "ERROR: 'expr' exceeds 512 character limit."
+
+            try:
+                tree = ast.parse(expr_str, mode="eval")
+            except SyntaxError as se:
+                return f"ERROR: Invalid Boolean expression syntax ({se.msg}). Use x0..x{n_vars - 1} and &, |, ^, ~."
+            if sum(1 for _ in ast.walk(tree)) > 128:
+                return "ERROR: 'expr' AST exceeds 128 node limit."
+
+            valid_vars = {f"x{i}": i for i in range(n_vars)}
+            gate_count = [0]
+
+            def _eval_node(node: ast.AST, env: Tuple[int, ...]) -> int:
+                if isinstance(node, ast.Expression):
+                    return _eval_node(node.body, env)
+                if isinstance(node, ast.Name):
+                    if node.id not in valid_vars:
+                        raise ValueError(f"Unknown variable '{node.id}'. Allowed: x0..x{n_vars - 1}.")
+                    return env[valid_vars[node.id]]
+                if isinstance(node, ast.Constant):
+                    if node.value in (0, 1, True, False):
+                        return int(bool(node.value))
+                    raise ValueError(f"Unsupported constant {node.value!r}. Use 0 or 1.")
+                if isinstance(node, ast.UnaryOp):
+                    if isinstance(node.op, (ast.Invert, ast.Not)):
+                        gate_count[0] += 1
+                        return 1 ^ _eval_node(node.operand, env)
+                    raise ValueError(f"Unsupported unary operator {type(node.op).__name__}.")
+                if isinstance(node, ast.BinOp):
+                    gate_count[0] += 1
+                    lv = _eval_node(node.left, env)
+                    rv = _eval_node(node.right, env)
+                    if isinstance(node.op, ast.BitAnd):
+                        return lv & rv
+                    if isinstance(node.op, ast.BitOr):
+                        return lv | rv
+                    if isinstance(node.op, ast.BitXor):
+                        return lv ^ rv
+                    raise ValueError(f"Unsupported binary operator {type(node.op).__name__}. Use &, |, ^.")
+                if isinstance(node, ast.BoolOp):
+                    vals = [_eval_node(v, env) for v in node.values]
+                    gate_count[0] += max(1, len(vals) - 1)
+                    if isinstance(node.op, ast.And):
+                        return int(all(vals))
+                    if isinstance(node.op, ast.Or):
+                        return int(any(vals))
+                    raise ValueError(f"Unsupported bool operator {type(node.op).__name__}.")
+                raise ValueError(f"Unsupported syntax node {type(node).__name__}.")
+
+            bits = []
+            minterms = []
+            try:
+                for row in range(1 << n_vars):
+                    env = tuple((row >> (n_vars - 1 - i)) & 1 for i in range(n_vars))
+                    out = _eval_node(tree, env)
+                    bits.append("1" if out else "0")
+                    if out:
+                        minterms.append(row)
+            except ValueError as ve:
+                return f"ERROR: {ve}"
+
+            bitstr = "".join(bits)
+            hex_val = hex(int(bitstr, 2))
+            lines = [
+                f"expr: {expr_str}",
+                f"n_vars: {n_vars} (x0=MSB .. x{n_vars - 1}=LSB)",
+                f"gates: {gate_count[0] // (1 << n_vars)}",
+                f"truth_table_bits: {bitstr}",
+                f"truth_table_hex: {hex_val}",
+                f"minterms ({len(minterms)}/{1 << n_vars}): {minterms[:32]}{'...' if len(minterms) > 32 else ''}",
+            ]
+
+            target = str(args.get("target_hex_or_bits", "") or "").strip()
+            if target:
+                t_bits = None
+                if target.lower().startswith("0x"):
+                    try:
+                        t_bits = bin(int(target, 16))[2:].zfill(1 << n_vars)
+                    except ValueError:
+                        t_bits = None
+                else:
+                    t_bits = target
+                if not t_bits or len(t_bits) != (1 << n_vars) or any(c not in "01" for c in t_bits):
+                    lines.append(f"target_check: INVALID target '{target}' (expected {1 << n_vars} bits or hex)")
+                else:
+                    matched = (bitstr == t_bits)
+                    lines.append(f"target_match: {matched}")
+                    if not matched:
+                        for idx, (a, b) in enumerate(zip(bitstr, t_bits)):
+                            if a != b:
+                                vec = tuple((idx >> (n_vars - 1 - i)) & 1 for i in range(n_vars))
+                                lines.append(f"first_mismatch: row={idx} inputs={vec} got={a} expected={b}")
+                                break
+            return "\n".join(lines)
 
         @self.registry.register("generate_image")
         def handle_generate_image(args: Any) -> str:
@@ -1470,6 +1650,96 @@ class GemmaToolRegistry:
                 text,
             )
 
+        def _extract_balanced_span(text: str, open_idx: int, open_ch: str, close_ch: str) -> int:
+            """Returns index right after matching close_ch (respecting quotes, escapes, and <|"|>), or -1."""
+            depth = 0
+            i = open_idx
+            n = len(text)
+            in_gemma_str = False
+            str_delim = ""
+            while i < n:
+                if in_gemma_str:
+                    end_g = text.find('<|"|>', i)
+                    if end_g == -1:
+                        return -1
+                    i = end_g + 5
+                    in_gemma_str = False
+                    continue
+                if str_delim:
+                    if text[i] == "\\":
+                        i += 2
+                        continue
+                    if text.startswith(str_delim, i):
+                        i += len(str_delim)
+                        str_delim = ""
+                        continue
+                    i += 1
+                    continue
+                if text.startswith('<|"|>', i):
+                    in_gemma_str = True
+                    i += 5
+                    continue
+                if text.startswith('"""', i) or text.startswith("'''", i):
+                    str_delim = text[i:i + 3]
+                    i += 3
+                    continue
+                ch = text[i]
+                if ch in ('"', "'"):
+                    str_delim = ch
+                    i += 1
+                    continue
+                if ch == open_ch:
+                    depth += 1
+                elif ch == close_ch:
+                    depth -= 1
+                    if depth == 0:
+                        return i + 1
+                i += 1
+            return -1
+
+        def _extract_call_args_from_ast(call_node: ast.Call, resolved_name: str) -> Dict[str, Any]:
+            parsed_args: Dict[str, Any] = {}
+            schema_props = schema_props_map.get(resolved_name, [])
+            for idx, pos_arg in enumerate(call_node.args):
+                try:
+                    val = ast.literal_eval(pos_arg)
+                    key = schema_props[idx] if idx < len(schema_props) else f"arg_{idx}"
+                    parsed_args[key] = val
+                except Exception:
+                    pass
+            for kw in call_node.keywords:
+                if kw.arg:
+                    try:
+                        parsed_args[kw.arg] = ast.literal_eval(kw.value)
+                    except Exception:
+                        pass
+            return parsed_args
+
+        def _walk_calls_postorder(node: ast.AST, out_calls: List[Tuple[str, Dict[str, Any]]]) -> None:
+            for child in ast.iter_child_nodes(node):
+                _walk_calls_postorder(child, out_calls)
+            if isinstance(node, ast.Call):
+                func_name = None
+                if isinstance(node.func, ast.Name):
+                    func_name = node.func.id
+                elif isinstance(node.func, ast.Attribute):
+                    func_name = node.func.attr
+                resolved = _resolve_name(func_name)
+                if resolved:
+                    out_calls.append((resolved, _extract_call_args_from_ast(node, resolved)))
+
+        def _try_parse_ast_src(src: str, mode: str = "exec") -> Optional[ast.AST]:
+            for candidate_src in (
+                src,
+                re.sub(r'\\(?![\\\'"abfnrtvoxuU0-7])', r'\\\\', src),
+                re.sub(r'\\(?![\\\'"])', r'\\\\', src),
+            ):
+                try:
+                    return ast.parse(candidate_src, mode=mode)
+                except SyntaxError:
+                    continue
+            return None
+
         # 1. AST parser for Python-style code blocks or direct invocations
         candidates = re.findall(r"```(?:python|py|tool_call)?\s*(.*?)\s*```", model_output, flags=re.DOTALL)
         if not candidates:
@@ -1477,44 +1747,11 @@ class GemmaToolRegistry:
 
         for block in candidates:
             block_src = block.strip()
-            try:
-                tree = ast.parse(block_src, mode="exec")
-            except SyntaxError:
-                try:
-                    tree = ast.parse(re.sub(r'\\(?![\\\'"abfnrtvoxuU0-7])', r'\\\\', block_src), mode="exec")
-                except SyntaxError:
-                    try:
-                        tree = ast.parse(re.sub(r'\\(?![\\\'"])', r'\\\\', block_src), mode="exec")
-                    except SyntaxError:
-                        continue
-
-            for node in ast.walk(tree):
-                if isinstance(node, ast.Call):
-                    func_name = None
-                    if isinstance(node.func, ast.Name):
-                        func_name = node.func.id
-                    elif isinstance(node.func, ast.Attribute):
-                        func_name = node.func.attr
-                    resolved = _resolve_name(func_name)
-                    if not resolved:
-                        continue
-
-                    parsed_args: Dict[str, Any] = {}
-                    schema_props = schema_props_map.get(resolved, [])
-                    for idx, pos_arg in enumerate(node.args):
-                        try:
-                            val = ast.literal_eval(pos_arg)
-                            key = schema_props[idx] if idx < len(schema_props) else f"arg_{idx}"
-                            parsed_args[key] = val
-                        except Exception:
-                            pass
-                    for kw in node.keywords:
-                        if kw.arg:
-                            try:
-                                parsed_args[kw.arg] = ast.literal_eval(kw.value)
-                            except Exception:
-                                pass
-                    calls.append((resolved, parsed_args))
+            if not block_src:
+                continue
+            tree = _try_parse_ast_src(block_src, mode="exec")
+            if tree is not None:
+                _walk_calls_postorder(tree, calls)
 
         if calls:
             return calls
@@ -1613,30 +1850,48 @@ class GemmaToolRegistry:
 
         # 5. Mistral / Olmo / JSON array / dict within [TOOL_CALLS] or <tool_call> or <function_calls> or text
         json_containers = []
-        mistral_m = re.search(r'\[TOOL_CALLS\]\s*(\[[\s\S]*?\]|\{[\s\S]*?\})', model_output)
-        if mistral_m:
-            json_containers.append(mistral_m.group(1))
-        for tc_m in re.finditer(r'<tool_call>\s*(\{[\s\S]*?\}|\[[\s\S]*?\])\s*<\/tool_call>', model_output, re.IGNORECASE):
-            json_containers.append(tc_m.group(1))
+        for mistral_m in re.finditer(r'\[TOOL_CALLS\]\s*', model_output):
+            j_start = mistral_m.end()
+            if j_start < len(model_output) and model_output[j_start] in ("[", "{"):
+                open_c = model_output[j_start]
+                close_c = "]" if open_c == "[" else "}"
+                j_end = _extract_balanced_span(model_output, j_start, open_c, close_c)
+                if j_end != -1:
+                    json_containers.append(model_output[j_start:j_end])
+        for tc_m in re.finditer(r'<tool_call>\s*([\s\S]*?)\s*<\/tool_call>', model_output, re.IGNORECASE):
+            tc_inner = tc_m.group(1).strip()
+            if tc_inner.startswith(("{", "[")):
+                json_containers.append(tc_inner)
         for fc_m in re.finditer(r'<function_calls?>\s*([\s\S]*?)\s*<\/function_calls?>', model_output, re.IGNORECASE):
             raw = fc_m.group(1).strip()
             if raw.startswith("[") or raw.startswith("{"):
                 json_containers.append(raw)
             else:
-                for sub_fc in re.finditer(r'<function_call>\s*(\{[\s\S]*?\})\s*<\/function_call>', raw, re.IGNORECASE):
-                    json_containers.append(sub_fc.group(1))
+                for sub_fc in re.finditer(r'<function_call>\s*([\s\S]*?)\s*<\/function_call>', raw, re.IGNORECASE):
+                    if sub_fc.group(1).strip().startswith("{"):
+                        json_containers.append(sub_fc.group(1).strip())
 
-        # Check tag calls: <ctrl42>call:name{...} / <|tool_call>call:name{path:"C:\..."}
-        for call_m in re.finditer(
-            r'(?:<ctrl42>call:|<\|tool_call>call:|<\|tool_call\|>call:|<\|tool>call:|call:|action:|<(?:channel\|)?(?:execute_tool|executetool)>)\s*([\w_]+)\s*\{(.*?)\}(?:<\/(?:execute_tool|executetool)>)?',
-            model_output,
-            re.DOTALL | re.IGNORECASE
-        ):
+        # Check tag calls with balanced braces: <ctrl42>call:name{...} / <|tool_call>call:name{path:"C:\..."}
+        tag_prefix_re = re.compile(
+            r'(?:<ctrl42>call:|<\|tool_call>call:|<\|tool_call\|>call:|<\|tool>call:|call:|action:|<(?:channel\|)?(?:execute_tool|executetool)>)\s*([\w_]+)\s*\{',
+            re.DOTALL | re.IGNORECASE,
+        )
+        scan_pos = 0
+        while scan_pos < len(model_output):
+            call_m = tag_prefix_re.search(model_output, scan_pos)
+            if not call_m:
+                break
+            brace_open = call_m.end() - 1
+            brace_end = _extract_balanced_span(model_output, brace_open, "{", "}")
+            if brace_end == -1:
+                scan_pos = call_m.end()
+                continue
+            scan_pos = brace_end
             raw_fn = call_m.group(1).strip()
             resolved = _resolve_name(raw_fn)
             if not resolved:
                 continue
-            raw_orig = call_m.group(2).strip()
+            raw_orig = model_output[brace_open + 1 : brace_end - 1].strip()
             if '<|"|>' in raw_orig:
                 raw_orig = re.sub(
                     r'<\|"\|>(.*?)<\|"\|>',
@@ -1692,7 +1947,12 @@ class GemmaToolRegistry:
                                 except Exception:
                                     v = raw_v
                             parsed_args[k] = v
-            calls.append((resolved, parsed_args if isinstance(parsed_args, dict) else {}))
+            if not isinstance(parsed_args, dict):
+                if raw_inner.strip() in ("...", "…") or parsed_args == {Ellipsis}:
+                    parsed_args = {"expr": "..."}
+                else:
+                    parsed_args = {}
+            calls.append((resolved, parsed_args))
 
         if calls:
             return calls
@@ -1784,28 +2044,35 @@ class GemmaToolRegistry:
                 calls.append((resolved, args_data))
 
         if not calls and valid_names:
-            # Inline prose-embedded PTC fallback (e.g. "Here is info: send_peer_message()")
+            # Multi-line / nested-paren prose-embedded PTC fallback (e.g. prose + multiple tool calls)
             names_pat = "|".join(sorted((re.escape(n) for n in valid_names | set(alias_map.keys())), key=len, reverse=True))
-            for pm in re.finditer(rf'\b({names_pat})\s*\(([^()\n]*)\)', model_output, re.DOTALL | re.IGNORECASE):
+            py_call_re = re.compile(rf'(?<![.\w])({names_pat})\s*\(', re.IGNORECASE)
+            py_pos = 0
+            while py_pos < len(model_output):
+                pm = py_call_re.search(model_output, py_pos)
+                if not pm:
+                    break
+                # Skip Python 'def func_name(' stub definitions
+                prefix_line = model_output[max(0, pm.start() - 12):pm.start()]
+                if re.search(r'\bdef\s+$', prefix_line):
+                    py_pos = pm.end()
+                    continue
+                paren_open = pm.end() - 1
+                paren_end = _extract_balanced_span(model_output, paren_open, "(", ")")
+                if paren_end == -1:
+                    py_pos = pm.end()
+                    continue
+                py_pos = paren_end
                 resolved = _resolve_name(pm.group(1))
                 if not resolved:
                     continue
-                raw_args = pm.group(2).strip()
-                parsed_inline: Dict[str, Any] = {}
-                if raw_args:
-                    try:
-                        expr = ast.parse(f"{resolved}({raw_args})", mode="eval")
-                        if isinstance(expr.body, ast.Call):
-                            schema_props = schema_props_map.get(resolved, [])
-                            for idx, pos_arg in enumerate(expr.body.args):
-                                key = schema_props[idx] if idx < len(schema_props) else f"arg_{idx}"
-                                parsed_inline[key] = ast.literal_eval(pos_arg)
-                            for kw in expr.body.keywords:
-                                if kw.arg:
-                                    parsed_inline[kw.arg] = ast.literal_eval(kw.value)
-                    except Exception:
-                        pass
-                calls.append((resolved, parsed_inline))
+                raw_args = model_output[paren_open + 1 : paren_end - 1].strip()
+                if not raw_args:
+                    calls.append((resolved, {}))
+                    continue
+                expr = _try_parse_ast_src(f"{resolved}({raw_args})", mode="eval")
+                if expr is not None and isinstance(getattr(expr, "body", None), ast.Call):
+                    _walk_calls_postorder(expr.body, calls)
 
         return calls
 
@@ -1822,7 +2089,7 @@ class GemmaToolRegistry:
         except Exception as e:
             return f"Notice: Tool '{call_name}' execution encountered an issue ({str(e)}). Please answer using available knowledge."
 
-    def get_definitions(self, level: int = 1) -> List[Dict[str, Any]]:
+    def get_definitions(self, level: int = 1, user_query: Optional[str] = None) -> List[Dict[str, Any]]:
         """Returns tool definitions permitted for the current persona level and offline state."""
         if level < 2:
             return []
@@ -1834,33 +2101,69 @@ class GemmaToolRegistry:
         if is_offline:
             base_tools = [t for t in base_tools if t["function"]["name"] not in ("web_search",)]
 
-        allowed_names = {
-            "get_system_stats",
-            "control_rgb",
-            "generate_image",
-            "generate_video",
-            "read_file",
-            "read_file_range",
-            "write_file",
-            "list_directory",
-            "organize_files",
-            "control_serenitydev",
-            "run_terminal_command",
-            "send_peer_message",
-            "send_peer_mail",
-            "check_serenity_mailbox",
-            "manage_quarantine_mail",
-            "share_chat_with_peer",
-            "pair_serenity_peer",
-            "delegate_to_serenitydev",
-        }
+        is_true_signal = (
+            level == 7
+            and user_query is not None
+            and self.app is not None
+            and str(getattr(self.app, "config", {}).get("cecilia_delegation_mode", "")).lower().strip() == "true_signal"
+        )
+
+        if is_true_signal:
+            uq = str(user_query)
+            allowed_names = {
+                "read_file",
+                "read_file_range",
+                "write_file",
+                "list_directory",
+                "organize_files",
+                "run_terminal_command",
+                "exact_circuit_sandbox",
+            }
+            if re.search(r'(?i)\b(?:peer|mail|inbox|outbox|quarantine|friend|invite|share chat|p2p)\b', uq):
+                allowed_names.update({
+                    "send_peer_message", "send_peer_mail", "check_serenity_mailbox",
+                    "manage_quarantine_mail", "share_chat_with_peer", "pair_serenity_peer",
+                })
+            if re.search(r'(?i)\b(?:rgb|lighting|led|glow)\b', uq):
+                allowed_names.add("control_rgb")
+            if re.search(r'(?i)\b(?:serenitydev|mcp)\b', uq):
+                allowed_names.update({"control_serenitydev", "delegate_to_serenitydev"})
+            if re.search(r'(?i)\b(?:image|picture|photo|draw|diagram|gif|video|animate|render)\b', uq):
+                allowed_names.update({"generate_image", "generate_video"})
+            if re.search(r'(?i)\b(?:cpu|gpu|vram|ram|utilization|system stats|hardware|temp)\b', uq):
+                allowed_names.add("get_system_stats")
+        else:
+            allowed_names = {
+                "get_system_stats",
+                "control_rgb",
+                "generate_image",
+                "generate_video",
+                "read_file",
+                "read_file_range",
+                "write_file",
+                "list_directory",
+                "organize_files",
+                "control_serenitydev",
+                "run_terminal_command",
+                "exact_circuit_sandbox",
+                "send_peer_message",
+                "send_peer_mail",
+                "check_serenity_mailbox",
+                "manage_quarantine_mail",
+                "share_chat_with_peer",
+                "pair_serenity_peer",
+                "delegate_to_serenitydev",
+            }
         if not is_offline:
             allowed_names.add("web_search")
+        if level >= 6 and (not self.app or self.app.config.get("delegation_enabled", True)):
+            if level == 6 or self.app.config.get("cecilia_delegation_mode", "shadow_wizard") == "shadow_wizard":
+                allowed_names.add("delegate_subtask")
         return [t for t in base_tools if t["function"]["name"] in allowed_names]
 
-    def get_python_stubs(self, level: int = 1) -> str:
+    def get_python_stubs(self, level: int = 1, user_query: Optional[str] = None) -> str:
         """Generates typed Python function stubs for Programmatic Tool Calling (PTC - arXiv:2608.06370v1)."""
-        tools = self.get_definitions(level)
+        tools = self.get_definitions(level, user_query=user_query)
         if not tools:
             return ""
         stubs = ["# Available Tools (Programmatic Tool Calling - execute via Python function call):"]
@@ -1893,12 +2196,12 @@ class GemmaToolRegistry:
             stubs.append(f'def {name}({args_str}):\n    """{desc}"""\n    ...')
         return "\n\n".join(stubs)
 
-    def get_gemma_declarations(self, level: int) -> str:
+    def get_gemma_declarations(self, level: int, user_query: Optional[str] = None) -> str:
         """Generates Gemma-4 official template-aligned tool declarations string."""
         def official_q(s):
             return f'<|"|>{s}<|"|>'
         tool_defs = ""
-        tools = self.get_definitions(level)
+        tools = self.get_definitions(level, user_query=user_query)
         for t in tools:
             f = t["function"]
             t_params = f.get("parameters", {})

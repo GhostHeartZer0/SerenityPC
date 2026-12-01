@@ -39,6 +39,18 @@ def setup_localized_environment():
     for directory in directories.values():
         os.makedirs(directory, exist_ok=True)
 
+    ext_archive_dir = str(os.environ.get("SERENITY_EXTENDED_ARCHIVE_DIR") or "").strip()
+    if not ext_archive_dir:
+        cfg_candidate = os.path.join(base_dir, "System", "config.json")
+        if os.path.exists(cfg_candidate):
+            try:
+                with open(cfg_candidate, "r", encoding="utf-8") as cf:
+                    ext_archive_dir = str(json.load(cf).get("extended_archive_dir") or "").strip()
+            except Exception:
+                ext_archive_dir = ""
+    if ext_archive_dir:
+        os.environ["SERENITY_EXTENDED_ARCHIVE_DIR"] = os.path.abspath(ext_archive_dir)
+
     # Set these before importing libraries which inspect them at import time.
     os.environ.update({
         "TEMP": directories["tmp"],
@@ -61,6 +73,8 @@ def initialize_system_managers():
     global set_offline_mode, is_offline_mode, STTManager
     global GemmaToolRegistry, KVManager, TurboVecIndex, bind_entry_limit, OrchestrationManager
     global CognitiveAffectEngine, AffectState, SemanticVault, ThoughtIsolation, setup_marquee_label
+    global BackupGuard, OversightController
+    global get_condensed_sidecar_path, get_original_history_path, is_condensed_sidecar
     global SlashSkillPopup, show_skill_tree_popup, safe_zlib_decompress
 
     from System.serenity_utils import (
@@ -84,6 +98,10 @@ def initialize_system_managers():
     from System.orchestration_manager import OrchestrationManager
     from System.affect_engine import CognitiveAffectEngine, AffectState
     from System.semantic_vault import SemanticVault
+    from System.history_oversight import (
+        BackupGuard, OversightController,
+        get_condensed_sidecar_path, get_original_history_path, is_condensed_sidecar,
+    )
     from System.thought_isolation import ThoughtIsolation
     from System.skills_registry import SlashSkillPopup, show_skill_tree_popup
 
@@ -293,6 +311,103 @@ _FONT_WINDOW_RESPONSIVENESS = {
     "md_thought": 0.5, "md_math_inline": 0.5, "md_math_block": 0.5,
     "md_table": 0.5, "md_code": 0.5,
 }
+
+class _ChatStreamDemux:
+    """
+    Live token-streaming demuxer for main chat_history.
+    Preserves exact whitespace/newlines, isolates thought channels to thought_log_update,
+    and suppresses raw tool-call markup from flashing in chat_history.
+    """
+    _THOUGHT_OPENERS = (
+        "<|channel>thought", "<channel|thought>", "<|channel|>thought",
+        "<|channel|>analysis", "<|channel|>reasoning", "<think>", "<thought>",
+        "<|think|>", "<|thought|>", "[thinking]", "[thought]", "[reasoning]",
+        "here's a thinking process:", "here is a thinking process:", "thinking process:",
+    )
+    _THOUGHT_CLOSER_RE = re.compile(
+        r'(?:<channel\|>|<\/channel\|?>|<\|channel\|?>final|<\|channel\|?>text|'
+        r'<\|channel\|?>assistant|<\/think>|<\/thought>|<\/\|think\|>|<\/\|thought\|>|'
+        r'\[\/thinking\]|\[\/thought\]|\[\/reasoning\])',
+        re.IGNORECASE,
+    )
+    _TOOL_PREFIX_RE = re.compile(
+        r'(?:<\|tool_call>|<ctrl42>call:|\[TOOL_CALLS\]|<tool_call>|<function=|<\|tool>call:|'
+        r'\b(?:delegate_subtask|exact_circuit_sandbox|web_search|read_file|read_file_range|'
+        r'write_file|list_directory|organize_files|run_terminal_command)\s*\()',
+        re.IGNORECASE,
+    )
+
+    def __init__(self, process_queue):
+        self._pq = process_queue
+        self._buf = ""
+        self._in_thought = False
+        self._thought_pos = 0
+        self._visible_pos = 0
+        self._suppress_tool = False
+        self.streamed_visible = False
+
+    def feed(self, token: str):
+        if not token or self._suppress_tool:
+            return
+        self._buf += token
+        lower = self._buf.lower().lstrip()
+
+        if not self._in_thought and self._visible_pos == 0:
+            # Hold very short ambiguous leading prefixes before committing to chat_history
+            if len(lower) < 28 and (
+                lower.startswith(("<", "[", "thought", "thinking", "here's a thinking", "here is a thinking"))
+                and not any(op in lower for op in self._THOUGHT_OPENERS)
+            ):
+                return
+            if any(op in lower for op in self._THOUGHT_OPENERS) or lower.startswith(("thought\n", "thought\r\n", "thought:")):
+                self._in_thought = True
+
+        if self._in_thought:
+            m = self._THOUGHT_CLOSER_RE.search(self._buf)
+            if m:
+                thought_tail = self._buf[self._thought_pos:m.start()]
+                if thought_tail and self._pq:
+                    self._pq.put({"status": "thought_log_update", "content": thought_tail})
+                self._in_thought = False
+                self._buf = self._buf[m.end():].lstrip("\r\n")
+                self._thought_pos = 0
+                self._visible_pos = 0
+            else:
+                delta = self._buf[self._thought_pos:]
+                if delta and self._pq:
+                    self._pq.put({"status": "thought_log_update", "content": delta})
+                self._thought_pos = len(self._buf)
+                return
+
+        if self._TOOL_PREFIX_RE.search(self._buf[self._visible_pos:]):
+            self._suppress_tool = True
+            return
+
+        # Hold trailing '<' or '[' in case it starts a tool tag
+        tail = self._buf[self._visible_pos:]
+        hold = 0
+        for marker in ("<", "["):
+            idx = tail.rfind(marker)
+            if idx != -1 and len(tail) - idx < 18:
+                hold = max(hold, len(tail) - idx)
+        emit_end = len(self._buf) - hold
+        if emit_end > self._visible_pos:
+            delta = self._buf[self._visible_pos:emit_end]
+            if delta and self._pq:
+                self._pq.put({"status": "streaming", "content": delta})
+                self.streamed_visible = True
+            self._visible_pos = emit_end
+
+    def finish(self):
+        if self._suppress_tool or self._in_thought:
+            return
+        if len(self._buf) > self._visible_pos and not self._TOOL_PREFIX_RE.search(self._buf[self._visible_pos:]):
+            delta = self._buf[self._visible_pos:]
+            if delta and self._pq:
+                self._pq.put({"status": "streaming", "content": delta})
+                self.streamed_visible = True
+            self._visible_pos = len(self._buf)
+
 
 class ChatbotApp:
     if TYPE_CHECKING:
@@ -539,6 +654,19 @@ class ChatbotApp:
         self.semantic_vault = SemanticVault(db_path=os.path.join(init_u_dir, "semantic_vault.db"))
         self.affect_engine = CognitiveAffectEngine()
         self.thought_isolator = ThoughtIsolation()
+        self.backup_guard = BackupGuard()
+        self.oversight_controller = OversightController(
+            serenity_mode=str(self.config.get("serenity_trim_oversight_mode", "off")),
+            cecilia_slider=float(self.config.get("cecilia_hybrid_affect_slider", 0.0)),
+            nonblocking=bool(self.config.get("trim_oversight_nonblocking", True)),
+            state_path=os.path.join(init_u_dir, "trim_oversight_state.json"),
+            queue_path=os.path.join(init_u_dir, "trim_pending_queue.json"),
+            persist_queue=bool(self.config.get("trim_queue_persist", True)),
+            backup_guard=self.backup_guard,
+            thought_log_cb=lambda txt: self.process_queue.put({"status": "thought_log_update", "content": f"\n{txt}\n"}) if hasattr(self, "process_queue") else None,
+            affect_engine=self.affect_engine,
+            semantic_vault=self.semantic_vault,
+        )
         self._last_user_activity_time = time.time()
         self._vault_modal_open = False
         self.temp_config = {tier: 0.8 if "vision" not in tier else 0.1 for tier in tier_list}
@@ -554,7 +682,7 @@ class ChatbotApp:
         self.repeat_penalty_config["secret"] = 1.15 # Less repeating
         self.frequency_penalty_config = {tier: 0.0 for tier in tier_list}
         self.presence_penalty_config = {tier: 0.0 for tier in tier_list}
-        self.stop_strings_config = {tier: "###,<|endoftext|>,<|im_end|>,<|turn>,<turn|>,<tool_call|>,<tool_response|>,<eos>" for tier in tier_list}
+        self.stop_strings_config = {tier: "###,<|endoftext|>,<|im_end|>,<|turn>,<turn|>,<|tool_response>,<tool_response|>,<eos>" for tier in tier_list}
         self.n_batch_config = {tier: 512 for tier in tier_list}
         
         self.top_k_config = {tier: 64 for tier in tier_list}
@@ -761,10 +889,50 @@ class ChatbotApp:
                         if (item == "Default" and not show_def) or (item == "Public" and not show_pub):
                             continue
                         users.add(item)
+        ext_root = self.get_extended_archive_dir()
+        if ext_root and os.path.exists(ext_root):
+            for sub in ("Users", "History"):
+                ext_sub = os.path.join(ext_root, sub)
+                if os.path.isdir(ext_sub):
+                    for item in os.listdir(ext_sub):
+                        item_p = os.path.join(ext_sub, item)
+                        if os.path.isdir(item_p) and _is_valid_user(item):
+                            if (item == "Default" and not show_def) or (item == "Public" and not show_pub):
+                                continue
+                            users.add(item)
         curr = self.get_active_username()
         if curr and _is_valid_user(curr): users.add(curr)
         if not users: users.add("Default")
         return sorted(list(users))
+
+    def get_extended_archive_dir(self) -> str:
+        raw = ""
+        if hasattr(self, "config") and isinstance(self.config, dict):
+            raw = str(self.config.get("extended_archive_dir") or "").strip()
+        if not raw:
+            raw = str(os.environ.get("SERENITY_EXTENDED_ARCHIVE_DIR") or "").strip()
+        return os.path.abspath(raw) if raw else ""
+
+    def _get_history_scan_dirs(self) -> List[str]:
+        dirs = []
+        seen = set()
+
+        def _add(p: Optional[str]):
+            if not p:
+                return
+            norm = os.path.normcase(os.path.abspath(p))
+            if norm not in seen and os.path.isdir(p):
+                seen.add(norm)
+                dirs.append(os.path.abspath(p))
+
+        uname = self.get_active_username() if hasattr(self, "get_active_username") else "Default"
+        _add(self.get_user_history_dir() if hasattr(self, "get_user_history_dir") else (getattr(self, "dirs", {}) or {}).get("History"))
+        ext_root = self.get_extended_archive_dir()
+        if ext_root:
+            _add(os.path.join(ext_root, "History", uname))
+            _add(os.path.join(ext_root, "Users", uname, "History"))
+            _add(os.path.join(ext_root, "History"))
+        return dirs
 
     def switch_user(self, new_username: str, skip_lock_prompt: bool = False):
         clean_un = "".join(c for c in new_username.strip() if c.isalnum() or c in ("-", "_", " ")).strip()
@@ -800,7 +968,9 @@ class ChatbotApp:
             try: save_config()
             except Exception: pass
 
-        # Clear existing conversation and UI to guarantee user isolation
+        # Clear existing conversation, TurboVec RAM index, and UI to guarantee user isolation
+        if hasattr(self, "turbo_vec") and self.turbo_vec and hasattr(self.turbo_vec, "clear"):
+            self.turbo_vec.clear()
         if hasattr(self, "messages"):
             self.messages = []
         if hasattr(self, "chat_history") and self.chat_history:
@@ -816,10 +986,25 @@ class ChatbotApp:
                 self.vault_manager.set_user_context(user_dir, user_hist_dir)
             else:
                 self.vault_manager.history_dir = user_hist_dir
+        if hasattr(self, "turbo_vec") and self.turbo_vec and hasattr(self.turbo_vec, "set_roots"):
+            self.turbo_vec.set_roots(
+                history_dir=user_hist_dir,
+                user_dir=user_dir,
+                extended_archive_dir=self.get_extended_archive_dir(),
+                vault_manager=getattr(self, "vault_manager", None),
+            )
         if hasattr(self, 'semantic_vault'):
             self.semantic_vault = SemanticVault(db_path=os.path.join(user_dir, "semantic_vault.db"))
         if hasattr(self, 'affect_engine'):
             self._load_cecilia_affect_state(user_dir)
+        if hasattr(self, 'oversight_controller') and self.oversight_controller:
+            self.oversight_controller.semantic_vault = getattr(self, "semantic_vault", None)
+            self.oversight_controller.affect_engine = getattr(self, "affect_engine", None)
+            self.oversight_controller.configure(
+                state_path=os.path.join(user_dir, "trim_oversight_state.json"),
+                queue_path=os.path.join(user_dir, "trim_pending_queue.json"),
+                persist_queue=bool(self.config.get("trim_queue_persist", True)),
+            )
 
         # Reset profile-specific fields before merging target
         self.config["user_preferred_name"] = ""
@@ -853,7 +1038,9 @@ class ChatbotApp:
                 self.config.get("texture_style", "default"),
                 self.config.get("dark_mode", False),
                 getattr(self, "active_persona_level", 3),
-                (getattr(self, 'model', None) is not None)
+                (getattr(self, 'model', None) is not None),
+                float(self.config.get("texture_intensity", 1.0)),
+                color_overrides=self.config.get("color_overrides", {}),
             )
             apply_current_theme = getattr(self, "apply_current_theme", None)
             if callable(apply_current_theme):
@@ -1414,41 +1601,100 @@ class ChatbotApp:
         except Exception as e:
             print(f"[CONFIG] Failed to persist expanded context: {e}")
 
+    def _get_loaded_model_n_ctx(self, tier: Optional[str] = None, level: Optional[int] = None) -> int:
+        """Returns live loaded model n_ctx() if available, else effective configured context size."""
+        mdl = getattr(self, "model", None)
+        if mdl is not None:
+            try:
+                val = mdl.n_ctx() if hasattr(mdl, "n_ctx") and callable(mdl.n_ctx) else int(getattr(mdl, "_n_ctx", 0) or 0)
+                if isinstance(val, int) and val > 0:
+                    return val
+            except Exception:
+                pass
+        return self._get_effective_context_size(tier, level)
+
+    def _get_model_max_ctx_cap(self) -> int:
+        """Queries GGUF training context ceiling via llama_model_n_ctx_train, capped at 262144."""
+        mdl = getattr(self, "model", None)
+        if LIBRARIES_LOADED and mdl is not None:
+            try:
+                inner = getattr(mdl, "model", None)
+                if inner is not None and hasattr(lcpp, "llama_model_n_ctx_train"):
+                    train_ctx = lcpp.llama_model_n_ctx_train(inner)
+                    if isinstance(train_ctx, int) and train_ctx >= 2048:
+                        return min(262144, train_ctx)
+            except Exception:
+                pass
+        return 262144
+
+    @staticmethod
+    def _get_model_tokenize_fn_for(mdl: Any) -> Optional[Any]:
+        """Returns a safe `str -> int` token counter for a loaded Llama model, else None."""
+        if mdl is None or not callable(getattr(mdl, "tokenize", None)):
+            return None
+        try:
+            probe = mdl.tokenize(b"ok", add_bos=False)
+            if not isinstance(probe, (list, tuple)) or (probe and not isinstance(probe[0], int)):
+                return None
+        except Exception:
+            return None
+        def _count_tokens(text: str) -> int:
+            if not text:
+                return 0
+            return len(mdl.tokenize(text.encode("utf-8", errors="replace"), add_bos=False))
+        return _count_tokens
+
+    def _get_model_tokenize_fn(self) -> Optional[Any]:
+        return ChatbotApp._get_model_tokenize_fn_for(getattr(self, "model", None))
+
+    @staticmethod
+    def _is_ctx_overflow_error(err: Exception) -> Tuple[bool, int, int]:
+        """Detects context-window overflow exceptions and extracts (requested_tokens, window_tokens)."""
+        err_low = str(err or "").lower()
+        is_ctx = any(
+            k in err_low
+            for k in ("exceed context window", "exceeds n_ctx", "requested tokens", "context window of")
+        ) or ("kv_cache" in err_low and any(w in err_low for w in ("exceed", "full", "slot")))
+        if not is_ctx:
+            return False, 0, 0
+        m_req = re.search(r"requested tokens\s*\((\d+)\)", err_low)
+        m_win = re.search(r"context window of\s*(\d+)", err_low)
+        return True, (int(m_req.group(1)) if m_req else 0), (int(m_win.group(1)) if m_win else 0)
+
     def _auto_scale_context_as_needed(self, required_tokens: int, tier: Optional[str] = None, level: Optional[int] = None) -> bool:
         """
         Evaluates whether `required_tokens` exceeds the loaded KV cache capacity (`n_ctx`),
         and handles scaling according to `ctx_auto_scale_mode` ('step_up', '2x', 'fit', 'ask', 'off').
-        Performs a session-only synchronous model reload if scaling is approved.
+        Performs a session-only synchronous model reload with OOM rollback if scaling is approved.
         """
         t = tier or getattr(self, "current_model_tier", None) or "low"
         lvl = int(level if level is not None else getattr(self, "active_persona_level", 3))
         if "diffusion" in (getattr(self, "model_path", "") or "").lower():
             return False
 
-        loaded_ctx = 0
-        if getattr(self, "model", None) is not None:
-            try:
-                loaded_ctx = self.model.n_ctx() if hasattr(self.model, "n_ctx") and callable(self.model.n_ctx) else int(getattr(self.model, "_n_ctx", 0) or 0)
-            except Exception:
-                loaded_ctx = 0
-        if loaded_ctx <= 0:
-            loaded_ctx = self._get_effective_context_size(t, lvl)
-
+        loaded_ctx = ChatbotApp._get_loaded_model_n_ctx(self, t, lvl)
         if required_tokens <= int(loaded_ctx * 0.9):
             return False
 
         mode = str(self.config.get("ctx_auto_scale_mode", "step_up") or "step_up").lower().strip()
         if mode in ("off", "manual"):
-            warn_msg = f"[CTX OVERFLOW] Required context (~{required_tokens} tokens) exceeds loaded KV cache ({loaded_ctx} tokens). Auto-scaling is OFF (Manual Only)."
+            warn_msg = f"[CTX OVERFLOW] Prompt (~{required_tokens} tok) > KV window ({loaded_ctx} tok). Auto-Scaling is OFF — pruning/clamping to fit."
             print(warn_msg)
             if hasattr(self, "process_queue") and self.process_queue:
                 self.process_queue.put({"status": "diag_log_update", "content": warn_msg})
-                self.process_queue.put({"status": "error_log_update", "content": warn_msg})
-                self.process_queue.put({"status": "thinking_status", "content": f"⚠ KV Cache Full ({loaded_ctx} ctx) — Pruning"})
+                self.process_queue.put({"status": "thinking_status", "content": f"⚠ KV Cache Full ({loaded_ctx} ctx) — Clamping to fit"})
             return False
 
         calc_mode = "step_up" if mode == "ask" else mode
-        new_ctx = KVManager.compute_scaled_context(loaded_ctx, int(required_tokens * 1.15), mode=calc_mode)
+        if calc_mode == "fit":
+            headroom_req = int(required_tokens * 1.05)
+        elif calc_mode == "2x":
+            headroom_req = int(required_tokens * 1.15)
+        else:
+            headroom_req = max(int(required_tokens * 1.15), required_tokens + (2048 if loaded_ctx >= 16384 else 0))
+
+        max_cap = ChatbotApp._get_model_max_ctx_cap(self)
+        new_ctx = KVManager.compute_scaled_context(loaded_ctx, headroom_req, mode=calc_mode, max_cap=max_cap)
         if new_ctx <= loaded_ctx:
             return False
 
@@ -1476,7 +1722,7 @@ class ChatbotApp:
                 except Exception:
                     approved[0] = False
             if not approved[0]:
-                decline_msg = f"[CTX AUTO-SCALE] User declined scaling {loaded_ctx} -> {new_ctx}. Falling back to TriAttention pruning."
+                decline_msg = f"[CTX AUTO-SCALE] User declined scaling {loaded_ctx} -> {new_ctx}. Clamping prompt to fit {loaded_ctx}."
                 print(decline_msg)
                 if hasattr(self, "process_queue") and self.process_queue:
                     self.process_queue.put({"status": "diag_log_update", "content": decline_msg})
@@ -1488,25 +1734,170 @@ class ChatbotApp:
             self.process_queue.put({"status": "diag_log_update", "content": scale_msg})
             self.process_queue.put({"status": "thinking_status", "content": f"Auto-Scaling KV Cache ({loaded_ctx} → {new_ctx})..."})
 
+        overrides = getattr(self, "session_context_overrides", None)
+        had_prev = isinstance(overrides, dict) and t in overrides
+        prev_val = overrides.get(t) if had_prev else None
         self._expand_context_config(t, new_ctx, persist=False)
 
         if getattr(self, "model", None) is not None and getattr(self, "model_path", None) and os.path.exists(str(self.model_path)):
             try:
-                del self.model
+                if "model" in getattr(self, "__dict__", {}):
+                    del self.model
                 self.model = None
-                import gc
-                gc.collect()
-                if TORCH_AVAILABLE and torch is not None and torch.cuda.is_available():
-                    torch.cuda.empty_cache()
+                ChatbotApp._flush_cuda_gc()
                 reloaded = self._load_model_worker(lvl, t, is_subagent_swap=True)
                 if reloaded is not None:
                     self.model = reloaded
+                    if getattr(self, "kv_manager", None) is not None:
+                        self.kv_manager.set_max_context(new_ctx)
+                        self.kv_manager.set_tokenizer(ChatbotApp._get_model_tokenize_fn(self))
                     if hasattr(self, "process_queue") and self.process_queue:
                         self.process_queue.put({"status": "diag_log_update", "content": f"[CTX AUTO-SCALE] Reloaded {t.upper()} with n_ctx={new_ctx}."})
                     return True
+                raise RuntimeError(f"Reload at n_ctx={new_ctx} returned None")
             except Exception as sc_err:
-                print(f"[CTX AUTO-SCALE ERROR] Dynamic reload failed: {sc_err}")
+                print(f"[CTX AUTO-SCALE ERROR] Dynamic reload at n_ctx={new_ctx} failed ({sc_err}); rolling back to {loaded_ctx}...")
+                if isinstance(getattr(self, "session_context_overrides", None), dict):
+                    if had_prev:
+                        self.session_context_overrides[t] = prev_val
+                    else:
+                        self.session_context_overrides.pop(t, None)
+                if getattr(self, "kv_manager", None) is not None:
+                    self.kv_manager.set_max_context(loaded_ctx)
+                try:
+                    fallback_model = self._load_model_worker(lvl, t, is_subagent_swap=True)
+                    if fallback_model is not None:
+                        self.model = fallback_model
+                        if getattr(self, "kv_manager", None) is not None:
+                            self.kv_manager.set_tokenizer(ChatbotApp._get_model_tokenize_fn(self))
+                except Exception as rb_err:
+                    print(f"[CTX AUTO-SCALE ROLLBACK ERROR] Failed restoring n_ctx={loaded_ctx}: {rb_err}")
+                if hasattr(self, "process_queue") and self.process_queue:
+                    self.process_queue.put({"status": "diag_log_update", "content": f"[CTX AUTO-SCALE] Reload at n_ctx={new_ctx} failed; restored n_ctx={loaded_ctx} and clamping prompt to fit."})
+                return False
         return True
+
+    def _open_guarded_chat_stream(
+        self,
+        msgs: List[Dict[str, Any]],
+        params: Dict[str, Any],
+        tier: Optional[str] = None,
+        level: Optional[int] = None,
+        reserve_tokens: int = 512,
+    ):
+        """
+        Opens a streaming chat completion after proactively auto-scaling/clamping `msgs` to `n_ctx`
+        and eagerly pulling the first chunk so lazy llama_cpp ValueError overflows are caught,
+        auto-scaled or clamped, and retried transparently.
+        """
+        import itertools
+        t = tier or getattr(self, "current_model_tier", None) or "low"
+        lvl = int(level if level is not None else getattr(self, "active_persona_level", 3))
+        is_diffusion = "diffusion" in (getattr(self, "model_path", "") or "").lower()
+        tok_fn = self._get_model_tokenize_fn()
+
+        if getattr(self, "model", None) is None:
+            if getattr(self, "model_path", None) and os.path.exists(str(self.model_path)) and hasattr(self, "model_swap_synchronous"):
+                self.model_swap_synchronous(target_level=lvl, target_tier=t)
+            if getattr(self, "model", None) is None:
+                raise RuntimeError(f"No active model loaded for tier '{t}' (model reload or subagent swap failed; check VRAM/Logs).")
+
+        safe_msgs = msgs
+        if not is_diffusion:
+            est_needed = 64 + sum(KVManager._estimate_message_tokens(m, tok_fn) for m in msgs) + reserve_tokens
+            if self._auto_scale_context_as_needed(est_needed, tier=t, level=lvl):
+                tok_fn = self._get_model_tokenize_fn()
+            cur_ctx = self._get_loaded_model_n_ctx(t, lvl)
+            safe_msgs = KVManager.clamp_messages_to_window(msgs, cur_ctx, reserve_tokens=reserve_tokens, tokenize_fn=tok_fn)
+
+        call_params = dict(params or {})
+        call_params["stream"] = True
+
+        for attempt in range(3):
+            try:
+                raw_iter = iter(self.model.create_chat_completion(messages=safe_msgs, **call_params))
+                first_chunk = next(raw_iter)
+                return itertools.chain([first_chunk], raw_iter), safe_msgs
+            except StopIteration:
+                return iter(()), safe_msgs
+            except Exception as prefill_err:
+                is_ctx, req_tok, win_tok = self._is_ctx_overflow_error(prefill_err)
+                if is_ctx and attempt < 2:
+                    cur_ctx = win_tok if win_tok > 0 else self._get_loaded_model_n_ctx(t, lvl)
+                    target_needed = (req_tok if req_tok > 0 else cur_ctx + 4096) + reserve_tokens
+                    self._auto_scale_context_as_needed(target_needed, tier=t, level=lvl)
+                    tok_fn = self._get_model_tokenize_fn()
+                    cur_ctx = self._get_loaded_model_n_ctx(t, lvl)
+                    if req_tok >= cur_ctx and req_tok > 0:
+                        safety_scale = max(0.15, min(0.88, ((cur_ctx - reserve_tokens) / req_tok) * 0.90))
+                    else:
+                        safety_scale = max(0.25, 0.85 * (0.75 ** attempt))
+                    safe_msgs = KVManager.clamp_messages_to_window(
+                        msgs, cur_ctx, reserve_tokens=reserve_tokens, tokenize_fn=tok_fn, safety_scale=safety_scale
+                    )
+                    if hasattr(self, "process_queue") and self.process_queue:
+                        self.process_queue.put({"status": "diag_log_update", "content": f"[CTX GUARD] Clamped prompt to fit n_ctx={cur_ctx} (attempt {attempt + 1})."})
+                    continue
+                if getattr(self.model, "draft_model", None) is not None:
+                    print(f"[ENGINE] Drafter error ({prefill_err}). Detaching draft model and retrying...")
+                    self.model.draft_model = None
+                    continue
+                if hasattr(self.model, "disable_mtp_decode") and not getattr(self.model, "disable_mtp_decode", False):
+                    print(f"[ENGINE] MTP error during init ({prefill_err}). Disabling MTP decode and retrying...")
+                    self.model.disable_mtp_decode = True
+                    continue
+                raise prefill_err
+
+    def _open_guarded_raw_stream(
+        self,
+        prompt_str: str,
+        params: Dict[str, Any],
+        tier: Optional[str] = None,
+        level: Optional[int] = None,
+        reserve_tokens: int = 512,
+    ):
+        """Context-guarded wrapper for raw string `self.model(prompt, ...)` streaming calls."""
+        import itertools
+        t = tier or getattr(self, "current_model_tier", None) or "low"
+        lvl = int(level if level is not None else getattr(self, "active_persona_level", 3))
+        tok_fn = self._get_model_tokenize_fn()
+
+        if getattr(self, "model", None) is None:
+            if getattr(self, "model_path", None) and os.path.exists(str(self.model_path)) and hasattr(self, "model_swap_synchronous"):
+                self.model_swap_synchronous(target_level=lvl, target_tier=t)
+            if getattr(self, "model", None) is None:
+                raise RuntimeError(f"No active model loaded for tier '{t}' (model reload or subagent swap failed; check VRAM/Logs).")
+
+        cur_ctx = self._get_loaded_model_n_ctx(t, lvl)
+        est_needed = KVManager._count_text_tokens(prompt_str, tok_fn, chars_per_tok=3) + reserve_tokens
+        if self._auto_scale_context_as_needed(est_needed, tier=t, level=lvl):
+            tok_fn = self._get_model_tokenize_fn()
+            cur_ctx = self._get_loaded_model_n_ctx(t, lvl)
+        safe_prompt = KVManager.clamp_string_to_window(prompt_str, cur_ctx, reserve_tokens=reserve_tokens, tokenize_fn=tok_fn)
+
+        call_params = {k: v for k, v in dict(params or {}).items() if k != "chat_template_kwargs"}
+        call_params["stream"] = True
+
+        for attempt in range(3):
+            try:
+                raw_iter = iter(self.model(safe_prompt, echo=False, **call_params))
+                first_chunk = next(raw_iter)
+                return itertools.chain([first_chunk], raw_iter), safe_prompt
+            except StopIteration:
+                return iter(()), safe_prompt
+            except Exception as prefill_err:
+                is_ctx, req_tok, win_tok = self._is_ctx_overflow_error(prefill_err)
+                if is_ctx and attempt < 2:
+                    cur_ctx = win_tok if win_tok > 0 else self._get_loaded_model_n_ctx(t, lvl)
+                    self._auto_scale_context_as_needed((req_tok or cur_ctx + 4096) + reserve_tokens, tier=t, level=lvl)
+                    tok_fn = self._get_model_tokenize_fn()
+                    cur_ctx = self._get_loaded_model_n_ctx(t, lvl)
+                    safety_scale = max(0.15, min(0.88, ((cur_ctx - reserve_tokens) / max(1, req_tok)) * 0.90)) if req_tok >= cur_ctx else max(0.25, 0.85 * (0.75 ** attempt))
+                    safe_prompt = KVManager.clamp_string_to_window(
+                        prompt_str, cur_ctx, reserve_tokens=reserve_tokens, tokenize_fn=tok_fn, safety_scale=safety_scale
+                    )
+                    continue
+                raise prefill_err
 
     def _setup_llama_log_capture(self):
         """Intercepts C++ backend logs and routes specific diagnostics to the UI."""
@@ -2337,6 +2728,23 @@ class ChatbotApp:
             tk.Button(act_frame, text=edit_text, command=self._toggle_history_edit, 
                       bg=edit_bg, fg="white", relief=tk.FLAT, font=self.fonts["ui_button"],
                       cursor="hand2").pack(side=tk.LEFT, padx=5)
+
+            # Condense / Refine + Original/Condensed Swap Toggle
+            tk.Button(act_frame, text="🧹 Condense", command=self._condense_current_archive,
+                      bg=THEME["button_bg_color"], fg=THEME.get("accent_highlight", "#00ffcc"),
+                      relief=tk.FLAT, font=self.fonts["ui_button"], cursor="hand2").pack(side=tk.LEFT, padx=5)
+            cur_hist_path = self.history_state.get("current_path", "")
+            if cur_hist_path:
+                orig_p = get_original_history_path(cur_hist_path)
+                cond_p = get_condensed_sidecar_path(orig_p)
+                if is_condensed_sidecar(cur_hist_path) and orig_p and os.path.isfile(orig_p):
+                    tk.Button(act_frame, text="📄 Original", command=self._toggle_archive_condensed_view,
+                              bg=THEME["button_bg_color"], fg=THEME["fg_color"],
+                              relief=tk.FLAT, font=self.fonts["ui_button"], cursor="hand2").pack(side=tk.LEFT, padx=5)
+                elif not is_condensed_sidecar(cur_hist_path) and cond_p and os.path.isfile(cond_p):
+                    tk.Button(act_frame, text="✨ Condensed", command=self._toggle_archive_condensed_view,
+                              bg=THEME["button_bg_color"], fg=THEME.get("accent_highlight", "#00ffcc"),
+                              relief=tk.FLAT, font=self.fonts["ui_button"], cursor="hand2").pack(side=tk.LEFT, padx=5)
             
             # Delete Button
             tk.Button(act_frame, text="🗑️ Delete", command=self._delete_current_archive, 
@@ -2657,24 +3065,35 @@ class ChatbotApp:
         return False
 
     def _get_all_history_entries(self):
-        """Scans User History directory and parses metadata and date categories."""
+        """Scans local & extended User History directories and parses metadata and date categories."""
         import datetime
-        history_dir = self.get_user_history_dir() if hasattr(self, 'get_user_history_dir') else self.dirs.get("History")
-        if not history_dir or not os.path.exists(history_dir):
+        scan_dirs = self._get_history_scan_dirs() if hasattr(self, "_get_history_scan_dirs") else [
+            self.get_user_history_dir() if hasattr(self, 'get_user_history_dir') else self.dirs.get("History")
+        ]
+        scan_dirs = [d for d in scan_dirs if d and os.path.exists(d)]
+        if not scan_dirs:
             return []
 
         entries = []
         now = datetime.datetime.now()
         today = now.date()
 
-        try:
-            files = [f for f in os.listdir(history_dir) if f.endswith(".history.jsonz") or f.endswith(".history.encz")]
-        except Exception:
-            return []
+        files = []
+        seen_names = set()
+        for h_dir in scan_dirs:
+            try:
+                for f in os.listdir(h_dir):
+                    if is_condensed_sidecar(f):
+                        continue
+                    if (f.endswith(".history.jsonz") or f.endswith(".history.encz")) and f not in seen_names:
+                        seen_names.add(f)
+                        files.append((h_dir, f))
+            except Exception:
+                continue
 
         show_cecilia = bool(self.config.get("show_cecilia_slider", False)) if getattr(self, "config", None) else False
-        for f in files:
-            full_path = os.path.join(history_dir, f)
+        for h_dir, f in files:
+            full_path = os.path.join(h_dir, f)
             try:
                 mtime = os.path.getmtime(full_path)
                 size_bytes = os.path.getsize(full_path)
@@ -2780,15 +3199,25 @@ class ChatbotApp:
             if search_id is not None and getattr(self, "_history_search_counter", 0) != search_id:
                 return
 
-            history_dir = self.get_user_history_dir() if hasattr(self, 'get_user_history_dir') else self.dirs.get("History")
-            if not history_dir or not os.path.exists(history_dir): return
+            scan_dirs = self._get_history_scan_dirs() if hasattr(self, "_get_history_scan_dirs") else [
+                self.get_user_history_dir() if hasattr(self, 'get_user_history_dir') else self.dirs.get("History")
+            ]
+            scan_dirs = [d for d in scan_dirs if d and os.path.exists(d)]
+            if not scan_dirs: return
 
             matches = {}
             q_lower = query.lower()
 
-            try:
-                files = [os.path.join(history_dir, f) for f in os.listdir(history_dir) if f.endswith(".history.jsonz") or f.endswith(".history.encz")]
-            except: return
+            files = []
+            seen_names = set()
+            for h_dir in scan_dirs:
+                try:
+                    for f in os.listdir(h_dir):
+                        if (f.endswith(".history.jsonz") or f.endswith(".history.encz")) and f not in seen_names:
+                            seen_names.add(f)
+                            files.append(os.path.join(h_dir, f))
+                except Exception:
+                    continue
 
             show_cecilia = bool(self.config.get("show_cecilia_slider", False)) if getattr(self, "config", None) else False
             for path in files:
@@ -2844,9 +3273,11 @@ class ChatbotApp:
         """Loads selected archive into content text view with search term highlighting and vault support."""
         self._unbind_history_mousewheel()
         fname = os.path.basename(path)
-        display_name = re.sub(r"_lvls?[0-9_]+\.history\.(?:jsonz|encz)$", "", fname).replace("-", " ").replace("_", " ")
+        display_name = re.sub(r"_lvls?[0-9_]+\.(?:history|condensed)\.(?:jsonz|encz)$", "", fname).replace("-", " ").replace("_", " ")
         if fname.endswith(".encz"):
             display_name = f"🔒 {display_name}"
+        if is_condensed_sidecar(path):
+            display_name = f"✨ {display_name} (Condensed)"
         
         self.history_state["view"] = "content"
         self.history_state["current_path"] = path
@@ -3042,6 +3473,17 @@ class ChatbotApp:
         if not new_msgs: return
         
         try:
+            # Fail-closed backup before mutating archive
+            if hasattr(self, "vault_manager") and hasattr(self.vault_manager, "backup_history_archive"):
+                ok_bak, bak_info = self.vault_manager.backup_history_archive(path)
+            elif hasattr(self, "backup_guard") and self.backup_guard:
+                ok_bak, bak_info = self.backup_guard.backup_file(path)
+            else:
+                ok_bak, bak_info = True, ""
+            if not ok_bak:
+                messagebox.showerror("Backup Failed", f"Archive edit aborted (fail-closed):\n{bak_info}")
+                return
+
             if hasattr(self, 'vault_manager'):
                 self.vault_manager.write_history_messages(path, new_msgs)
             else:
@@ -3054,6 +3496,231 @@ class ChatbotApp:
             print(f"[SYSTEM] Saved edits to history: {path}")
         except Exception as e:
             messagebox.showerror("Error", f"Failed to save edits: {e}")
+
+    def sync_oversight_controller(self):
+        """Syncs config oversight settings into OversightController and active KVManager."""
+        ctrl = getattr(self, "oversight_controller", None)
+        if ctrl is None:
+            return
+        ctrl.configure(
+            serenity_mode=self.config.get("serenity_trim_oversight_mode", "off"),
+            cecilia_slider=float(self.config.get("cecilia_hybrid_affect_slider", 0.0)),
+            nonblocking=bool(self.config.get("trim_oversight_nonblocking", True)),
+            persist_queue=bool(self.config.get("trim_queue_persist", True)),
+            vault_manager=getattr(self, "vault_manager", None),
+        )
+        if getattr(self, "kv_manager", None) is not None:
+            self.kv_manager.active_level = int(getattr(self, "active_persona_level", 3) or 3)
+            self.kv_manager.oversight_controller = ctrl
+            self.kv_manager.kv_trim_oversight_enabled = bool(self.config.get("kv_trim_oversight_enabled", False))
+
+    def _toggle_archive_condensed_view(self):
+        """Swaps Archive viewer between original .history and .condensed sidecar."""
+        cur_path = self.history_state.get("current_path", "")
+        if not cur_path:
+            return
+        orig_p = get_original_history_path(cur_path)
+        cond_p = get_condensed_sidecar_path(orig_p)
+        target = orig_p if is_condensed_sidecar(cur_path) else cond_p
+        if target and os.path.isfile(target):
+            self._load_selected_history(target)
+
+    def _commit_archive_sidecar(self, orig_path: str, sidecar_path: str, extra_points=None):
+        """Writes trimmed messages to sidecar_path (leaving original intact) after fail-closed backup."""
+        if hasattr(self, "vault_manager") and hasattr(self.vault_manager, "backup_history_archive"):
+            ok_bak, bak_info = self.vault_manager.backup_history_archive(orig_path)
+        else:
+            ok_bak, bak_info = self.backup_guard.backup_file(orig_path)
+        if not ok_bak:
+            raise RuntimeError(f"Backup failed; sidecar write aborted: {bak_info}")
+        msgs = self.vault_manager.read_history_messages(orig_path) if hasattr(self, "vault_manager") else []
+        ep = str(self.config.get("fluff_trim_endpoint", "")) or None
+        try:
+            from System.fluff_trimmer import trim_fluff as _trim
+        except ImportError:
+            from fluff_trimmer import trim_fluff as _trim
+        ctrl = getattr(self, "oversight_controller", None)
+        pinned = (ctrl.confidence_state.get_pinned_terms() if ctrl else []) + list(extra_points or [])
+        new_msgs = []
+        for m in msgs:
+            if not isinstance(m, dict):
+                continue
+            m_copy = dict(m)
+            if m_copy.get("role") != "system" and isinstance(m_copy.get("content"), str):
+                m_copy["content"] = _trim(m_copy["content"], endpoint=ep, improvement_points=pinned)
+            new_msgs.append(m_copy)
+        if hasattr(self, "vault_manager"):
+            self.vault_manager.write_history_messages(sidecar_path, new_msgs)
+        if hasattr(self, "_history_content_cache"):
+            self._history_content_cache[sidecar_path] = new_msgs
+        cur = self.history_state.get("current_path", "")
+        if not cur or cur in (orig_p := orig_path, sidecar_path):
+            self._load_selected_history(sidecar_path)
+
+    def _condense_current_archive(self):
+        """Condenses the currently open Archive file into a .condensed sidecar with fail-closed backup."""
+        path = self.history_state.get("current_path")
+        if not path or not os.path.exists(path):
+            messagebox.showerror("Condense Archive", "No archive file selected.")
+            return
+        self.sync_oversight_controller()
+        ctrl = getattr(self, "oversight_controller", None)
+        if ctrl is None:
+            messagebox.showerror("Condense Archive", "OversightController unavailable.")
+            return
+        orig_path = get_original_history_path(path)
+        if not os.path.isfile(orig_path):
+            orig_path = path
+        sidecar_path = get_condensed_sidecar_path(orig_path)
+        try:
+            msgs = self.vault_manager.read_history_messages(orig_path) if hasattr(self, "vault_manager") else []
+        except Exception as err:
+            messagebox.showerror("Condense Archive", f"Could not read archive:\n{err}")
+            return
+        if not msgs:
+            return
+
+        ep = str(self.config.get("fluff_trim_endpoint", "")) or None
+        try:
+            from System.fluff_trimmer import trim_fluff as _trim
+        except ImportError:
+            from fluff_trimmer import trim_fluff as _trim
+
+        fname = os.path.basename(orig_path)
+        m_lvl = re.search(r"_lvls?([0-9_]+)", fname, re.IGNORECASE)
+        file_lvls = [int(x) for x in m_lvl.group(1).split("_") if x.isdigit()] if m_lvl else []
+        target_lvl = 7 if (7 in file_lvls or "cecilia" in fname.lower()) else (file_lvls[-1] if file_lvls else 3)
+
+        # Backup original archive upfront (fail-closed)
+        if hasattr(self, "vault_manager") and hasattr(self.vault_manager, "backup_history_archive"):
+            ok_bak, bak_info = self.vault_manager.backup_history_archive(orig_path)
+        else:
+            ok_bak, bak_info = self.backup_guard.backup_file(orig_path)
+        if not ok_bak:
+            messagebox.showerror("Backup Failed", f"Archive condense aborted (fail-closed):\n{bak_info}")
+            return
+
+        raw_joined = "\n\n".join(f"[{m.get('role', 'user')}]: {m.get('content', '')}" for m in msgs if isinstance(m, dict))
+
+        _res, verdict = ctrl.gate_text_trim(
+            source_text=raw_joined,
+            target_level=target_lvl,
+            trimmer_fn=lambda s, improvement_points=None: _trim(s, endpoint=ep, improvement_points=improvement_points),
+            backup_fn=None,
+            on_commit=lambda _approved_text: self._commit_archive_sidecar(orig_path, sidecar_path),
+            context_label=os.path.basename(orig_path),
+            source_path=orig_path,
+            sidecar_path=sidecar_path,
+            backup_path=bak_info,
+        )
+        if verdict.queued:
+            self.open_trim_oversight_queue()
+        elif verdict.approved:
+            messagebox.showinfo("Archive Condensed", f"{verdict.reason}\nSidecar: {os.path.basename(sidecar_path)}\nBackup: {bak_info}")
+        else:
+            messagebox.showwarning("Condense Aborted", f"Original archive preserved.\n{verdict.reason}")
+
+    def open_trim_oversight_queue(self, parent_win=None):
+        """Opens the non-blocking Trim Oversight Queue with on-demand 'Diff?' toggle."""
+        ctrl = getattr(self, "oversight_controller", None)
+        if ctrl is None:
+            return
+        try:
+            from System.fluff_trimmer import trim_fluff as _trim
+        except ImportError:
+            from fluff_trimmer import trim_fluff as _trim
+        ep = str(self.config.get("fluff_trim_endpoint", "")) or None
+
+        parent = parent_win if (parent_win and parent_win.winfo_exists()) else getattr(self, "root", None)
+        win = tk.Toplevel(parent)
+        win.title("Trim Oversight Queue")
+        win.geometry("680x480")
+        win.config(bg=THEME["bg_color"])
+        if parent:
+            win.transient(parent)
+
+        hdr = tk.Frame(win, bg=THEME["bg_color"], padx=10, pady=6)
+        hdr.pack(fill=tk.X)
+        c_val = ctrl.confidence_state.confidence_c
+        tk.Label(
+            hdr,
+            text=f"🛡️ Non-Blocking Trim Oversight Queue | Cecilia Confidence Affect C = {c_val:.2f}",
+            bg=THEME["bg_color"], fg=THEME["electric_blue"], font=self.fonts["bold"],
+        ).pack(side=tk.LEFT)
+
+        body = tk.Frame(win, bg=THEME["bg_color"], padx=10, pady=4)
+        body.pack(fill=tk.BOTH, expand=True)
+
+        def _render_queue():
+            for child in body.winfo_children():
+                child.destroy()
+            pending = ctrl.list_pending()
+            if not pending:
+                tk.Label(body, text="No pending trim proposals.", bg=THEME["bg_color"], fg=THEME["fg_color"], font=self.fonts["ui_label"]).pack(pady=24)
+                return
+
+            for prop in pending:
+                card = tk.LabelFrame(
+                    body,
+                    text=f"{prop.context_label} | Lvl {prop.target_level} | Savings: {prop.token_savings_pct()}% | Retention: {prop.retention_ratio:.0%}",
+                    bg=THEME["bg_color"], fg=THEME["electric_blue"], font=self.fonts["ui_small"], padx=8, pady=6,
+                )
+                card.pack(fill=tk.X, pady=4)
+                if prop.reviewer_notes:
+                    tk.Label(card, text=f"Cecilia Note: {prop.reviewer_notes}", bg=THEME["bg_color"], fg="#00ffcc", font=self.fonts["ui_small"], anchor="w").pack(fill=tk.X)
+
+                pts_var = tk.StringVar()
+                pts_row = tk.Frame(card, bg=THEME["bg_color"])
+                pts_row.pack(fill=tk.X, pady=3)
+                tk.Label(pts_row, text="Improvement Points:", bg=THEME["bg_color"], fg=THEME["fg_color"], font=self.fonts["ui_small"]).pack(side=tk.LEFT, padx=(0, 4))
+                tk.Entry(pts_row, textvariable=pts_var, bg=THEME["widget_bg_color"], fg=THEME["fg_color"], font=self.fonts["ui_small"]).pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+                diff_box = tk.Text(card, height=8, bg=THEME["widget_bg_color"], fg=THEME["fg_color"], font=self.fonts["log"], wrap=tk.NONE)
+                diff_visible = [False]
+
+                def _toggle_diff(p=prop, db=diff_box, dv=diff_visible):
+                    if dv[0]:
+                        db.pack_forget()
+                        dv[0] = False
+                    else:
+                        db.config(state="normal")
+                        db.delete("1.0", tk.END)
+                        db.insert("1.0", p.get_diff())
+                        db.config(state="disabled")
+                        db.pack(fill=tk.X, pady=(4, 2))
+                        dv[0] = True
+
+                btn_row = tk.Frame(card, bg=THEME["bg_color"])
+                btn_row.pack(fill=tk.X, pady=2)
+
+                def _approve(pid=prop.proposal_id, pv=pts_var, p_obj=prop):
+                    pts = [s.strip() for s in pv.get().split(";") if s.strip()]
+                    if p_obj.on_commit is None and p_obj.source_path and p_obj.sidecar_path and os.path.isfile(p_obj.source_path):
+                        p_obj.on_commit = lambda _t, op=p_obj.source_path, sp=p_obj.sidecar_path, extra=pts: self._commit_archive_sidecar(op, sp, extra_points=extra)
+                    ctrl.resolve_proposal(pid, approved=True, improvement_points=pts)
+                    _render_queue()
+
+                def _retrim(pid=prop.proposal_id, pv=pts_var):
+                    pts = [s.strip() for s in pv.get().split(";") if s.strip()]
+                    ctrl.resolve_proposal(
+                        pid,
+                        approved=False,
+                        improvement_points=pts,
+                        trimmer_fn=lambda s, improvement_points=None: _trim(s, endpoint=ep, improvement_points=improvement_points),
+                    )
+                    _render_queue()
+
+                def _reject(pid=prop.proposal_id, pv=pts_var):
+                    pts = [s.strip() for s in pv.get().split(";") if s.strip()]
+                    ctrl.resolve_proposal(pid, approved=False, improvement_points=pts, trimmer_fn=None)
+                    _render_queue()
+
+                tk.Button(btn_row, text="Diff?", command=_toggle_diff, bg=THEME["widget_bg_color"], fg=THEME["electric_blue"], font=self.fonts["ui_small"], padx=6).pack(side=tk.LEFT, padx=2)
+                tk.Button(btn_row, text="✓ Approve", command=_approve, bg="#005533", fg="white", font=self.fonts["ui_small"], padx=6).pack(side=tk.RIGHT, padx=2)
+                tk.Button(btn_row, text="↻ Re-Trim w/ Points", command=_retrim, bg=THEME["widget_bg_color"], fg="#ffcc00", font=self.fonts["ui_small"], padx=6).pack(side=tk.RIGHT, padx=2)
+                tk.Button(btn_row, text="✗ Reject", command=_reject, bg="#550000", fg="white", font=self.fonts["ui_small"], padx=6).pack(side=tk.RIGHT, padx=2)
+
+        _render_queue()
 
     def clear_chat_ui(self, preserve_pending=True):
         # Clear the Pinned Prompt
@@ -3725,9 +4392,16 @@ class ChatbotApp:
         return level, target_tier, path
 
     def _try_soft_clear_model(self, path: str, target_tier: str) -> bool:
-        """Return True when the active model file can remain warm in VRAM."""
+        """Return True when the active model file can remain warm in VRAM at the target tier's n_ctx."""
         if not (self.model and getattr(self, "model_path", None) == path and target_tier not in ("transcendent", "Live")):
             return False
+        try:
+            loaded_ctx = self._get_loaded_model_n_ctx(target_tier)
+            desired_ctx = self._get_effective_context_size(target_tier, getattr(self, "active_persona_level", 3))
+            if loaded_ctx > 0 and desired_ctx > 0 and loaded_ctx != desired_ctx:
+                return False
+        except Exception:
+            pass
         if SYSTEM_MONITOR_LOADED and getattr(self, "gpu_handle", None):
             try:
                 mem = nvidia_ml.nvmlDeviceGetMemoryInfo(self.gpu_handle)
@@ -4088,18 +4762,23 @@ class ChatbotApp:
         # History: All -> incorporate relevant, token-budgeted cross-session context
         prior_raw = list(getattr(self, "_archived_history_messages", None) or [])
         if not prior_raw:
-            hist_dir = self.get_user_history_dir() if hasattr(self, "get_user_history_dir") else (getattr(self, "dirs", {}) or {}).get("History")
-            if hist_dir and os.path.exists(hist_dir):
+            scan_dirs = self._get_history_scan_dirs() if hasattr(self, "_get_history_scan_dirs") else [
+                self.get_user_history_dir() if hasattr(self, "get_user_history_dir") else (getattr(self, "dirs", {}) or {}).get("History")
+            ]
+            scan_dirs = [d for d in scan_dirs if d and os.path.exists(d)]
+            if scan_dirs:
                 try:
-                    cand_files = [
-                        os.path.join(hist_dir, f)
-                        for f in os.listdir(hist_dir)
-                        if f.endswith(".history.jsonz") or f.endswith(".history.encz")
-                    ]
+                    cand_files = []
+                    seen_names = set()
+                    for h_dir in scan_dirs:
+                        for f in os.listdir(h_dir):
+                            if (f.endswith(".history.jsonz") or f.endswith(".history.encz")) and f not in seen_names:
+                                seen_names.add(f)
+                                cand_files.append(os.path.join(h_dir, f))
                     cand_files.sort(key=lambda p: os.path.getmtime(p), reverse=True)
                     is_lvl7_active = (active_level == 7)
                     latest_mtime = os.path.getmtime(cand_files[0]) if cand_files else 0.0
-                    cache_key = (is_lvl7_active, hist_dir, len(cand_files), latest_mtime)
+                    cache_key = (is_lvl7_active, tuple(scan_dirs), len(cand_files), latest_mtime)
                     cache = getattr(self, "_cross_session_history_cache", None)
                     if isinstance(cache, dict) and cache.get("key") == cache_key:
                         prior_raw = list(cache.get("messages", []))
@@ -4815,7 +5494,20 @@ class ChatbotApp:
             
             # Massive Context KV Manager
             if TRI_ATTENTION_ENABLED:
-                self.kv_manager = KVManager(max_context_tokens=n_ctx, prune_ratio=TRI_ATTENTION_BUDGET)
+                self.sync_oversight_controller()
+                hist_dir = self.get_user_history_dir() if hasattr(self, "get_user_history_dir") else self.dirs.get("History")
+                self.kv_manager = KVManager(
+                    max_context_tokens=n_ctx,
+                    prune_ratio=TRI_ATTENTION_BUDGET,
+                    fluff_trim_enabled=bool(self.config.get("fluff_trim_enabled", True)),
+                    fluff_trim_endpoint=str(self.config.get("fluff_trim_endpoint", "")) or None,
+                    oversight_controller=getattr(self, "oversight_controller", None),
+                    backup_guard=getattr(self, "backup_guard", None) if (self.config.get("auto_backup_before_trim", True) and self.config.get("kv_trim_oversight_enabled", False)) else None,
+                    history_dir=hist_dir,
+                    vault_manager=getattr(self, "vault_manager", None),
+                    active_level=int(target_level or 3),
+                    kv_trim_oversight_enabled=bool(self.config.get("kv_trim_oversight_enabled", False)),
+                )
             
             chat_handler = None
             # VRAM Diagnostic
@@ -5321,11 +6013,11 @@ class ChatbotApp:
                         print(f"[APEX] VRAM floor breached ({free_mb:.0f}MB < 500MB). Self-healing...")
                         current_offset = self.state.get("vram_layer_offset", 0)
                         self.state["vram_layer_offset"] = current_offset - 1
-                        # Re-initialization
-                        # Change the re-initialization delay from 0 to 2000ms
-                        print(f"[APEX] VRAM floor breached. Cooling down before retry...")
-                        self.root.after(2000, lambda *args: self.model_swap(target_tier=self.current_model_tier))
-                        return
+                        if not is_subagent_swap:
+                            print(f"[APEX] VRAM floor breached. Cooling down before retry...")
+                            self.root.after(2000, lambda *args: self.model_swap(target_tier=self.current_model_tier))
+                            return
+                        print(f"[APEX] VRAM floor tight during sync/subagent load; keeping loaded model with reduced layer offset for next swap.")
                 except Exception as e:
                     print(f"[APEX] VRAM Floor Check Failed: {e}")
 
@@ -5411,6 +6103,8 @@ class ChatbotApp:
 
             self._cached_chat_handler = chat_handler
             self._ensure_model_chat_format(model)
+            if getattr(self, "kv_manager", None) is not None:
+                self.kv_manager.set_tokenizer(ChatbotApp._get_model_tokenize_fn_for(model))
 
             if is_subagent_swap:
                 return model
@@ -5452,6 +6146,8 @@ class ChatbotApp:
                     except Exception: pass
                     self._cached_chat_handler = chat_handler
                     self._ensure_model_chat_format(model)
+                    if getattr(self, "kv_manager", None) is not None:
+                        self.kv_manager.set_tokenizer(ChatbotApp._get_model_tokenize_fn_for(model))
                     if is_subagent_swap:
                         return model
                     if self.stop_process.is_set(): return None
@@ -5484,26 +6180,43 @@ class ChatbotApp:
             
             # Multi-Agent Delegation & Persona Selection
             delegation_on = bool(self.config.get("delegation_enabled", False))
+            cecilia_mode = str(self.config.get("cecilia_delegation_mode", "shadow_wizard")).lower().strip()
+            is_true_signal = (self.active_persona_level == 7 and cecilia_mode == "true_signal")
             if self.active_persona_level == 6 and delegation_on:
                 sys_content = DELEGATION_SYSTEM_PROMPTS.get(6, PERSONA_PROMPTS.get(6, "You are Serenity."))
+                _p_cat, _p_tgt = "orchestrator", "lvl6_delegation"
             elif self.active_persona_level == 7:
-                cecilia_mode = self.config.get("cecilia_delegation_mode", "shadow_wizard")
-                if delegation_on and cecilia_mode == "shadow_wizard":
+                _p_cat = "cecilia"
+                if is_true_signal:
+                    sys_content = PERSONA_PROMPTS.get(7, "You are Cecilia.")
+                    _p_tgt = "core"
+                elif delegation_on and cecilia_mode == "shadow_wizard":
                     sys_content = DELEGATION_SYSTEM_PROMPTS.get(7, {}).get("shadow_wizard", PERSONA_PROMPTS.get(7, "You are Cecilia."))
+                    _p_tgt = "shadow_wizard"
                 elif delegation_on and cecilia_mode == "divine_judgement":
                     sys_content = DELEGATION_SYSTEM_PROMPTS.get(7, {}).get("divine_judgement", PERSONA_PROMPTS.get(7, "You are Cecilia."))
+                    _p_tgt = "divine_judgement"
                 else:
                     sys_content = PERSONA_PROMPTS.get(7, "You are Cecilia.")
+                    _p_tgt = "core"
             else:
                 sys_content = PERSONA_PROMPTS.get(self.active_persona_level, "You are Serenity.")
+                _p_cat, _p_tgt = "persona", str(self.active_persona_level)
+            try:
+                from System.system_prompt_editor import resolve_prompt
+                sys_content = resolve_prompt(_p_cat, _p_tgt, sys_content, app=self)
+            except Exception:
+                pass
             r_strength = str(self.config.get("reasoning_strength", self.config.get("muse_reasoning_strength", "medium"))).lower().strip()
             if r_strength == "minimal": r_strength = "low"
             elif r_strength == "maximum": r_strength = "xhigh"
             if self.model_path and "muse" in self.model_path.lower() and "glimmer" in self.model_path.lower():
                 if r_strength != "off":
                     sys_content += f"\nReasoning strength: {r_strength}"
-            time_grounding = f"\n[TIME GROUNDING]: Current local date and time is {datetime.now().strftime('%Y-%m-%d %H:%M:%S (%A)')}."
-            sys_content += time_grounding
+            needs_time = (not is_true_signal) or bool(re.search(r'(?i)\b(?:time|date|today|tomorrow|yesterday|now|current|year|month|day|week|schedule|weather|news|latest)\b', user_message or ""))
+            if needs_time:
+                time_grounding = f"\n[TIME GROUNDING]: Current local date and time is {datetime.now().strftime('%Y-%m-%d %H:%M:%S (%A)')}."
+                sys_content += time_grounding
             if any(c.isdigit() for c in user_message) and re.search(r'\d{4,}', user_message):
                 grounding_rule = (
                     "\n[LITERAL GROUNDING RULE]: The user's query contains long numbers or mathematical expressions. "
@@ -5543,7 +6256,9 @@ class ChatbotApp:
                     params.setdefault("stop", []).append("<turn|>")
 
             # Autonomous Multi-Agent Delegation Pipeline (Lvls 6 & 7)
-            if delegation_on and (self.active_persona_level == 6 or (self.active_persona_level == 7 and self.config.get("cecilia_delegation_mode", "shadow_wizard") == "shadow_wizard")):
+            # Default 'tool_driven': Orchestrator prefills first and invokes `delegate_subtask` as a tool on demand.
+            delegation_arch = str(self.config.get("delegation_architecture", "tool_driven")).lower().strip()
+            if delegation_on and delegation_arch == "auto_pipeline" and (self.active_persona_level == 6 or (self.active_persona_level == 7 and cecilia_mode == "shadow_wizard")):
                 if hasattr(self, "orchestration_manager") and self.orchestration_manager:
                     try:
                         self.process_queue.put({"status": "thinking_status", "content": "Orchestrating subagents..."})
@@ -5552,6 +6267,8 @@ class ChatbotApp:
                             sys_content += f"\n\n{del_res['compiled_briefing']}\n[DIRECTIVE]: Synthesize the above subagent findings into your direct final response. Deliver the full solution now."
                     except Exception as e:
                         print(f"[DELEGATION WARNING] Delegation pipeline execution error: {e}")
+                    if self.model is None and hasattr(self, "model_swap_synchronous"):
+                        self.model_swap_synchronous(target_level=self.active_persona_level, target_tier=self.current_model_tier)
 
             # Concise Keyword / History Lookups in Backend Thought Log (not entire history files!)
             usage_mode = str(self.config.get("history_usage", "all")).lower().strip()
@@ -5614,7 +6331,7 @@ class ChatbotApp:
                 if hasattr(self, "semantic_vault") and self.semantic_vault:
                     grounding_nodes = [
                         n for n in self.semantic_vault.get_grounding_for_prompt(user_message, limit=6)
-                        if str(n.get("concept_family", "")).lower() != "rlhf_correction"
+                        if str(n.get("concept_family", "")).lower() not in ("rlhf_correction", "trim_retention_rule")
                     ]
                     analytical_nodes = [n for n in grounding_nodes if n.get("dominance_weight", 0.5) < 0.6]
                     worldview_nodes = [n for n in grounding_nodes if n.get("dominance_weight", 0.5) >= 0.6]
@@ -5631,7 +6348,7 @@ class ChatbotApp:
                             "content": f"\n[SEMANTIC VAULT GROUNDING ({len(grounding_nodes)} anchor(s))]:\n" + "\n".join(vault_log_lines) + "\n"
                         })
 
-                if hasattr(self, "affect_engine") and self.affect_engine:
+                if hasattr(self, "affect_engine") and self.affect_engine and not is_true_signal:
                     intent_label, risk_score = self.affect_engine.evaluate_input_intent(user_message)
                     recoil_note = "None"
                     if risk_score >= 0.4:
@@ -5644,15 +6361,16 @@ class ChatbotApp:
                         )
                     dynamic_mood = self.affect_engine.derive_dynamic_mood()
                     cog_params = self.affect_engine.get_sampling_params()
-                    sys_content += f"\n[CURRENT TEMPERAMENT]: {dynamic_mood}\n[TONE MODULATION]: {cog_params.tone_descriptor}"
+                    sys_content += f"\n[INTERNAL AFFECT GUIDANCE — DO NOT ECHO BRACKETED TAGS]: Temperament={dynamic_mood}; Tone={cog_params.tone_descriptor}"
                     if "min_p" in params:
                         params["min_p"] = max(params.get("min_p", 0.05), cog_params.min_p)
                     if "temperature" in params:
                         params["temperature"] = cog_params.temperature
                     st = self.affect_engine.state
+                    c_aff = self.oversight_controller.confidence_state.confidence_c if getattr(self, "oversight_controller", None) else 0.0
                     affect_log = (
-                        f"\n[AFFECT ENGINE STATS (3D PAD - Pre-Gen)]\n"
-                        f"  PAD Vector : V={st.valence:+.3f} | A={st.arousal:+.3f} | D={st.dominance:+.3f} (Baseline: V=+0.20, A=+0.00, D=+0.80)\n"
+                        f"\n[AFFECT ENGINE STATS (3D PAD+C - Pre-Gen)]\n"
+                        f"  PAD+C Vec  : V={st.valence:+.3f} | A={st.arousal:+.3f} | D={st.dominance:+.3f} | C={c_aff:.3f}\n"
                         f"  Temperament: {dynamic_mood} | Tone: {cog_params.tone_descriptor}\n"
                         f"  Sampling   : Temp={cog_params.temperature:.3f} | Min-P={cog_params.min_p:.3f}\n"
                         f"  Intent Gate: {intent_label} (Risk={risk_score:.2f}) | Recoil: {recoil_note}\n"
@@ -5662,11 +6380,25 @@ class ChatbotApp:
             sys_clean = sys_content.strip()
             def official_q(s): return f"<|\"|>{s}<|\"|>"
 
-            # Programmatic Tool Calling (PTC) definitions injection (arXiv:2608.06370v1)
-            tools = self.tool_registry.get_definitions(self.active_persona_level)
+            # Tool Declarations & Autonomous Chaining Protocol (Gemma native declarations vs Python PTC stubs)
+            tools = self.tool_registry.get_definitions(self.active_persona_level, user_query=user_message)
             if tools and self.active_persona_level >= 2:
-                tool_defs = self.tool_registry.get_python_stubs(self.active_persona_level)
-                sys_clean += f"\n[PROGRAMMATIC TOOL CALLING]: To retrieve live data or execute system actions, invoke tools via Python function calls (e.g. `web_search(query='...')`).\n{tool_defs}"
+                if is_true_signal:
+                    chaining_rule = "\n[TOOLS]: Call tools directly with full paths; chain until resolved."
+                else:
+                    chaining_rule = (
+                        "\n[AUTONOMOUS TOOL CHAINING]: Invoke needed tools immediately—never announce tool calls in prose, "
+                        "hesitate, or ask permission before searching/reading/inspecting. Chain multiple tool calls (in one turn "
+                        "or step-by-step across turns, e.g. `list_directory` -> `read_file` on each relevant file -> verify/act) "
+                        "until every part of the user's request is resolved with verified data; never stop after a single tool call "
+                        "when unread files or unanswered sub-questions remain."
+                    )
+                if is_gemma and hasattr(self.tool_registry, "get_gemma_declarations"):
+                    tool_defs = self.tool_registry.get_gemma_declarations(self.active_persona_level, user_query=user_message)
+                    sys_clean = f"{sys_clean}{chaining_rule}\n{tool_defs}".strip()
+                else:
+                    tool_defs = self.tool_registry.get_python_stubs(self.active_persona_level, user_query=user_message)
+                    sys_clean += f"\n[PROGRAMMATIC TOOL CALLING]: To retrieve live data or execute system actions, invoke tools via Python function calls (e.g. `web_search(query='...')`).{chaining_rule}\n{tool_defs}"
                 if self.config.get("expanded_file_access", False):
                     sys_clean += "\n[LOCAL FILE ACCESS]: The user has explicitly authorized local file access via `read_file`, `read_file_range`, `list_directory`, `write_file`, and `organize_files`. Fulfill local file requests directly using these tools instead of refusing on security grounds; protected OS and secret files are enforced automatically by the tool layer. Always pass exact full verbatim paths in tool calls; never abbreviate with '...'."
 
@@ -5698,7 +6430,7 @@ class ChatbotApp:
                     sys_clean = "<|think|>\n" + sys_clean
             elif not is_diffusion and thinking_enabled:
                 if is_gemma:
-                    if r_strength in reasoning_directives:
+                    if r_strength in reasoning_directives and not is_true_signal:
                         sys_clean += reasoning_directives[r_strength]
                 elif is_nemotron:
                     sys_clean += f"\n[REASONING]: Provide clear, direct, and rigorous answers without conversational meta-commentary.{reasoning_directives.get(r_strength, '')}"
@@ -5744,8 +6476,9 @@ class ChatbotApp:
 
             # Dynamic KV Cache / Context Window Auto-Scaling Check (Before Pruning)
             if not is_diffusion:
-                sys_tok_est = max(1, len(str(sys_content)) // 4)
-                msg_tok_est = self.kv_manager._get_messages_token_count(temp_messages) if self.kv_manager else sum(max(1, len(str(m.get("content", ""))) // 4) for m in temp_messages)
+                tok_fn = self._get_model_tokenize_fn()
+                sys_tok_est = KVManager._count_text_tokens(str(sys_content), tok_fn, chars_per_tok=3)
+                msg_tok_est = 64 + sum(KVManager._estimate_message_tokens(m, tok_fn) for m in temp_messages)
                 total_needed_tokens = sys_tok_est + msg_tok_est + 512
                 if self._auto_scale_context_as_needed(total_needed_tokens, tier=self.current_model_tier, level=self.active_persona_level):
                     params = self._get_inference_params(temp_messages)
@@ -5757,7 +6490,14 @@ class ChatbotApp:
                 # Diffusion architectures allocate massive contiguous ubatches. Limit history strictly.
                 processed_msgs = temp_messages[-6:]
             elif self.kv_manager and TRI_ATTENTION_ENABLED:
-                processed_msgs = self.kv_manager.enforce_kv_budget(temp_messages)
+                # Reserve system prompt + tool declarations budget when pruning conversation history
+                cur_kv_cap = self._get_loaded_model_n_ctx(self.current_model_tier, self.active_persona_level)
+                sys_reserve = KVManager._count_text_tokens(str(sys_content), self._get_model_tokenize_fn(), chars_per_tok=3) + 512
+                self.kv_manager.set_max_context(max(1024, cur_kv_cap - sys_reserve))
+                try:
+                    processed_msgs = self.kv_manager.enforce_kv_budget(temp_messages)
+                finally:
+                    self.kv_manager.set_max_context(cur_kv_cap)
             else:
                 # Token-budgeted fallback: Preserve as much full session history as context headroom permits
                 ctx_tier = self.current_model_tier or "low"
@@ -5828,7 +6568,7 @@ class ChatbotApp:
                 "<|channel|>analysis", "<|channel|>thought", "<|channel|>reasoning",
                 "<|im_start|>thought", "<|im_start>thought", "[draft]", "[thinking]", "[thought]", "[reasoning]",
                 "to=self<|message|>", "<|start|>assistant to=self", "to=self",
-                "here's a thinking process:", "here is a thinking process:", "\u27e6", "⟦"
+                "here's a thinking process:", "here is a thinking process:", "thinking process:", "\u27e6", "⟦"
             )
             closers = [
                 "</think>", "</thought>", "</|think|>", "<channel|>", "</channel|>",
@@ -5837,7 +6577,7 @@ class ChatbotApp:
                 "<|start|>assistant to=user", "to=user<|message|>"
             ]
             transition_header_regex = r'^\s*(?:<\|start\|>assistant\s+to=user(?:<\|message\|>)?|<\|channel\|?>\s*(?:final|text|assistant)|to=user<\|message\|>|<channel\|>|<\/channel\|?>|<\|message\|>)+'
-            thought_openers_clean = r'(?i)<think>|<thought>|<\|think\|>|<\|channel>thought|<channel\|thought>|<\|channel\|?>analysis|<\|channel\|?>thought|<\|channel\|?>reasoning|<\|im_start\|>thought|to=self<\|message\|>|<\|start\|>assistant to=self|to=self|\[draft\]|\[thinking\]|\[thought\]|\[reasoning\]|^thought[\s:]+|here\'s a thinking process:?|here is a thinking process:?|[\u27e6⟦]'
+            thought_openers_clean = r'(?i)<think>|<thought>|<\|think\|>|<\|channel>thought|<channel\|thought>|<\|channel\|?>analysis|<\|channel\|?>thought|<\|channel\|?>reasoning|<\|im_start\|>thought|to=self<\|message\|>|<\|start\|>assistant to=self|to=self|\[draft\]|\[thinking\]|\[thought\]|\[reasoning\]|^thought[\s:]+|here\'s a thinking process:?|here is a thinking process:?|^thinking process:?|[\u27e6⟦]'
 
             def _is_thought_opening(text):
                 if not text: return False
@@ -5849,7 +6589,7 @@ class ChatbotApp:
                     return True
                 if t_raw_lower.startswith("thought") and len(t_raw_lower) <= 12 and ("\n" in text or len(text.strip()) == len("thought")):
                     return True
-                if t_raw_lower.startswith("here's a thinking process") or t_raw_lower.startswith("here is a thinking process") or t_raw_lower.startswith("\u27e6") or t_raw_lower.startswith("⟦"):
+                if t_raw_lower.startswith("here's a thinking process") or t_raw_lower.startswith("here is a thinking process") or t_raw_lower.startswith("thinking process:") or t_raw_lower.startswith("\u27e6") or t_raw_lower.startswith("⟦"):
                     return True
                 return False
 
@@ -5860,27 +6600,9 @@ class ChatbotApp:
             token_count = 0
 
             self._ensure_model_chat_format(self.model)
-            try:
-                gen_iterator = iter(self.model.create_chat_completion(messages=msgs, **params, stream=True))
-            except Exception as init_gen_err:
-                err_low = str(init_gen_err).lower()
-                if any(k in err_low for k in ("exceed context window", "exceeds n_ctx", "requested tokens", "context window of", "kv_cache")):
-                    cur_loaded = self._get_effective_context_size(self.current_model_tier, self.active_persona_level)
-                    if self._auto_scale_context_as_needed(cur_loaded + 2048, tier=self.current_model_tier, level=self.active_persona_level):
-                        params = self._get_inference_params(temp_messages)
-                        gen_iterator = iter(self.model.create_chat_completion(messages=msgs, **params, stream=True))
-                    else:
-                        raise init_gen_err
-                elif getattr(self.model, "draft_model", None) is not None:
-                    print(f"[ENGINE] Drafter error ({init_gen_err}). Detaching draft model and retrying...")
-                    self.model.draft_model = None
-                    gen_iterator = iter(self.model.create_chat_completion(messages=msgs, **params, stream=True))
-                elif hasattr(self.model, "disable_mtp_decode"):
-                    print(f"[ENGINE] MTP error during init ({init_gen_err}). Disabling MTP decode and retrying...")
-                    self.model.disable_mtp_decode = True
-                    gen_iterator = iter(self.model.create_chat_completion(messages=msgs, **params, stream=True))
-                else:
-                    raise init_gen_err
+            gen_iterator, msgs = self._open_guarded_chat_stream(
+                msgs, params, tier=self.current_model_tier, level=self.active_persona_level
+            )
 
             while True:
                 if self.stop_process.is_set(): break
@@ -5890,6 +6612,12 @@ class ChatbotApp:
                     break
                 except (RuntimeError, OSError, Exception) as decode_err:
                     err_str = str(decode_err).lower()
+                    is_ctx_err, _req_t, _win_t = self._is_ctx_overflow_error(decode_err)
+                    if is_ctx_err and not full_resp:
+                        gen_iterator, msgs = self._open_guarded_chat_stream(
+                            msgs, params, tier=self.current_model_tier, level=self.active_persona_level
+                        )
+                        continue
                     if ("llama_decode" in err_str or "access violation" in err_str or "exception:" in err_str) and (getattr(self.model, "draft_model", None) is not None or hasattr(self.model, "disable_mtp_decode")):
                         err_msg = f"[APEX] Drafter/MTP failure ({decode_err}). Detaching drafter/MTP and recovering context..."
                         print(err_msg)
@@ -5948,7 +6676,9 @@ class ChatbotApp:
                                 raw_ans = full_resp[m_close.end():]
                                 ans_after = re.sub(transition_header_regex, '', raw_ans).lstrip('\r\n')
                                 ans_after = re.sub(r'(?<![a-zA-Z0-9_:\\/])(?:/n)+(?![a-z][a-z0-9_]*)', lambda m: '\n' * (len(m.group(0)) // 2), ans_after)
-                                if ans_after and not (ans_after.strip().startswith(("<|", "to=", "<channel")) and len(ans_after.strip()) < 50):
+                                _ans_s = ans_after.lstrip()
+                                _is_raw_tc = _ans_s.startswith(("<|tool_call", "<ctrl42>call:", "<|tool>call:", "<tool_call>", "[TOOL_CALLS]", "<function=", "<function_calls"))
+                                if ans_after and not _is_raw_tc and not (_ans_s.startswith(("<|", "to=", "<channel")) and len(_ans_s) < 50):
                                     self.process_queue.put({"status": "streaming", "content": ans_after})
                                     streamed_answer_chars = len(ans_after)
                             else:
@@ -5958,6 +6688,8 @@ class ChatbotApp:
                                 streamed_thought_chars = len(full_resp)
                         elif (full_resp.strip().startswith("<") or full_resp.strip().startswith("to=") or full_resp.strip().lower().startswith("thought") or full_resp.strip().startswith("[")) and len(full_resp.strip()) < 40:
                             stream_lead_buffer += txt
+                        elif full_resp.lstrip().startswith(("<|tool_call", "<ctrl42>call:", "<|tool>call:", "<tool_call>", "[TOOL_CALLS]", "<function=", "<function_calls")):
+                            stream_lead_buffer = ""
                         else:
                             if stream_lead_buffer:
                                 self.process_queue.put({"status": "streaming", "content": stream_lead_buffer})
@@ -5978,7 +6710,9 @@ class ChatbotApp:
                                 streamed_thought_chars = len(thought_part)
                                 raw_ans = full_resp[m_close.end():]
                                 ans_after = re.sub(transition_header_regex, '', raw_ans).lstrip('\r\n')
-                                if ans_after and not (ans_after.strip().startswith(("<|", "to=", "<channel")) and len(ans_after.strip()) < 50):
+                                _ans_s = ans_after.lstrip()
+                                _is_raw_tc = _ans_s.startswith(("<|tool_call", "<ctrl42>call:", "<|tool>call:", "<tool_call>", "[TOOL_CALLS]", "<function=", "<function_calls"))
+                                if ans_after and not _is_raw_tc and not (_ans_s.startswith(("<|", "to=", "<channel")) and len(_ans_s) < 50):
                                     self.process_queue.put({"status": "streaming", "content": ans_after})
                                     streamed_answer_chars = len(ans_after)
                             else:
@@ -5991,7 +6725,10 @@ class ChatbotApp:
                             raw_ans = full_resp[thought_end_pos:]
                             clean_ans = re.sub(transition_header_regex, '', raw_ans).lstrip('\r\n')
                             clean_ans = re.sub(r'(?<![a-zA-Z0-9_:\\/])(?:/n)+(?![a-z][a-z0-9_]*)', lambda m: '\n' * (len(m.group(0)) // 2), clean_ans)
-                            if clean_ans.strip().startswith(("<|", "to=", "<channel")) and len(clean_ans.strip()) < 50:
+                            _ans_s = clean_ans.lstrip()
+                            if _ans_s.startswith(("<|tool_call", "<ctrl42>call:", "<|tool>call:", "<tool_call>", "[TOOL_CALLS]", "<function=", "<function_calls")):
+                                pass
+                            elif _ans_s.startswith(("<|", "to=", "<channel")) and len(_ans_s) < 50:
                                 pass
                             else:
                                 ans_chunk = clean_ans[streamed_answer_chars:]
@@ -6087,7 +6824,7 @@ class ChatbotApp:
             raw_tool_candidate = final_answer
             if not raw_tool_candidate and think_log:
                 tc_in_thought = re.search(
-                    r'(?:<\|tool_call>call:|<ctrl42>call:|<\|tool_call\|>call:|<\|tool>call:|<tool_call>|\[TOOL_CALLS\]|<function=[\w_]+>)[\s\S]*$',
+                    r'(?:<\|tool_call>call:|<ctrl42>call:|<\|tool_call\|>call:|<\|tool>call:|<tool_call>|\[TOOL_CALLS\]|<function=[\w_]+>|<function\s+name=|```(?:python|py|tool_call)\b)[\s\S]*$',
                     think_log,
                     re.IGNORECASE,
                 )
@@ -6128,16 +6865,55 @@ class ChatbotApp:
             if not thinking_enabled:
                 think_log = ""
 
-            # Tool Execution Check in Standard Generation (run BEFORE synthesis fallback & on raw_tool_candidate so tool tags aren't stripped first)
+            # Tool Execution & Anti-Hesitation Gate in Standard Generation (run BEFORE synthesis fallback & on raw_tool_candidate)
             tool_executed = False
-            if not was_halted and not (getattr(self, "stop_process", None) and self.stop_process.is_set() is True) and tools and self.active_persona_level >= 2 and raw_tool_candidate:
-                has_py_tool = re.search(r'(?:```(?:python)?\s*)?\b(web_search|read_file|read_file_range|write_file|list_directory|organize_files|control_serenitydev|run_terminal_command|get_system_stats|control_rgb|generate_image|generate_video|send_peer_message|send_peer_mail|check_serenity_mailbox|manage_quarantine_mail|share_chat_with_peer|pair_serenity_peer|delegate_to_serenitydev)\s*\(.*?\)', raw_tool_candidate, re.DOTALL | re.IGNORECASE)
-                has_tag_tool = re.search(r'(?:<ctrl42>call:|<\|tool_call>call:|<\|tool_call\|>call:|<\|tool>call:|call:|action:|<(?:channel\|)?(?:execute_tool|executetool)>)\s*([\w_]+)\s*\{', raw_tool_candidate, re.DOTALL | re.IGNORECASE)
-                has_json_tool = re.search(r'\{\s*["\'](?:action|tool|name|function)["\']\s*:\s*["\'](?:web_search|read_file|read_file_range|write_file|list_directory|organize_files|control_serenitydev|run_terminal_command|get_system_stats|control_rgb|generate_image|generate_video|send_peer_message|send_peer_mail|check_serenity_mailbox|manage_quarantine_mail|share_chat_with_peer|pair_serenity_peer|delegate_to_serenitydev)["\']', raw_tool_candidate, re.IGNORECASE)
-                has_xml_tool = bool(re.search(r'<(?:tool_call|function_calls?|function|function=)\b|\[TOOL_CALLS\]', raw_tool_candidate, re.IGNORECASE))
-                if has_py_tool or has_tag_tool or has_json_tool or has_xml_tool:
-                    self.process_queue.put({"status": "thinking_status", "content": "Executing tool..."})
-                    tool_out = self._run_tool_loop(raw_tool_candidate, msgs, params)
+            session_tool_cache: Dict[Tuple[str, str], str] = {}
+            if not was_halted and not (getattr(self, "stop_process", None) and self.stop_process.is_set() is True) and tools and self.active_persona_level >= 2:
+                detected_initial_calls = self._detect_any_tool_calls(raw_tool_candidate) if raw_tool_candidate else False
+                # Turn-0 Anti-Hesitation Gate: if model deferred/asked permission instead of invoking a tool on an actionable prompt
+                if not detected_initial_calls and final_answer and self._is_tool_hesitation(final_answer, user_query=user_message):
+                    self.process_queue.put({"status": "thinking_status", "content": "Resolving hesitation — invoking tools..."})
+                    if streamed_draft_to_ui or streamed_answer_chars > 0:
+                        self.process_queue.put({"status": "streaming_replace", "content": ""})
+                    nudge_msgs = list(msgs) + [
+                        {"role": "assistant", "content": final_answer},
+                        {
+                            "role": "user",
+                            "content": (
+                                "[SYSTEM CONTINUATION]: Do NOT hesitate, announce future actions, or ask permission. "
+                                "Invoke the needed tool(s) immediately now with exact full verbatim paths/queries, "
+                                "or if no tool is needed, deliver the complete substantive answer directly."
+                            ),
+                        },
+                    ]
+                    nudge_out = self._run_blocking_inference(nudge_msgs, params)
+                    if nudge_out:
+                        raw_tool_candidate = nudge_out
+                        msgs = nudge_msgs
+                        detected_initial_calls = self._detect_any_tool_calls(raw_tool_candidate)
+                        if not detected_initial_calls:
+                            post_splits_n = [m.end() for pat in closers_patterns for m in re.finditer(pat, nudge_out, re.IGNORECASE)]
+                            if post_splits_n:
+                                ps_n = max(post_splits_n)
+                                pt_n = re.sub(tag_clean_pattern, '', nudge_out[:ps_n]).strip()
+                                if pt_n and thinking_enabled:
+                                    think_log = f"{think_log}\n{pt_n}".strip() if think_log else pt_n
+                                nudge_out = nudge_out[ps_n:].strip()
+                            final_answer = re.sub(tool_block_clean, '', nudge_out).strip()
+                            final_answer = re.sub(tag_clean_pattern, '', final_answer).strip()
+                            final_answer = re.sub(r'(?i)^thought\s+', '', final_answer).strip()
+
+                if detected_initial_calls and raw_tool_candidate:
+                    if streamed_draft_to_ui or streamed_answer_chars > 0:
+                        self.process_queue.put({"status": "streaming_replace", "content": ""})
+                    self.process_queue.put({"status": "thinking_status", "content": "Executing tool chain..."})
+                    tool_out = self._run_tool_loop(
+                        raw_tool_candidate,
+                        msgs,
+                        params,
+                        tool_cache=session_tool_cache,
+                        original_query=user_message,
+                    )
                     if tool_out != raw_tool_candidate:
                         tool_executed = True
                         # Isolate any post-tool reasoning channel so thoughts never leak into final_answer
@@ -6246,6 +7022,33 @@ class ChatbotApp:
                 
                 eff_level = subagent_level if subagent_level else self.active_persona_level
                 sys_msg = DEEP_COOK_SYSTEM_PROMPTS.get(eff_level, DEEP_COOK_SYSTEM_PROMPTS.get(self.active_persona_level, "You are a logical, step-by-step reasoning AI."))
+                try:
+                    import serenity_resources as _sr_mod
+                    from System.system_prompt_editor import resolve_prompt
+                    _dc_cat = "cecilia" if eff_level == 7 else "deep_cook"
+                    _dc_tgt = "deep_cook" if eff_level == 7 else f"lvl{eff_level}"
+                    sys_msg = resolve_prompt(_dc_cat, _dc_tgt, sys_msg, app=self)
+                    _orig_bo = getattr(_sr_mod, "base_objective", "")
+                    _res_bo = resolve_prompt("deep_cook", "base_objective", _orig_bo, app=self)
+                    if _orig_bo and _res_bo != _orig_bo and _orig_bo in sys_msg:
+                        sys_msg = sys_msg.replace(_orig_bo, _res_bo)
+                    _ph_map = {
+                        "analyze": ("analyze", "phase_analyze"),
+                        "cycle": ("thought", "phase_thought"),
+                        "thought": ("thought", "phase_thought"),
+                        "step": ("draft", "phase_draft"),
+                        "draft": ("draft", "phase_draft"),
+                        "assessment": ("refine", "phase_refine"),
+                        "refine": ("refine", "phase_refine"),
+                    }
+                    _ph_info = _ph_map.get(str(ctype or "").lower())
+                    if _ph_info:
+                        _orig_ph = DEEP_COOK_PHASES.get(_ph_info[0], "")
+                        _res_ph = resolve_prompt("deep_cook", _ph_info[1], _orig_ph, app=self)
+                        if _res_ph and _res_ph != _orig_ph:
+                            sys_msg += f"\n[PHASE DIRECTIVE]: {_res_ph}"
+                except Exception:
+                    pass
                 if subagent_level and subagent_role:
                     sys_msg += f"\n[ACTIVE SUBAGENT DELEGATION]: You are operating as Subagent Level {subagent_level} ({subagent_role}). Apply your specialized analytical lens rigorously to this step." 
                 if self.model_path and "muse" in self.model_path.lower() and "glimmer" in self.model_path.lower():
@@ -6269,18 +7072,24 @@ class ChatbotApp:
                     params["min_p"] = 0.02
                 
                 if self.active_persona_level >= 2 and getattr(self, "tool_registry", None):
+                    dc_chain_rule = (
+                        "\n[AUTONOMOUS TOOL CHAINING]: Call needed tools immediately without announcing or asking permission. "
+                        "Chain tool calls across multiple files/queries until this step is completely verified—never stop after one lookup when unread files or gaps remain."
+                    )
                     if is_gemma:
                         tool_defs = self.tool_registry.get_gemma_declarations(self.active_persona_level)
-                        sys_msg = f"{sys_msg}\n{tool_defs}".strip()
+                        sys_msg = f"{sys_msg}{dc_chain_rule}\n{tool_defs}".strip()
                     else:
                         tool_defs = self.tool_registry.get_python_stubs(self.active_persona_level)
-                        sys_msg = f"{sys_msg}\n[PROGRAMMATIC TOOL CALLING]:\n{tool_defs}".strip()
+                        sys_msg = f"{sys_msg}{dc_chain_rule}\n[PROGRAMMATIC TOOL CALLING]:\n{tool_defs}".strip()
                     if self.config.get("expanded_file_access", False):
                         sys_msg += "\n[LOCAL FILE ACCESS]: Local file/dir access is authorized via `list_directory`, `read_file`, `read_file_range`, `write_file`, `organize_files`. Always pass exact full verbatim paths; never use '...'."
                 
                 msgs = [{"role": "system", "content": sys_msg}, {"role": "user", "content": prompt}]
                 self._ensure_model_chat_format(self.model)
-                stream = self.model.create_chat_completion(messages=msgs, stream=True, **params)
+                stream, msgs = self._open_guarded_chat_stream(
+                    msgs, params, tier=self.current_model_tier, level=self.active_persona_level
+                )
                 
                 if ctype:
                     self.process_queue.put({
@@ -8188,6 +8997,103 @@ class ChatbotApp:
         if hasattr(self, 'thinking_display') and self.thinking_display and self.thinking_display.winfo_exists():
             self.thinking_display.update_status(f"System: {msg}")
 
+    @staticmethod
+    def _supports_native_tool_messages(model_obj: Any) -> bool:
+        """Returns True when active GGUF model has a native Jinja chat_template supporting tool_calls + role:tool."""
+        if model_obj is None or getattr(model_obj, "chat_handler", None) is not None:
+            return False
+        meta = getattr(model_obj, "metadata", None)
+        if not isinstance(meta, dict):
+            return False
+        tpl = meta.get("tokenizer.chat_template", "")
+        if not isinstance(tpl, str) or "tool_calls" not in tpl:
+            return False
+        return any(k in tpl for k in ("tool_response", "role == 'tool'", 'role == "tool"', "!= 'tool'", '!= "tool"'))
+
+    def _detect_any_tool_calls(self, candidate: str) -> bool:
+        """Detects tool calls across PTC, aliases, XML, JSON, and Gemma/legacy tags (mock-safe)."""
+        if not candidate:
+            return False
+        tr = getattr(self, "tool_registry", None)
+        if tr is not None and hasattr(tr, "parse_tool_calls"):
+            try:
+                parsed = tr.parse_tool_calls(candidate)
+                if isinstance(parsed, (list, tuple)):
+                    return bool(parsed)
+            except Exception:
+                pass
+        return bool(GemmaToolRegistry.parse_tool_calls_static(candidate))
+
+    @staticmethod
+    def _is_tool_hesitation(text: str, user_query: Optional[str] = None, mid_chain: bool = False) -> bool:
+        """
+        Detects when a model hesitates instead of calling/chaining tools:
+        1. Announces future tool execution ('Let me read...', 'I will now check...') and stops without calling it.
+        2. Asks unnecessary permission to continue inspecting/searching ('Would you like me to read...', 'Shall I check...').
+        """
+        if not text:
+            return False
+        s = text.strip()
+        if not s or len(s) > 480:
+            return False
+        if user_query is not None and not mid_chain:
+            # On Turn 0, only treat as tool hesitation when the user query plausibly involves files, paths, search, or system actions
+            uq = str(user_query).strip()
+            has_action_cue = bool(re.search(
+                r'(?i)(?:[A-Za-z]:[\\/]|[\w.-]+\.(?:py|txt|md|json|yaml|yml|toml|js|ts|html|css|log|bat|sh|gguf)\b|'
+                r'\b(?:search|look\s*up|find|read|inspect|check|list|folder|directory|files?|write|create|move|copy|rename|run|execute|terminal|stats|vram|cpu|rgb|mailbox|peer|image|gif|video|diagram)\b)',
+                uq,
+            ))
+            if not has_action_cue:
+                return False
+
+        # 1. Mid-task permission asking / stalling instead of chaining
+        perm_pat = (
+            r'(?i)(?:\b(?:would you like me to|shall i|should i|do you want me to|want me to|may i)\s+'
+            r'(?:read|open|inspect|check|list|search|look\s*up|examine|scan|fetch|continue|proceed|run)\b|'
+            r'\b(?:which (?:file|one|folder|directory) would you like|let me know if you(?:\'d like| want) me to\s+(?:read|check|inspect|search|open|continue))|'
+            r'\b(?:standing by|awaiting (?:your )?(?:command|instructions?)|ready for your command)\b)'
+        )
+        if re.search(perm_pat, s):
+            return True
+
+        # 2. Incomplete action announcement (short message announcing a lookup/read without actually emitting the tool call)
+        if len(s) <= 280:
+            announce_pat = (
+                r'(?i)^\s*(?:(?:okay|alright|sure|certainly|got it|understood)[,!.\s]+)?'
+                r'(?:let\s+me|let\'s|i\s+will|i\'ll|i\s+am\s+going\s+to|going\s+to|now\s+i\s+will|next,?\s+i(?:\'ll|\s+will))\s+'
+                r'(?:now\s+|first\s+|next\s+)?'
+                r'(?:read|check|inspect|list|open|search|look\s+up|scan|examine|fetch|query|verify|run)\b'
+            )
+            if re.search(announce_pat, s) and (s.endswith((":", "...")) or len(s.splitlines()) <= 3):
+                return True
+        return False
+
+    @staticmethod
+    def _split_step_thought_and_visible(raw_text: str) -> Tuple[str, str]:
+        """Splits pre-closer reasoning (<channel|>, </think>, </thought>) from visible output/tool calls."""
+        if not raw_text:
+            return "", ""
+        thought_blocks: List[str] = []
+        rem = raw_text
+        # Explicit paired blocks first
+        paired = r'(?is)<(?:think|thought|\|think\|)>(.*?)</(?:think|thought|\|think\|)>|\[THOUGHT\](.*?)\[/THOUGHT\]|<\|channel>thought(.*?)<channel\|>'
+        for m in re.finditer(paired, raw_text):
+            chunk = next((g for g in m.groups() if g is not None), "")
+            if chunk.strip():
+                thought_blocks.append(chunk.strip())
+        if thought_blocks:
+            rem = re.sub(paired, "", raw_text).strip()
+            return "\n".join(thought_blocks), rem
+        # Prefilled thought channel closer (e.g. Gemma-4 post-tool '<|channel>thought\n' prefill closing with '<channel|>')
+        closer_m = list(re.finditer(r'(?i)<channel\|>|<\/think>|<\/thought>|<\/\|think\|>', raw_text))
+        if closer_m:
+            idx = closer_m[-1].end()
+            pre = re.sub(r'(?i)^(?:\s*<\|channel>thought|\s*<(?:think|thought)>|\s*thought\b)\s*', '', raw_text[:closer_m[-1].start()]).strip()
+            post = raw_text[idx:].strip()
+            return pre, post
+        return "", raw_text.strip()
+
     def _run_tool_loop(
         self,
         full_resp,
@@ -8199,10 +9105,12 @@ class ChatbotApp:
         original_query=None,
         collect_evidence=None,
         nested_cyc_tag=None,
+        hesitation_retries=0,
     ):
         """
-        Parses tool calls from model output (supporting Programmatic Tool Calling Python syntax
-        and legacy tags), executes them, emits per-call UI dropdown events, and generates follow-up output.
+        Parses tool calls from model output (supporting Programmatic Tool Calling Python syntax,
+        aliases, XML, JSON, and Gemma-4 native tags), executes multi-call batches & multi-hop chains,
+        recovers from mid-chain hesitation, emits per-call UI dropdown events, and generates follow-up output.
         Configurable recursion limit (default 100, virtually unlimited).
         """
         if getattr(self, "stop_process", None) and self.stop_process.is_set() is True:
@@ -8214,15 +9122,20 @@ class ChatbotApp:
         if depth >= max_tool_depth:
             return f"{full_resp}\n\n[SYSTEM]: Tool recursion safety bound ({max_tool_depth}) reached. Returning current output."
 
+        if tool_cache is None:
+            tool_cache = {}
+
         # Validation guard: tools requiring parameters must have arguments
         req_arg_tools = {
             "send_peer_message": ("peer_id", "message"),
+            "send_peer_mail": ("peer_id", "body"),
             "web_search": ("query",),
             "read_file": ("path",),
             "read_file_range": ("path",),
             "write_file": ("path", "content"),
             "organize_files": ("action", "source_path"),
             "control_serenitydev": ("action",),
+            "delegate_to_serenitydev": ("prompt",),
             "run_terminal_command": ("command",),
             "generate_image": ("prompt",),
             "generate_video": ("prompt",),
@@ -8237,12 +9150,18 @@ class ChatbotApp:
                     return False
             return True
 
+        step_thought, parse_target = ChatbotApp._split_step_thought_and_visible(full_resp)
+        if not parse_target:
+            parse_target = full_resp
+
         valid_calls: List[Tuple[str, Dict[str, Any]]] = []
 
         # 0. Modular multi-format tool parser (supporting PTC, Nemotron, MiniCPM, Spark, Olmo, Mistral, JSON)
         if hasattr(self, "tool_registry") and hasattr(self.tool_registry, "parse_tool_calls"):
             try:
-                parsed_tools = self.tool_registry.parse_tool_calls(full_resp)
+                parsed_tools = self.tool_registry.parse_tool_calls(parse_target)
+                if not parsed_tools and parse_target != full_resp:
+                    parsed_tools = self.tool_registry.parse_tool_calls(full_resp)
                 if isinstance(parsed_tools, (list, tuple)):
                     for c_name, c_args in parsed_tools:
                         if _is_valid_call(c_name, c_args):
@@ -8253,7 +9172,10 @@ class ChatbotApp:
                 pass
 
         if not valid_calls:
-            for c_name, c_args in GemmaToolRegistry.parse_tool_calls_static(full_resp):
+            static_cands = GemmaToolRegistry.parse_tool_calls_static(parse_target)
+            if not static_cands and parse_target != full_resp:
+                static_cands = GemmaToolRegistry.parse_tool_calls_static(full_resp)
+            for c_name, c_args in static_cands:
                 if _is_valid_call(c_name, c_args):
                     valid_calls.append((c_name, dict(c_args) if isinstance(c_args, dict) else {}))
                 else:
@@ -8262,6 +9184,12 @@ class ChatbotApp:
 
         if not valid_calls or (getattr(self, "stop_process", None) and self.stop_process.is_set() is True):
             return full_resp
+
+        if step_thought and depth > 0:
+            try:
+                self.process_queue.put({"status": "thought_log_update", "content": f"\n[Tool Chain Step {depth} Thought]\n{step_thought}\n"})
+            except Exception:
+                pass
 
         READ_ONLY_CACHEABLE = {"list_directory", "read_file", "read_file_range", "web_search", "get_system_stats"}
         executed_records: List[Dict[str, Any]] = []
@@ -8288,7 +9216,8 @@ class ChatbotApp:
                     cached = True
                     observation = (
                         "[CACHED — ALREADY FETCHED EARLIER. Do NOT call this again with the same arguments; "
-                        "inspect different files or answer now.]\n" + tool_cache[cache_key]
+                        "chain to unread files/next tools or synthesize the complete answer if all data is gathered.]\n"
+                        + tool_cache[cache_key]
                     )
                     ok = True
                     dur_ms = 0.0
@@ -8301,7 +9230,7 @@ class ChatbotApp:
                         self.process_queue.put({"status": "log_update", "content": f"\n[TOOL FALLBACK] {call_name}: {str(e)}\n"})
                     dur_ms = (time.time() - t_tool) * 1000.0
                     obs_str = str(observation)
-                    ok = not (obs_str.startswith("Notice:") or obs_str.startswith("[SECURITY RESTRICTION]"))
+                    ok = not (obs_str.startswith("Notice:") or obs_str.startswith("[SECURITY RESTRICTION]") or obs_str.startswith("[USER DENIED]"))
                     if tool_cache is not None and call_name in READ_ONLY_CACHEABLE and ok:
                         tool_cache[cache_key] = obs_str
                     if collect_evidence is not None:
@@ -8325,18 +9254,14 @@ class ChatbotApp:
                 })
                 self.process_queue.put({"status": "tool_log_update", "content": f"Result:\n{obs_str[:1200]}"})
                 executed_records.append({
+                    "call_id": call_id,
                     "call_name": call_name,
                     "args": args,
                     "observation": obs_str,
                     "ok": ok,
                 })
 
-            clean_resp = full_resp
-            clean_resp = re.sub(r'(?s)<think>.*?(?:<\/think>|$)', '', clean_resp, flags=re.IGNORECASE)
-            clean_resp = re.sub(r'(?s)<thought>.*?(?:<\/thought>|$)', '', clean_resp, flags=re.IGNORECASE)
-            clean_resp = re.sub(r'(?s)<\|thought\|>.*?(?:<\/\|thought\|>|$)', '', clean_resp, flags=re.IGNORECASE)
-            clean_resp = re.sub(r'(?s)\[THOUGHT\].*?(?:\[\/THOUGHT\]|$)', '', clean_resp, flags=re.IGNORECASE)
-            clean_resp = re.sub(r'(?s)<\|channel>thought.*?(?:<channel\|>|$)', '', clean_resp, flags=re.IGNORECASE)
+            clean_resp = parse_target
 
             if (
                 executed_records
@@ -8346,67 +9271,172 @@ class ChatbotApp:
                 print("[TOOL] Unrecognized tool notice received and substantial output exists; preserving original output.")
                 return full_resp
 
-            if len(executed_records) == 1:
-                rec0 = executed_records[0]
-                executed_summary = f"Executed tool `{rec0['call_name']}` with args: {json.dumps(rec0['args'], ensure_ascii=False, default=str)}"
-                results_block = f"Tool Results ({rec0['call_name']}):\n{rec0['observation']}"
-            else:
-                executed_summary = "Executed tools: " + ", ".join(
-                    f"`{r['call_name']}`({json.dumps(r['args'], ensure_ascii=False, default=str)})"
-                    for r in executed_records
-                )
-                results_block = "\n\n".join(
-                    f"[TOOL RESULT {i+1}: {r['call_name']} {json.dumps(r['args'], ensure_ascii=False, default=str)}]\n{r['observation']}"
-                    for i, r in enumerate(executed_records)
-                )
-
             mp = getattr(self, "model_path", "")
             is_gemma = isinstance(mp, str) and ("gemma" in mp.lower())
             active_lvl = getattr(self, "active_persona_level", 2)
             if not isinstance(active_lvl, int):
                 active_lvl = 2
 
-            if isinstance(prompt_str, list):
-                follow_instr = (
-                    "Use these tool results to complete your current step (or call another tool with exact full paths if needed)."
-                    if system_prompt_override
-                    else "Deliver the final response now based on these results (or call another tool with exact full paths if needed)."
-                )
-                new_prompt = list(prompt_str) + [
-                    {"role": "assistant", "content": executed_summary},
-                    {"role": "user", "content": f"[{results_block}]\n\n{follow_instr}"},
-                ]
-            else:
-                if system_prompt_override:
-                    sys_for_loop = system_prompt_override
-                else:
-                    sys_for_loop = f"{PERSONA_PROMPTS.get(active_lvl, 'You are Serenity.')}\n[DIRECT STRIKE]: Based on the search / tool results below (or using your existing knowledge if results are unavailable), provide a direct, helpful answer to the user's original query."
-                    if is_gemma and hasattr(self, "tool_registry") and hasattr(self.tool_registry, "get_gemma_declarations"):
-                        sys_for_loop = f"{sys_for_loop}\n{self.tool_registry.get_gemma_declarations(active_lvl)}".strip()
+            use_native_tool_msgs = ChatbotApp._supports_native_tool_messages(getattr(self, "model", None))
 
-                p_str = str(prompt_str or "")
-                ctx_body = p_str if len(p_str) <= 3500 else (p_str[:1500] + "\n...\n" + p_str[-1500:])
-                orig_hdr = f"Original User Request:\n{original_query}\n\n" if original_query else ""
-                end_cmd = "Complete this step now." if system_prompt_override else "Deliver the final response now."
-                new_prompt = [
-                    {"role": "system", "content": sys_for_loop},
+            if use_native_tool_msgs:
+                if isinstance(prompt_str, list):
+                    base_msgs = list(prompt_str)
+                else:
+                    if system_prompt_override:
+                        sys_native = system_prompt_override
+                    else:
+                        sys_native = PERSONA_PROMPTS.get(active_lvl, "You are Serenity.")
+                        if is_gemma and hasattr(self, "tool_registry") and hasattr(self.tool_registry, "get_gemma_declarations"):
+                            sys_native = f"{sys_native}\n{self.tool_registry.get_gemma_declarations(active_lvl)}".strip()
+                        elif hasattr(self, "tool_registry") and hasattr(self.tool_registry, "get_python_stubs"):
+                            sys_native = f"{sys_native}\n[PROGRAMMATIC TOOL CALLING]:\n{self.tool_registry.get_python_stubs(active_lvl)}".strip()
+                    p_str = str(prompt_str or "")
+                    ctx_body = p_str if len(p_str) <= 3500 else (p_str[:1500] + "\n...\n" + p_str[-1500:])
+                    orig_hdr = f"Original User Request:\n{original_query}\n\n" if original_query else ""
+                    base_msgs = [
+                        {"role": "system", "content": sys_native},
+                        {"role": "user", "content": f"{orig_hdr}{ctx_body}".strip()},
+                    ]
+
+                assistant_tc_msg: Dict[str, Any] = {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": r["call_id"],
+                            "type": "function",
+                            "function": {"name": r["call_name"], "arguments": r["args"]},
+                        }
+                        for r in executed_records
+                    ],
+                }
+                if step_thought:
+                    assistant_tc_msg["reasoning_content"] = step_thought
+
+                tool_resp_msgs = [
                     {
-                        "role": "user",
-                        "content": (
-                            f"{orig_hdr}Step Context:\n{ctx_body}\n\n{results_block}\n\n"
-                            f"Rule: Always pass exact full verbatim paths in tool calls (never '...'). "
-                            f"Do not repeat already-cached tool calls. {end_cmd}"
-                        ),
-                    },
+                        "role": "tool",
+                        "tool_call_id": r["call_id"],
+                        "name": r["call_name"],
+                        "content": r["observation"],
+                    }
+                    for r in executed_records
                 ]
+                new_prompt = base_msgs + [assistant_tc_msg] + tool_resp_msgs
+            else:
+                if len(executed_records) == 1:
+                    rec0 = executed_records[0]
+                    executed_summary = f"Executed tool `{rec0['call_name']}` with args: {json.dumps(rec0['args'], ensure_ascii=False, default=str)}"
+                    results_block = f"Tool Results ({rec0['call_name']}):\n{rec0['observation']}"
+                else:
+                    executed_summary = "Executed tools: " + ", ".join(
+                        f"`{r['call_name']}`({json.dumps(r['args'], ensure_ascii=False, default=str)})"
+                        for r in executed_records
+                    )
+                    results_block = "\n\n".join(
+                        f"[TOOL RESULT {i+1}: {r['call_name']} {json.dumps(r['args'], ensure_ascii=False, default=str)}]\n{r['observation']}"
+                        for i, r in enumerate(executed_records)
+                    )
+
+                chain_directive = (
+                    "Evaluate these tool results: if more steps or verification are needed, emit the next tool call immediately; "
+                    "otherwise deliver the complete, grounded final response directly."
+                )
+
+                if isinstance(prompt_str, list):
+                    new_prompt = list(prompt_str) + [
+                        {"role": "assistant", "content": executed_summary},
+                        {"role": "user", "content": f"[{results_block}]\n\nRule: Do not repeat already-cached tool calls. {chain_directive}"},
+                    ]
+                else:
+                    if system_prompt_override:
+                        sys_for_loop = system_prompt_override
+                    else:
+                        sys_for_loop = (
+                            f"{PERSONA_PROMPTS.get(active_lvl, 'You are Serenity.')}\n"
+                            "[TOOL EXECUTION]: Evaluate the tool outputs below. Call another tool if more evidence or verification is needed; "
+                            "otherwise deliver the complete, grounded answer directly."
+                        )
+                        if is_gemma and hasattr(self, "tool_registry") and hasattr(self.tool_registry, "get_gemma_declarations"):
+                            sys_for_loop = f"{sys_for_loop}\n{self.tool_registry.get_gemma_declarations(active_lvl)}".strip()
+                        elif hasattr(self, "tool_registry") and hasattr(self.tool_registry, "get_python_stubs"):
+                            sys_for_loop = f"{sys_for_loop}\n[PROGRAMMATIC TOOL CALLING]:\n{self.tool_registry.get_python_stubs(active_lvl)}".strip()
+
+                    p_str = str(prompt_str or "")
+                    ctx_body = p_str if len(p_str) <= 3500 else (p_str[:1500] + "\n...\n" + p_str[-1500:])
+                    orig_hdr = f"Original User Request:\n{original_query}\n\n" if original_query else ""
+                    new_prompt = [
+                        {"role": "system", "content": sys_for_loop},
+                        {
+                            "role": "user",
+                            "content": (
+                                f"{orig_hdr}Step Context:\n{ctx_body}\n\n{results_block}\n\n"
+                                f"Rule: Do not repeat already-cached tool calls. {chain_directive}"
+                            ),
+                        },
+                    ]
 
             if getattr(self, "stop_process", None) and self.stop_process.is_set() is True:
                 return full_resp
-            self.process_queue.put({"status": "thinking_status", "content": "Synthesizing tool results..."})
-            new_text = self._run_blocking_inference(new_prompt, params)
+            self.process_queue.put({"status": "thinking_status", "content": f"Chaining / evaluating tool results (step {depth + 1})..."})
+
+            use_live_ui_stream = (not system_prompt_override and nested_cyc_tag is None)
+            ui_demux = None
+            if use_live_ui_stream:
+                try:
+                    if "stream_callback" in inspect.signature(self._run_blocking_inference).parameters:
+                        ui_demux = _ChatStreamDemux(self.process_queue)
+                except Exception:
+                    ui_demux = None
+
+            if ui_demux is not None:
+                new_text = self._run_blocking_inference(new_prompt, params, stream_callback=ui_demux.feed)
+                ui_demux.finish()
+                if ui_demux.streamed_visible and self._detect_any_tool_calls(new_text):
+                    self.process_queue.put({"status": "streaming_replace", "content": ""})
+            else:
+                new_text = self._run_blocking_inference(new_prompt, params)
 
             if not new_text or len(new_text.strip()) < 5:
-                new_text = results_block
+                new_text = results_block if not use_native_tool_msgs else "\n\n".join(r["observation"] for r in executed_records)
+
+            # Mid-chain Anti-Hesitation Gate: if model emitted no next tool call yet stalled/asked permission
+            has_hard_block = any(
+                r["observation"].startswith(("[USER DENIED]", "[SECURITY RESTRICTION]"))
+                for r in executed_records
+            )
+            if (
+                not has_hard_block
+                and hesitation_retries < 2
+                and not self._detect_any_tool_calls(new_text)
+            ):
+                post_t, visible_new = ChatbotApp._split_step_thought_and_visible(new_text)
+                if ChatbotApp._is_tool_hesitation(visible_new, mid_chain=True):
+                    if ui_demux is not None and ui_demux.streamed_visible:
+                        self.process_queue.put({"status": "streaming_replace", "content": ""})
+                    if post_t:
+                        try:
+                            self.process_queue.put({"status": "thought_log_update", "content": f"\n[Tool Hesitation Recovery Thought]\n{post_t}\n"})
+                        except Exception:
+                            pass
+                    self.process_queue.put({"status": "thinking_status", "content": "Continuing tool chain without hesitation..."})
+                    hesitation_prompt = list(new_prompt) + [
+                        {"role": "assistant", "content": visible_new or new_text},
+                        {
+                            "role": "user",
+                            "content": (
+                                "[SYSTEM CONTINUATION]: Do NOT stop to announce actions or ask permission. "
+                                "Invoke the next required tool(s) immediately now using exact full verbatim paths, "
+                                "or if all required evidence is already gathered above, provide the complete final answer now."
+                            ),
+                        },
+                    ]
+                    recovered_text = self._run_blocking_inference(hesitation_prompt, params)
+                    if recovered_text and len(recovered_text.strip()) >= 5:
+                        new_text = recovered_text
+                        new_prompt = hesitation_prompt
+                        hesitation_retries += 1
 
             return self._run_tool_loop(
                 new_text,
@@ -8418,6 +9448,7 @@ class ChatbotApp:
                 original_query=original_query,
                 collect_evidence=collect_evidence,
                 nested_cyc_tag=nested_cyc_tag,
+                hesitation_retries=hesitation_retries,
             )
 
         except Exception as e:
@@ -8476,7 +9507,226 @@ class ChatbotApp:
         cleaned = re.sub(r'<(?:tool_call|function_calls?)[\s\S]*?(?:<\/(?:tool_call|function_calls?)>|$)', ' [TOOL_CALL] ', cleaned, flags=re.IGNORECASE)
         cleaned = re.sub(r'\[TOOL_CALLS\][\s\S]*?(?=\n\n|$)', ' [TOOL_CALL] ', cleaned, flags=re.IGNORECASE)
         cleaned = re.sub(r'(?:<ctrl42>call:|<\|tool_call>call:|<\|tool_call\|>call:|<\|tool>call:|call:|action:|<(?:channel\|)?(?:execute_tool|executetool)>)[\s\S]*?(?:<\/(?:execute_tool|executetool)>|\}|\n|$)', ' [TOOL_CALL] ', cleaned, flags=re.IGNORECASE)
-        cleaned = re.sub(r'\b(?:web_search|read_file|read_file_range|write_file|list_directory|organize_files|control_serenitydev|run_terminal_command|get_system_stats|control_rgb|generate_image|generate_video|send_peer_message|send_peer_mail|check_serenity_mailbox|manage_quarantine_mail|share_chat_with_peer|pair_serenity_peer|delegate_to_serenitydev)\s*\([\s\S]*?\)', ' [TOOL_CALL] ', cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r'\b(?:web_search|read_file|read_file_range|write_file|list_directory|organize_files|control_serenitydev|run_terminal_command|get_system_stats|control_rgb|generate_image|generate_video|send_peer_message|send_peer_mail|check_serenity_mailbox|manage_quarantine_mail|share_chat_with_peer|pair_serenity_peer|delegate_to_serenitydev|delegate_subtask|exact_circuit_sandbox)\s*\([\s\S]*?\)', ' [TOOL_CALL] ', cleaned, flags=re.IGNORECASE)
+
+
+        recent = cleaned[-800:]
+        n = len(recent)
+
+        # Check for consecutive repeating identical lines (e.g. spamming the exact same sentence 5+ times)
+        lines = [line.strip() for line in recent.split('\n') if len(line.strip()) >= 15]
+        if len(lines) >= 5:
+            consecutive_count = 1
+            for j in range(1, len(lines)):
+                if lines[j] == lines[j - 1] and lines[j] not in ["[CODE_BLOCK]", "[TOOL_CALL]"]:
+                    consecutive_count += 1
+                    if consecutive_count >= 5:
+                        return True
+                else:
+                    consecutive_count = 1
+
+        min_len = 80
+        max_repeats = 4
+        if n < min_len * max_repeats:
+            return False
+
+        seen = set()
+        for i in range(n - min_len + 1):
+            sub = recent[i:i+min_len]
+            if sub in seen:
+                continue
+            seen.add(sub)
+            if not any(c.isalnum() for c in sub):
+                continue
+            if recent.count(sub) >= max_repeats:
+                return True
+        return False
+
+    def _clean_latex_artifacts(self, text):
+        """Pass-through hygiene: MarkdownEngine handles LaTeX and Math natively during markdown rendering, while cleaning stray literal '/n' tokens."""
+        if not text:
+            return ""
+        return re.sub(r'(?<=\s)/n(?=\s|$)|^/n(?=\s)', '\n', str(text))
+
+    @staticmethod
+    def _clean_deep_cook_step_text(raw_text: str) -> str:
+        """Strips only XML/channel control tags while preserving 100% of a Deep Cook step's prose and math."""
+        if not raw_text:
+            return ""
+        cleaned = re.sub(
+            r'(?i)<\/?think>|<\/?thought>|<\/?\|think\|>|<\|channel\|?>(?:thought|analysis|reasoning|final|text|assistant)|<\/?channel\|>|<\|start\|>assistant\s+to=(?:self|user)(?:<\|message\|>)?|to=(?:self|user)<\|message\|>|<\|eom\|>|<\|eot\|>|<\|im_start\|?>thought|<\|im_end\|?>',
+            '',
+            raw_text
+        )
+        return cleaned.strip()
+
+    @staticmethod
+    def _split_deep_cook_thought_and_output(raw_text: str) -> Tuple[str, str]:
+        """Separates internal thought channel content from visible step output when a closer tag is followed by content."""
+        if not raw_text:
+            return "", ""
+        closers = (
+            r'<\/think>', r'<\/thought>', r'<\/\|think\|>', r'<channel\|>', r'<\/channel\|>',
+            r'<\|channel>text', r'<\|channel>assistant', r'<\|channel\|>final',
+            r'<\|channel\|>text', r'<\|channel\|>assistant',
+            r'<\|start\|>assistant\s+to=user(?:<\|message\|>)?', r'to=user<\|message\|>',
+        )
+        last_end = -1
+        for pat in closers:
+            for m in re.finditer(pat, raw_text, re.IGNORECASE):
+                if m.end() > last_end:
+                    last_end = m.end()
+        if last_end != -1:
+            post_clean = ChatbotApp._clean_deep_cook_step_text(raw_text[last_end:])
+            if post_clean:
+                pre_clean = ChatbotApp._clean_deep_cook_step_text(raw_text[:last_end])
+                return pre_clean, post_clean
+        return "", ChatbotApp._clean_deep_cook_step_text(raw_text)
+
+    @staticmethod
+    def _extract_cycle_plan_points(plan_txt: str, current_cycle: int, min_p: int = 2, max_p: int = 5) -> list:
+        """
+        Extracts actionable Cycle Plan points from `plan_txt`, autonomously supporting
+        between `min_p` (2) and `max_p` (5) steps based on the model's cycle plan while
+        ignoring horizontal rules (`---`) and standalone bold section headers (`**Header:**`).
+        """
+        if not plan_txt or not plan_txt.strip():
+            return [
+                f"1. Establish core parameters and primary derivations for Cycle {current_cycle}.",
+                f"2. Verify boundary conditions and synthesize findings for Cycle {current_cycle}."
+            ]
+
+        target_section = plan_txt
+        plan_header_matches = list(re.finditer(r'(?im)^(?:\*\*|#+\s*)?(?:Cycle\s*\d+\s*Plan|Execution\s*Plan|Action\s*Plan|Plan\s*for\s*Cycle).*$', plan_txt))
+        if plan_header_matches:
+            target_section = plan_txt[plan_header_matches[-1].end():]
+
+        def _scan_lines(text_block: str):
+            numbered = []
+            bullets = []
+            for raw_line in text_block.splitlines():
+                s = raw_line.strip()
+                if not s:
+                    continue
+                if re.match(r'^[-*_]{3,}$', s):
+                    continue
+                if re.match(r'^\*\*[^*]+:\*\*$', s):
+                    continue
+                m_num = re.match(r'^(\d+)[\.\)]\s+(.+)$', s)
+                if m_num and len(m_num.group(2).strip()) > 8:
+                    numbered.append(s)
+                    continue
+                m_bul = re.match(r'^[-*]\s+(.+)$', s)
+                if m_bul and len(m_bul.group(1).strip()) > 8:
+                    bullets.append(s)
+            return numbered if numbered else bullets
+
+        candidates = _scan_lines(target_section)
+        if not candidates and target_section != plan_txt:
+            candidates = _scan_lines(plan_txt)
+        if not candidates:
+            return [
+                f"1. Establish core parameters and primary derivations for Cycle {current_cycle}.",
+                f"2. Verify boundary conditions and synthesize findings for Cycle {current_cycle}."
+            ]
+        if len(candidates) > max_p and target_section == plan_txt:
+            selected = candidates[-max_p:]
+        else:
+            selected = candidates[:max_p]
+        if len(selected) < min_p:
+            selected.append(f"{len(selected)+1}. Verify constraints, edge cases, and quantitative implications for Cycle {current_cycle}.")
+        return selected
+
+    def _handle_deep_cook_ui_start(self, msg):
+        """Initializes a new dropdown block for streaming Deep Cook tokens."""
+        hist = self.chat_history
+        if hist is None: return
+        
+        ctype = msg.get("ctype")
+        cnum = msg.get("cnum", 1)
+        default_dnum = 0 if ctype in ("cycle", "memory") else 1
+        dnum = msg.get("dnum", default_dnum)
+        title = msg.get("title", "")
+        
+        tag = f"dc_{ctype}_{cnum}_{dnum}"
+        body_tag = f"dc_body_{ctype}_{cnum}_{dnum}"
+        self.state["current_deep_cook_active_tag"] = tag
+        self.state["current_deep_cook_active_body_tag"] = body_tag
+        
+        lock_scroll, saved_y0, saved_top = self._capture_scroll_anchor(hist)
+        hist.config(state='normal')
+        
+        if ctype == "cycle":
+            self.state["current_deep_cook_cyc_tag"] = tag
+            def toggle_cyc(t=tag, b=None, c=cnum):
+                self.toggle_cyc_tag(t, b, c)
+            
+            btn = tk.Button(hist, text=f"[+] View Cycle {cnum}", bg="#202020", fg="#888888", relief=tk.FLAT, font=self.fonts["stats"])
+            btn.config(command=lambda t=tag, b=btn, c=cnum: toggle_cyc(t, b, c))
+            
+            hist.insert(tk.END, "\n", ("ai",))
+            hist.window_create(tk.END, window=btn)
+            hist.insert(tk.END, "\n", ("ai",))
+            hist.insert(tk.END, f"{title}\n", (body_tag, tag, "ai"))
+            hist.tag_config(tag, elide=True, foreground="#808080", font=self.fonts["log"])
+            self.state[f"nested_tags_{tag}"] = []
+
+        elif ctype == "draft":
+            cyc_tag = self.state.get("current_deep_cook_cyc_tag")
+            if not cyc_tag:
+                cyc_tag = f"dc_cycle_{cnum}_0"
+                self.state["current_deep_cook_cyc_tag"] = cyc_tag
+            if f"nested_tags_{cyc_tag}" not in self.state: self.state[f"nested_tags_{cyc_tag}"] = []
+            if tag not in self.state[f"nested_tags_{cyc_tag}"]:
+                self.state[f"nested_tags_{cyc_tag}"].append(tag)
+            m_sub = re.search(r'(\[Lvl\s+\d+:[^\]]+\])', str(title or ""))
+            sub_lbl = f" {m_sub.group(1)}" if m_sub else ""
+            step_lbl = f"Step {dnum}{sub_lbl}"
+            def toggle_draft(t=tag, b=None, sl=step_lbl):
+                is_elided = str(hist.tag_cget(t, "elide")) in ["1", "True", "true"]
+                new_state = not is_elided
+                hist.tag_config(t, elide=new_state)
+                if b: b.config(text=f"{'[-]' if not new_state else '[+]'} {sl}")
+
+            btn = tk.Button(hist, text=f"[+] {step_lbl}", bg="#151515", fg="#777777", relief=tk.FLAT, font=self.fonts["stats"])
+            btn.config(command=lambda t=tag, b=btn, sl=step_lbl: toggle_draft(t, b, sl))
+            self.state[f"draft_btn_{tag}"] = (btn, step_lbl)
+            
+            hist.insert(tk.END, "  ", (cyc_tag, "ai"))
+            hist.window_create(tk.END, window=btn)
+            hist.tag_add(cyc_tag, "end-2c", "end-1c")
+            hist.tag_add("ai", "end-2c", "end-1c")
+            hist.insert(tk.END, "\n", (cyc_tag, "ai"))
+            hist.insert(tk.END, f"  --- {title} ---\n  ", (body_tag, tag, "ai"))
+            hist.tag_config(tag, elide=True, foreground="#707070", font=self.fonts["log"])
+
+        elif ctype == "memory":
+            def toggle_mem(t=tag, b=None):
+                is_elided = str(hist.tag_cget(t, "elide")) in ["1", "True", "true"]
+                new_state = not is_elided
+                hist.tag_config(t, elide=new_state)
+                if b: b.config(text=f"{'[+]' if new_state else '[-]'} {title or 'Context Assessment'}")
+
+            btn = tk.Button(hist, text=f"[+] {title or 'Context Assessment'}", bg="#1a1a2e", fg="#ababab", relief=tk.FLAT, font=self.fonts["stats"])
+            btn.config(command=lambda t=tag, b=btn: toggle_mem(t, b))
+            
+            hist.insert(tk.END, "\n", ("ai",))
+            hist.window_create(tk.END, window=btn)
+            hist.insert(tk.END, "\n", ("ai",))
+            hist.insert(tk.END, f"--- {title or 'Context Assessment'} ---\n", (body_tag, tag, "ai"))
+            hist.tag_config(tag, elide=True, foreground="#ababab", font=self.fonts["log"])
+
+        hist.config(state='disabled')
+        self._restore_or_scroll_bottom(hist, lock_scroll, saved_y0, saved_top, target=tk.END)
+
+    def _handle_deep_cook_ui_stream(self, msg):
+        """Appends tokens to the currently active Deep Cook UI block."""
+        hist = self.chat_history
+        if hist is None: return
+        
+        content = msg.get("content", "")
+        cleaned = re.sub(r'(?:<ctrl42>call:|<\|tool_call>call:|<\|tool_call\|>call:|<\|tool>call:|call:|action:|<(?:channel\|)?(?:execute_tool|executetool)>)[\s\S]*?(?:<\/(?:execute_tool|executetool)>|\}|\n|$)', ' [TOOL_CALL] ', cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r'\b(?:web_search|read_file|read_file_range|write_file|list_directory|organize_files|control_serenitydev|run_terminal_command|get_system_stats|control_rgb|generate_image|generate_video|send_peer_message|send_peer_mail|check_serenity_mailbox|manage_quarantine_mail|share_chat_with_peer|pair_serenity_peer|delegate_to_serenitydev|delegate_subtask|exact_circuit_sandbox)\s*\([\s\S]*?\)', ' [TOOL_CALL] ', cleaned, flags=re.IGNORECASE)
 
 
         recent = cleaned[-800:]
@@ -9751,13 +11001,14 @@ class ChatbotApp:
                         if self.model_path and "muse" in self.model_path.lower() and "glimmer" in self.model_path.lower():
                             r_str = self.config.get("muse_reasoning_strength", "xhigh")
                             if r_str != "off": sys_prompt += f"\nReasoning strength: {r_str}"
-                        stream = self.model.create_chat_completion(
-                            messages=[
+                        stream, _ = self._open_guarded_chat_stream(
+                            [
                                 {"role": "system", "content": sys_prompt},
                                 {"role": "user", "content": prompt_content}
                             ],
-                            **self._get_inference_params(),
-                            stream=True
+                            self._get_inference_params(),
+                            tier=self.current_model_tier,
+                            level=self.active_persona_level,
                         )
                         
                         final_analysis = ""
@@ -9877,13 +11128,14 @@ class ChatbotApp:
                         if self.model_path and "muse" in self.model_path.lower() and "glimmer" in self.model_path.lower():
                             r_str = self.config.get("muse_reasoning_strength", "xhigh")
                             if r_str != "off": sys_prompt += f"\nReasoning strength: {r_str}"
-                        stream = self.model.create_chat_completion(
-                            messages=[
+                        stream, _ = self._open_guarded_chat_stream(
+                            [
                                 {"role": "system", "content": sys_prompt},
                                 {"role": "user", "content": prompt_content}
                             ],
-                            **self._get_inference_params(),
-                            stream=True
+                            self._get_inference_params(),
+                            tier=self.current_model_tier,
+                            level=self.active_persona_level,
                         )
                         
                         final_analysis = ""
@@ -10203,6 +11455,13 @@ class ChatbotApp:
 
             self.process_queue.put({"status": "thinking_status", "content": "Refining Response..."})
             persona_instr = PERSONA_PROMPTS.get(self.active_persona_level, "You are Serenity.")
+            try:
+                from System.system_prompt_editor import resolve_prompt
+                _syn_cat = "cecilia" if self.active_persona_level == 7 else "persona"
+                _syn_tgt = "core" if self.active_persona_level == 7 else str(self.active_persona_level)
+                persona_instr = resolve_prompt(_syn_cat, _syn_tgt, persona_instr, app=self)
+            except Exception:
+                pass
             synth_sys = (
                 f"{persona_instr}\n\n"
                 "[TASK]: Convert the provided reasoning history into a direct final response. "
@@ -10225,7 +11484,7 @@ class ChatbotApp:
                     "Output ONLY the final response text. No tags, no thinking, no explanations of your process."
                 )
                 strike_sys = (
-                    f"{PERSONA_PROMPTS.get(self.active_persona_level, 'You are Serenity.')}\n"
+                    f"{persona_instr}\n"
                     "[DIRECT STRIKE MODE]: Output the final response only."
                 ) if is_gemma else "You are Serenity."
                 msgs_strike = [
@@ -10254,8 +11513,12 @@ class ChatbotApp:
             return ""
         try:
             from serenity_resources import LEVEL7_SYNTHESIS_SYSTEM_PROMPT
+            try:
+                from System.system_prompt_editor import resolve_prompt
+                _l7_sys = resolve_prompt("cecilia", "synthesis", LEVEL7_SYNTHESIS_SYSTEM_PROMPT, app=self)
+            except Exception:
+                _l7_sys = LEVEL7_SYNTHESIS_SYSTEM_PROMPT
             self.process_queue.put({"status": "thinking_status", "content": "Cecilia is delivering her truth..."})
-            is_gemma = "gemma" in (self.model_path or "").lower()
             params = self._get_inference_params()
             history_subset = reasoning_history[-10000:] if len(reasoning_history) > 10000 else reasoning_history
 
@@ -10271,7 +11534,7 @@ class ChatbotApp:
                     dmn_context = f"[ORGANIZED BACKEND THOUGHTS]: {backbone}\n\n"
 
             critique_part = f"\n[CRITIQUE FINDINGS]: {critique_txt}\n" if critique_txt and critique_txt != "[SKIPPED - EARLY RESOLUTION]" else ""
-            
+
             final_prompt = (
                 f"User Query: {user_msg}\n\n"
                 f"{dmn_context}"
@@ -10290,14 +11553,22 @@ class ChatbotApp:
             }
 
             msgs = [
-                {"role": "system", "content": LEVEL7_SYNTHESIS_SYSTEM_PROMPT},
+                {"role": "system", "content": _l7_sys},
                 {"role": "user", "content": final_prompt}
             ]
-            raw_response = self._run_blocking_inference(msgs, synth_params)
+            can_stream = "stream_callback" in inspect.signature(self._run_blocking_inference).parameters
+            if can_stream:
+                demux = _ChatStreamDemux(self.process_queue)
+                raw_response = self._run_blocking_inference(msgs, synth_params, stream_callback=demux.feed)
+                demux.finish()
+            else:
+                raw_response = self._run_blocking_inference(msgs, synth_params)
 
             full_compiled_text = self._sanitize_synthesis_output(raw_response)
             if self._looks_like_thought_only(full_compiled_text):
-                self.process_queue.put({"status": "log_update", "content": "[LEVEL6 WARNING] Cecilia output appears thought-like; retrying with more direct instruction.\n"})
+                self.process_queue.put({"status": "log_update", "content": "[LEVEL7 WARNING] Cecilia output appears thought-like; retrying with more direct instruction.\n"})
+                if can_stream:
+                    self.process_queue.put({"status": "streaming_replace", "content": ""})
                 retry_prompt = (
                     f"User Query: {user_msg}\n\n"
                     f"Hidden Variables & Reasoning Found:\n{history_subset}\n\n"
@@ -10305,21 +11576,79 @@ class ChatbotApp:
                     "Only speak the final response."
                 )
                 retry_msgs = [
-                    {"role": "system", "content": LEVEL7_SYNTHESIS_SYSTEM_PROMPT},
+                    {"role": "system", "content": _l7_sys},
                     {"role": "user", "content": retry_prompt}
                 ]
                 retry_raw = self._run_blocking_inference(retry_msgs, synth_params)
                 full_compiled_text = self._sanitize_synthesis_output(retry_raw)
-                self.process_queue.put({"status": "log_update", "content": "[LEVEL6] Retry complete.\n"})
+                self.process_queue.put({"status": "log_update", "content": "[LEVEL7] Retry complete.\n"})
 
-            self.process_queue.put({"status": "log_update", "content": "[LEVEL6] Cecilia synthesis complete.\n"})
+            self.process_queue.put({"status": "log_update", "content": "[LEVEL7] Cecilia synthesis complete.\n"})
             return full_compiled_text if full_compiled_text else None
         except Exception as e:
-            self.process_queue.put({"status": "log_update", "content": f"[LEVEL6 ERROR] {e}\n"})
+            self.process_queue.put({"status": "log_update", "content": f"[LEVEL7 ERROR] {e}\n"})
             print(f"Cecilia Synthesis Error: {e}")
             return f"Cecilia encountered a truth she couldn't yet speak: {str(e)}"
 
-    _perform_level6_synthesis = _perform_level7_synthesis
+    def _perform_level6_synthesis(self, user_msg, reasoning_history, critique_txt=""):
+        """Dedicated executive synthesis for Serenity Prime (Level 6)."""
+        if getattr(self, "stop_process", None) and self.stop_process.is_set() is True:
+            return ""
+        try:
+            from serenity_resources import LEVEL6_SYNTHESIS_SYSTEM_PROMPT
+            try:
+                from System.system_prompt_editor import resolve_prompt
+                _l6_sys = resolve_prompt("orchestrator", "lvl6_synthesis", LEVEL6_SYNTHESIS_SYSTEM_PROMPT, app=self)
+            except Exception:
+                _l6_sys = LEVEL6_SYNTHESIS_SYSTEM_PROMPT
+            self.process_queue.put({"status": "thinking_status", "content": "Serenity Prime is synthesizing..."})
+            params = self._get_inference_params()
+            history_subset = reasoning_history[-10000:] if len(reasoning_history) > 10000 else reasoning_history
+            critique_part = f"\n[CRITIQUE FINDINGS]: {critique_txt}\n" if critique_txt and critique_txt != "[SKIPPED - EARLY RESOLUTION]" else ""
+
+            final_prompt = (
+                f"User Query: {user_msg}\n\n"
+                f"Verified Findings & Reasoning:\n{history_subset}\n\n"
+                f"{critique_part}"
+                "Deliver the complete, grounded, high-clarity final answer directly as Serenity Prime without internal thought tags."
+            )
+            synth_params = dict(params)
+            synth_params["max_tokens"] = 4096
+            synth_params["chat_template_kwargs"] = {
+                "enable_thinking": False,
+                "reasoning_effort": "low",
+                "reasoning_strength": "off"
+            }
+            msgs = [
+                {"role": "system", "content": _l6_sys},
+                {"role": "user", "content": final_prompt}
+            ]
+            can_stream = "stream_callback" in inspect.signature(self._run_blocking_inference).parameters
+            if can_stream:
+                demux = _ChatStreamDemux(self.process_queue)
+                raw_response = self._run_blocking_inference(msgs, synth_params, stream_callback=demux.feed)
+                demux.finish()
+            else:
+                raw_response = self._run_blocking_inference(msgs, synth_params)
+
+            full_compiled_text = self._sanitize_synthesis_output(raw_response)
+            if self._looks_like_thought_only(full_compiled_text):
+                self.process_queue.put({"status": "log_update", "content": "[LEVEL6 WARNING] Output appears thought-like; retrying directly.\n"})
+                if can_stream:
+                    self.process_queue.put({"status": "streaming_replace", "content": ""})
+                retry_msgs = [
+                    {"role": "system", "content": _l6_sys},
+                    {"role": "user", "content": f"User Query: {user_msg}\n\nVerified Findings:\n{history_subset}\n\nOutput ONLY the final answer directly."}
+                ]
+                retry_raw = self._run_blocking_inference(retry_msgs, synth_params)
+                full_compiled_text = self._sanitize_synthesis_output(retry_raw)
+
+            self.process_queue.put({"status": "log_update", "content": "[LEVEL6] Serenity Prime synthesis complete.\n"})
+            return full_compiled_text if full_compiled_text else None
+        except Exception as e:
+            self.process_queue.put({"status": "log_update", "content": f"[LEVEL6 ERROR] {e}\n"})
+            print(f"Level 6 Synthesis Error: {e}")
+            return f"Serenity Prime synthesis encountered an error: {str(e)}"
 
     def _finalize_message(self, user_msg, think_log, final_answer, error=False, halted=False):
         is_halted = bool(halted) or bool(self.state.get("was_halted", False)) or bool(getattr(self, "stop_process", None) and self.stop_process.is_set() is True)
@@ -10702,11 +12031,12 @@ class ChatbotApp:
                         }
                         st_post = self.affect_engine.state
                         post_mood = self.affect_engine.derive_dynamic_mood()
+                        c_post = self.oversight_controller.confidence_state.confidence_c if getattr(self, "oversight_controller", None) else 0.5
                         self.process_queue.put({
                             "status": "thought_log_update",
                             "content": (
-                                f"\n[AFFECT ENGINE STATS (3D PAD - Post-Turn Update)]\n"
-                                f"  PAD Vector : V={st_post.valence:+.3f} | A={st_post.arousal:+.3f} | D={st_post.dominance:+.3f} | Mood: {post_mood}\n"
+                                f"\n[AFFECT ENGINE STATS (3D PAD+C - Post-Turn Update)]\n"
+                                f"  PAD+C Vec  : V={st_post.valence:+.3f} | A={st_post.arousal:+.3f} | D={st_post.dominance:+.3f} | C={c_post:.3f} | Mood: {post_mood}\n"
                             )
                         })
 
@@ -11029,7 +12359,8 @@ class ChatbotApp:
             self.config.get("dark_mode", False),
             lvl,
             (self.model is not None),
-            float(self.config.get("texture_intensity", 1.0))
+            float(self.config.get("texture_intensity", 1.0)),
+            color_overrides=self.config.get("color_overrides", {}),
         )
         self.apply_current_theme()
         
@@ -11818,6 +13149,15 @@ class ChatbotApp:
             "offline_mode": False,
             "kiwix_search_enabled": True,
             "kiwix_zim_dir": "",
+            "extended_archive_dir": "",
+            "fluff_trim_enabled": True,
+            "fluff_trim_endpoint": "",
+            "auto_backup_before_trim": True,
+            "serenity_trim_oversight_mode": "off",
+            "cecilia_hybrid_affect_slider": 0.0,
+            "kv_trim_oversight_enabled": False,
+            "trim_queue_persist": True,
+            "trim_oversight_nonblocking": True,
             "tutorial_completed": False,
             "repeat_detection_mode": "lazy",
             "expanded_file_access": False,
@@ -11865,9 +13205,11 @@ class ChatbotApp:
             ("deep_cook_formatting", "inline"),
             ("normal_generation_formatting", "inline"),
             ("delegation_enabled", True),
+            ("delegation_architecture", "tool_driven"),
             ("delegation_model_mode", "lvl6_7_model"),
             ("subagent_selection_mode", "minimal"),
             ("cecilia_delegation_mode", "shadow_wizard"),
+            ("color_overrides", {}),
             ("show_cecilia_slider", False),
             ("delegation_chain_preset", "standard (L2 Search -> L3 Store -> L5 Reason -> L6/7 Approve)"),
             ("delegation_handoff_target", "lvl3_compiler (Staging & Aggregation)"),
@@ -11893,7 +13235,9 @@ class ChatbotApp:
                 str(self.config.get("texture_style", "default")),
                 bool(self.config.get("dark_mode", False)),
                 int(getattr(self, "active_persona_level", 3)),
-                bool(self.model is not None)
+                bool(self.model is not None),
+                float(self.config.get("texture_intensity", 1.0)),
+                color_overrides=self.config.get("color_overrides", {}),
             )
         except Exception as te:
             print(f"[THEME] Failed to apply theme from config: {te}")
@@ -11941,9 +13285,15 @@ class ChatbotApp:
             sec_lvl_color = THEME.get("_persona_secondary_color", PERSONA_SECONDARY_COLORS.get(lvl, accent_sec))
             
             is_persona_active = (getattr(self, 'model', None) is not None) or (THEME.get("_theme_name") == "persona")
-            response_border = lvl_color if is_persona_active else trim
-            prompt_border = sec_lvl_color if is_persona_active else trim
-            thought_fg = desaturate_color(chat_fg)
+            response_border = THEME.get("response_border_color", lvl_color if is_persona_active else trim)
+            prompt_border = THEME.get("prompt_border_color", sec_lvl_color if is_persona_active else trim)
+            prompt_fg = THEME.get("prompt_text_color", accent_sec)
+            resp_fg = THEME.get("response_text_color", chat_fg)
+            log_fg = THEME.get("log_text_color", accent_sec)
+            thought_fg = THEME.get("thought_text_color", desaturate_color(resp_fg))
+            h1_fg = THEME.get("header_1_color", accent_hl)
+            h2_fg = THEME.get("header_2_color", accent_sec)
+            h3_fg = THEME.get("header_3_color", accent)
 
             # Prompt Box with Themed Persona Borders (2nd persona color when loaded)
             if hasattr(self, 'input_control_frame') and self.input_control_frame and self.input_control_frame.winfo_exists():
@@ -11951,7 +13301,7 @@ class ChatbotApp:
             if hasattr(self, 'attachment_frame') and self.attachment_frame and self.attachment_frame.winfo_exists():
                 self.attachment_frame.config(bg=prompt_border)
             if hasattr(self, 'user_input') and self.user_input and self.user_input.winfo_exists():
-                self.user_input.config(bg=widget_bg, fg=accent_sec, insertbackground=accent, 
+                self.user_input.config(bg=widget_bg, fg=prompt_fg, insertbackground=accent, 
                                        highlightthickness=1, highlightbackground=prompt_border, highlightcolor=prompt_border)
 
             # Loading Bar & ThinkingDisplay Theming
@@ -11978,47 +13328,47 @@ class ChatbotApp:
 
             # Chat History & Tags with Themed Persona Borders (Main persona color for response window)
             if hasattr(self, 'chat_history') and self.chat_history and self.chat_history.winfo_exists():
-                self.chat_history.config(bg=chat_bg, fg=chat_fg, highlightthickness=1,
+                self.chat_history.config(bg=chat_bg, fg=resp_fg, highlightthickness=1,
                                          highlightbackground=response_border, highlightcolor=response_border)
-                self.chat_history.tag_config("user_lead", foreground=accent_sec)
-                self.chat_history.tag_config("user", foreground=accent_sec)
-                self.chat_history.tag_config("ai_lead", foreground=accent_hl)
-                self.chat_history.tag_config("ai", foreground=chat_fg)
-                self.chat_history.tag_config("md_header", foreground=accent_hl)
-                self.chat_history.tag_config("md_header_1", foreground=accent_hl)
-                self.chat_history.tag_config("md_header_2", foreground=accent_hl)
-                self.chat_history.tag_config("md_header_3", foreground=accent)
+                self.chat_history.tag_config("user_lead", foreground=prompt_fg)
+                self.chat_history.tag_config("user", foreground=prompt_fg)
+                self.chat_history.tag_config("ai_lead", foreground=h1_fg)
+                self.chat_history.tag_config("ai", foreground=resp_fg)
+                self.chat_history.tag_config("md_header", foreground=h1_fg)
+                self.chat_history.tag_config("md_header_1", foreground=h1_fg)
+                self.chat_history.tag_config("md_header_2", foreground=h2_fg)
+                self.chat_history.tag_config("md_header_3", foreground=h3_fg)
                 self.chat_history.tag_config("md_bold", foreground=accent)
                 self.chat_history.tag_config("md_italic", foreground=accent_sec)
-                self.chat_history.tag_config("md_bold_italic", foreground=accent_hl)
+                self.chat_history.tag_config("md_bold_italic", foreground=h1_fg)
                 self.chat_history.tag_config("md_thought", foreground=thought_fg)
-                self.chat_history.tag_config("md_code", foreground=accent_hl, background="#050505" if dark_mode else "#111111")
-                self.chat_history.tag_config("md_list", foreground=chat_fg)
+                self.chat_history.tag_config("md_code", foreground=h1_fg, background="#050505" if dark_mode else "#111111")
+                self.chat_history.tag_config("md_list", foreground=resp_fg)
                 self.chat_history.tag_config("md_math_inline", foreground=accent_sec)
                 self.chat_history.tag_config("md_math_block", foreground=accent_sec)
-                self.chat_history.tag_config("md_table", foreground=accent_hl)
+                self.chat_history.tag_config("md_table", foreground=h1_fg)
                 self.chat_history.tag_config("md_quote", foreground=accent)
                 self.chat_history.tag_config("md_strike", foreground="#7f848e")
-                self.chat_history.tag_config("stats", foreground=accent_hl)
+                self.chat_history.tag_config("stats", foreground=h1_fg)
                 
             if hasattr(self, 'past_history_view') and self.past_history_view and self.past_history_view.winfo_exists():
-                self.past_history_view.config(bg=chat_bg, fg=chat_fg, highlightthickness=1,
+                self.past_history_view.config(bg=chat_bg, fg=resp_fg, highlightthickness=1,
                                               highlightbackground=response_border, highlightcolor=response_border)
-                self.past_history_view.tag_config("user_lead", foreground=accent_sec)
-                self.past_history_view.tag_config("user", foreground=accent_sec)
-                self.past_history_view.tag_config("ai_lead", foreground=accent_hl)
-                self.past_history_view.tag_config("ai", foreground=chat_fg)
-                self.past_history_view.tag_config("md_header", foreground=accent_hl)
-                self.past_history_view.tag_config("md_header_1", foreground=accent_hl)
-                self.past_history_view.tag_config("md_header_2", foreground=accent_hl)
-                self.past_history_view.tag_config("md_header_3", foreground=accent)
+                self.past_history_view.tag_config("user_lead", foreground=prompt_fg)
+                self.past_history_view.tag_config("user", foreground=prompt_fg)
+                self.past_history_view.tag_config("ai_lead", foreground=h1_fg)
+                self.past_history_view.tag_config("ai", foreground=resp_fg)
+                self.past_history_view.tag_config("md_header", foreground=h1_fg)
+                self.past_history_view.tag_config("md_header_1", foreground=h1_fg)
+                self.past_history_view.tag_config("md_header_2", foreground=h2_fg)
+                self.past_history_view.tag_config("md_header_3", foreground=h3_fg)
                 self.past_history_view.tag_config("md_bold", foreground=accent)
                 self.past_history_view.tag_config("md_italic", foreground=accent_sec)
                 self.past_history_view.tag_config("md_thought", foreground=thought_fg)
-                self.past_history_view.tag_config("md_code", foreground=accent_hl, background="#050505" if dark_mode else "#111111")
+                self.past_history_view.tag_config("md_code", foreground=h1_fg, background="#050505" if dark_mode else "#111111")
                 
             if hasattr(self, 'user_input') and self.user_input and self.user_input.winfo_exists():
-                self.user_input.config(bg=widget_bg, fg=accent_sec, insertbackground=accent)
+                self.user_input.config(bg=widget_bg, fg=prompt_fg, insertbackground=accent)
                 
             if hasattr(self, 'prompt_display') and self.prompt_display and self.prompt_display.winfo_exists():
                 self.prompt_display.config(bg=trim, fg=accent)
@@ -12147,10 +13497,10 @@ class ChatbotApp:
                 self.error_log.config(bg=widget_bg, fg="#ff8a8a" if not dark_mode else "#ff6666", insertbackground=accent)
                 self.error_log.tag_config("stderr", foreground="#ff8a8a" if not dark_mode else "#ff6666")
             if hasattr(self, 'tool_log') and self.tool_log and self.tool_log.winfo_exists():
-                self.tool_log.config(bg=widget_bg, fg=accent_sec, insertbackground=accent_sec)
+                self.tool_log.config(bg=widget_bg, fg=log_fg, insertbackground=log_fg)
             if hasattr(self, 'diag_log') and self.diag_log and self.diag_log.winfo_exists():
-                self.diag_log.config(bg=widget_bg, fg=accent_hl, insertbackground=accent_hl)
-                self.diag_log.tag_config("diag", foreground=accent_hl)
+                self.diag_log.config(bg=widget_bg, fg=log_fg, insertbackground=log_fg)
+                self.diag_log.tag_config("diag", foreground=log_fg)
 
             # Telemetry UI & System Stats
             if hasattr(self, 'stats_frame') and self.stats_frame and self.stats_frame.winfo_exists():
@@ -12218,9 +13568,11 @@ class ChatbotApp:
             'deep_cook_formatting': self.config.get("deep_cook_formatting", "inline"),
             'normal_generation_formatting': self.config.get("normal_generation_formatting", "inline"),
             'delegation_enabled': bool(self.config.get("delegation_enabled", True)),
+            'delegation_architecture': self.config.get("delegation_architecture", "tool_driven"),
             'delegation_model_mode': self.config.get("delegation_model_mode", "lvl6_7_model"),
             'subagent_selection_mode': self.config.get("subagent_selection_mode", "minimal"),
             'cecilia_delegation_mode': self.config.get("cecilia_delegation_mode", "shadow_wizard"),
+            'color_overrides': dict(self.config.get("color_overrides", {})),
             'show_cecilia_slider': bool(self.config.get("show_cecilia_slider", False)),
             'delegation_chain_preset': self.config.get("delegation_chain_preset", "standard (L2 Search -> L3 Store -> L5 Reason -> L6/7 Approve)"),
             'delegation_handoff_target': self.config.get("delegation_handoff_target", "lvl3_compiler (Staging & Aggregation)"),
@@ -12274,6 +13626,15 @@ class ChatbotApp:
             'offline_mode': self.config.get("offline_mode", False),
             'kiwix_search_enabled': self.config.get("kiwix_search_enabled", True),
             'kiwix_zim_dir': self.config.get("kiwix_zim_dir", ""),
+            'extended_archive_dir': self.config.get("extended_archive_dir", ""),
+            'fluff_trim_enabled': bool(self.config.get("fluff_trim_enabled", True)),
+            'fluff_trim_endpoint': str(self.config.get("fluff_trim_endpoint", "")),
+            'auto_backup_before_trim': bool(self.config.get("auto_backup_before_trim", True)),
+            'serenity_trim_oversight_mode': str(self.config.get("serenity_trim_oversight_mode", "off")),
+            'cecilia_hybrid_affect_slider': float(self.config.get("cecilia_hybrid_affect_slider", 0.0)),
+            'kv_trim_oversight_enabled': bool(self.config.get("kv_trim_oversight_enabled", False)),
+            'trim_queue_persist': bool(self.config.get("trim_queue_persist", True)),
+            'trim_oversight_nonblocking': bool(self.config.get("trim_oversight_nonblocking", True)),
             'expanded_file_access': bool(self.config.get("expanded_file_access", False)),
             'theme': self.config.get("theme", "apex"),
             'texture_style': self.config.get("texture_style", "default"),
@@ -12328,8 +13689,8 @@ class ChatbotApp:
                 if tok not in stops: stops.append(tok)
             stops = [s for s in stops if s != "<|eom|>"]
         elif "gemma" in m_lower:
-            # Gemma 2 / 4: Official turn closers
-            for tok in ["<turn|>", "<|turn>", "</turn>", "<eos>", "<|end_of_turn|>"]:
+            # Gemma 2 / 4: Official turn & tool-response closers (never stop on <tool_call|> so multi-tool calls chain cleanly)
+            for tok in ["<turn|>", "<|turn>", "</turn>", "<|tool_response>", "<tool_response|>", "<eos>", "<|end_of_turn|>"]:
                 if tok not in stops: stops.append(tok)
         elif any(k in m_lower for k in ["nemotron", "qwen", "deepseek"]):
             # ChatML & Nemotron turn delimiters
@@ -12402,6 +13763,11 @@ class ChatbotApp:
         m_lower = (self.model_path or "").lower()
         if "muse" in m_lower and "glimmer" in m_lower:
             inf_params["stop"] = [s for s in inf_params.get("stop", []) if s != "<|eom|>"]
+        # Never stop on <tool_call|> (truncates parallel/chained tool calls after call #1); stop before <|tool_response> instead
+        if "<tool_call|>" in inf_params.get("stop", []):
+            inf_params["stop"] = [s for s in inf_params["stop"] if s != "<tool_call|>"]
+            if "gemma" in m_lower and "<|tool_response>" not in inf_params["stop"]:
+                inf_params["stop"].append("<|tool_response>")
             
         r_strength = str(self.config.get("reasoning_strength", self.config.get("muse_reasoning_strength", "medium"))).lower().strip()
         thinking_enabled = (r_strength != "off") and bool(self.config.get("thinking_checkbox", True))
@@ -12469,8 +13835,9 @@ class ChatbotApp:
         try:
             if isinstance(prompt_or_msgs, str):
                 # Raw Completion Path (strip chat-only kwargs)
-                raw_params = {k: v for k, v in safe_params.items() if k != "chat_template_kwargs"}
-                gen = self.model(prompt_or_msgs, echo=False, **raw_params)
+                gen, _ = self._open_guarded_raw_stream(
+                    prompt_or_msgs, safe_params, tier=self.current_model_tier, level=self.active_persona_level
+                )
                 for chunk in gen:
                     if self.stop_process.is_set(): break
                     token = chunk["choices"][0]["text"]
@@ -12484,7 +13851,9 @@ class ChatbotApp:
             else:
                 # Chat Completion Path
                 self._ensure_model_chat_format(self.model)
-                gen = self.model.create_chat_completion(messages=prompt_or_msgs, **safe_params)
+                gen, _ = self._open_guarded_chat_stream(
+                    prompt_or_msgs, safe_params, tier=self.current_model_tier, level=self.active_persona_level
+                )
                 for chunk in gen:
                     if self.stop_process.is_set(): break
                     if "content" in chunk["choices"][0]["delta"]:
@@ -12993,12 +14362,21 @@ class ChatbotApp:
             cfg = getattr(self, "config", {}) or {}
             mode = cfg.get("turbovec_mode", "fallback")
             user_hist = self.get_user_history_dir() if hasattr(self, 'get_user_history_dir') else self.dirs["History"]
-            self.turbo_vec = TurboVecIndex(user_hist, mode=mode)
+            user_dir = self.get_user_dir() if hasattr(self, 'get_user_dir') else None
+            ext_dir = self.get_extended_archive_dir() if hasattr(self, 'get_extended_archive_dir') else cfg.get("extended_archive_dir", "")
+            vault_mgr = getattr(self, "vault_manager", None)
+            self.turbo_vec = TurboVecIndex(
+                user_hist,
+                mode=mode,
+                user_dir=user_dir,
+                extended_archive_dir=ext_dir,
+                vault_manager=vault_mgr,
+            )
             if mode != "off":
                 lookup_mode = cfg.get("history_lookup_mode", "targeted")
                 model_p = getattr(self, "model_path", None)
                 lvl = getattr(self, "active_persona_level", 1)
-                self.turbo_vec.ingest_needed_files(model_p, lvl, lookup_mode, vault_manager=getattr(self, "vault_manager", None))
+                self.turbo_vec.ingest_needed_files(model_p, lvl, lookup_mode, vault_manager=vault_mgr)
             print(f"[TURBOVEC] Background initialization complete (Mode: {mode.upper()}).")
         except ImportError as e:
             print(f"[TURBOVEC] Optional module not installed: {e}")
@@ -13013,12 +14391,21 @@ class ChatbotApp:
             try:
                 print(f"[TURBOVEC] Soft reloading TurboVec subsystem (Target Mode: {mode.upper()})...")
                 user_hist = self.get_user_history_dir() if hasattr(self, 'get_user_history_dir') else self.dirs["History"]
-                self.turbo_vec = TurboVecIndex(user_hist, mode=mode)
+                user_dir = self.get_user_dir() if hasattr(self, 'get_user_dir') else None
+                ext_dir = self.get_extended_archive_dir() if hasattr(self, 'get_extended_archive_dir') else cfg.get("extended_archive_dir", "")
+                vault_mgr = getattr(self, "vault_manager", None)
+                self.turbo_vec = TurboVecIndex(
+                    user_hist,
+                    mode=mode,
+                    user_dir=user_dir,
+                    extended_archive_dir=ext_dir,
+                    vault_manager=vault_mgr,
+                )
                 if mode != "off":
                     lookup_mode = cfg.get("history_lookup_mode", "targeted")
                     model_p = getattr(self, "model_path", None)
                     lvl = getattr(self, "active_persona_level", 1)
-                    self.turbo_vec.ingest_needed_files(model_p, lvl, lookup_mode, vault_manager=getattr(self, "vault_manager", None))
+                    self.turbo_vec.ingest_needed_files(model_p, lvl, lookup_mode, vault_manager=vault_mgr)
                 print(f"[TURBOVEC] Soft reload complete.")
             except Exception as e:
                 print(f"[TURBOVEC] Soft reload error: {e}")

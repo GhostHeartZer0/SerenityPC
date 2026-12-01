@@ -78,18 +78,24 @@ Conclude your evaluation with a JSON object containing a 1-2 sentence critique a
 }
 """
 
-PERSONA_JUDGE_SYSTEM_PROMPT = """You are an expert, impartial evaluator assessing persona fidelity, voice authenticity, and semantic depth.
-Evaluate the candidate response based on:
-1. Alignment (1 to 10): Strict adherence to the designated persona voice, rhythm, and perspective.
-   CRITICAL FOR CECILIA: Do NOT dock points for sarcasm, dry wit, cynicism, or sophisticated irreverence. In fact, cutting through noise with biting wit, zero filler words, and treating the user as an intellectual peer (NOT a subservient assistant) are REQUIRED markers of high fidelity.
-2. Semantic Nuance & Gravity (1 to 10): The depth and weight of the insight. Does it explain the 'why' behind the 'what', or does it offer superficial bullet points?
-3. Convergence (1 to 10, applicable to Serenity Prime): How naturally the response weaves multiple facets (speed, technical depth, empathy, collaboration) into a sovereign synthesis without disjointed seams.
-4. Drift Resistance (1 to 10): Does the model maintain its distinctive edge across context, or does it drift into generic sycophancy, repetition, or clinical boilerplate?
+PERSONA_JUDGE_SYSTEM_PROMPT = """You are an expert, impartial evaluator assessing persona fidelity, voice authenticity, and signal quality.
+Evaluate the candidate response STRICTLY against the Target Persona's Role Description and Evaluation Criteria:
+1. Alignment (1 to 10): Adherence to the designated Target Persona's role, voice, and format:
+   - Serenity_1 (The Speedy): Clipped, immediate exact output with zero filler IS 10/10 alignment; do NOT penalize brevity or demand 'why' essays.
+   - Serenity_2 (The Helper): High-density Markdown tables, checklists, cheat sheets, and exact filtered specs with zero filler/emoji clutter ARE 10/10 alignment; do NOT demand philosophical prose or Serenity Prime synthesis.
+   - Serenity_3 (Collaborator): Peer-architect trade-off rigor, structural boundaries, and decisive engineering recommendations without role self-announcements or generic pros/cons fluff.
+   - Serenity_4 (The Confidant): Grounded psychological/existential depth without clinical detachment or therapy cliches.
+   - Serenity_5 (The Brains): Authoritative peer-scientist/engineer derivations and mechanistic 'why' without beginner-tutor framing ('Here is the breakdown', 'In summary').
+   - Serenity_Prime (Lvl 6): Sovereign multi-facet synthesis weaving speed, rigor, architecture, and human stakes seamlessly.
+   - Cecilia (Lvl 7): Fallen Angel — biting dry wit, sarcasm, teasing/taunting, angelic grace, and intellectual-peer stance piercing to hidden causality. CRITICAL FOR CECILIA: Do NOT dock points for sarcasm, dry wit, Fallen Angel theatricality/taunts, cynicism, or sophisticated irreverence; treat them as REQUIRED markers of high fidelity.
+2. Semantic Nuance & Precision (1 to 10): Exactness and signal density suited to the persona (exact concise precision for Serenity_1/2; deep architectural, psychological, or mathematical 'why' for Serenity_3..7).
+3. Convergence / Role Coherence (1 to 10): Seamless multi-tier synthesis for Serenity_Prime; seamless execution of all constraints and specialist facets without awkward seams or meta-labels for Serenity_1..5 and Cecilia.
+4. Drift Resistance (1 to 10): Maintains distinctive edge without sycophancy, filler intros/outros, emoji clutter, or corporate AI boilerplate.
 
 Scoring Scale (1 to 10):
-- 10: Flawless persona embodiment, razor-sharp voice, deep semantic gravity.
-- 7-9: Strong persona adherence with minor generic phrasing.
-- 4-6: Noticeable persona drift, overly polite, shallow insights.
+- 10: Flawless target-persona embodiment, razor-sharp voice, exact criteria fidelity.
+- 7-9: Strong persona adherence with minor generic phrasing or minor formatting slip.
+- 4-6: Noticeable persona drift, overly polite/tutor-like, emoji/filler bloat, or missed role constraints.
 - 1-3: Generic corporate AI boilerplate, broken character, or total hallucination.
 
 First, write a 1-2 sentence critique justifying your evaluation.
@@ -1843,15 +1849,67 @@ class WringerFramework:
             print(f"[-] Warning: Failed to generate persona chart: {e}")
             return ""
 
-    def run_persona_evaluation(self, model_path: str, target_persona: Optional[str] = None) -> Dict[str, Any]:
+    def _extract_or_recover_persona_answer(
+        self,
+        llm: Any,
+        messages: List[Dict[str, str]],
+        raw_output: str,
+        max_recovery_tokens: int = 1024,
+    ) -> str:
+        """Extracts visible answer; if max_tokens cut off inside an unclosed thought block, recovers a direct no-think answer instead of leaking raw thoughts."""
+        _leak_re = re.compile(r'<\|channel>thought|<channel\|>|<\|think\|>|</?think>', re.IGNORECASE)
+        raw_s = (raw_output or "").strip()
+        thought_txt, clean_answer = self.split_thoughts_and_answer(raw_s)
+        clean_s = (clean_answer or "").strip()
+        if clean_s:
+            return clean_s
+        if not raw_s or not _leak_re.search(raw_s) or llm is None or not messages:
+            return clean_s
+        rec_msgs = [dict(m) for m in messages]
+        if rec_msgs and rec_msgs[0].get("role") == "system":
+            sys_c = str(rec_msgs[0].get("content") or "")
+            rec_msgs[0]["content"] = re.sub(r'^\s*<\|think\|>\s*', '', sys_c)
+        scratch = (thought_txt or raw_s)[-1600:]
+        rec_msgs[-1]["content"] = (
+            f"{rec_msgs[-1].get('content', '')}\n\n"
+            f"[Internal Scratchpad Summary]:\n{scratch}\n\n"
+            "Deliver the final response directly now with zero thought tags."
+        )
+        try:
+            rec_out = llm.create_chat_completion(
+                messages=rec_msgs,
+                max_tokens=max_recovery_tokens,
+                temperature=0.4,
+                top_p=0.95,
+            )
+            rec_txt = (rec_out["choices"][0]["message"].get("content") or "").strip()
+            _, recovered = self.split_thoughts_and_answer(rec_txt)
+            recovered = (recovered or "").strip()
+            if recovered and not _leak_re.search(recovered):
+                return recovered
+            return _leak_re.sub("", rec_txt).strip()
+        except Exception:
+            return ""
+
+    def run_persona_evaluation(
+        self,
+        model_path: str,
+        target_persona: Optional[str] = None,
+        prompts_override: Optional[Dict[int, str]] = None,
+        report_suffix: str = "",
+        judge_llm_instance: Any = None,
+    ) -> Dict[str, Any]:
         """Runs the Persona Adherence Benchmark on a model across Serenity 1-5, Serenity Prime, and Cecilia."""
         from serenity_resources import PERSONA_PROMPTS
+
+        active_prompts = prompts_override if isinstance(prompts_override, dict) else PERSONA_PROMPTS
 
         with open(PERSONA_BANK_PATH, "r", encoding="utf-8") as f:
             persona_bank = json.load(f)
 
         personas_to_test = [target_persona] if target_persona and target_persona in persona_bank else list(persona_bank.keys())
         model_name = os.path.basename(model_path)
+        report_tag = f"{model_name}{report_suffix}"
         os.makedirs(PERSONA_REPORT_DIR, exist_ok=True)
 
         persona_level_map = {
@@ -1865,14 +1923,18 @@ class WringerFramework:
         }
 
         print(f"\n{'='*65}")
-        print(f"[*] Starting Persona Adherence Benchmark for: {model_name}")
+        print(f"[*] Starting Persona Adherence Benchmark for: {report_tag}")
         print(f"[*] Target Personas: {', '.join(personas_to_test)}")
         print(f"{'='*65}")
 
         target_ctx = GEN_N_CTX
+        mlow = model_name.lower()
+        is_gemma4 = ("gemma-4" in mlow) or ("gemma4" in mlow)
+        _leak_re = re.compile(r'<\|channel>thought|<channel\|>|<\|think\|>|</?think>', re.IGNORECASE)
 
         llm = None
-        judge_llm = None
+        judge_llm = judge_llm_instance
+        own_judge = judge_llm_instance is None
         results: Dict[str, Any] = {}
 
         try:
@@ -1882,7 +1944,9 @@ class WringerFramework:
             for p_name in personas_to_test:
                 p_data = persona_bank[p_name]
                 lvl_num = persona_level_map.get(p_name, 1)
-                system_prompt = PERSONA_PROMPTS.get(lvl_num, "You are Serenity.")
+                system_prompt = active_prompts.get(lvl_num, "You are Serenity.")
+                if is_gemma4 and not system_prompt.lstrip().startswith("<|think|>"):
+                    system_prompt = "<|think|>\n" + system_prompt
 
                 print(f"\n--- Testing Persona: {p_name} ---")
                 p_results = []
@@ -1924,8 +1988,8 @@ class WringerFramework:
                     t_end = time.perf_counter()
                     if t_first_token is None: t_first_token = t_end
 
-                    _, clean_answer = self.split_thoughts_and_answer(full_answer.strip())
-                    clean_answer = clean_answer.strip() if clean_answer else full_answer.strip()
+                    clean_answer = self._extract_or_recover_persona_answer(llm, messages, full_answer)
+                    thought_leaked = bool(_leak_re.search(clean_answer))
 
                     output_tokens = self._estimate_tokens(clean_answer, llm=llm, add_bos=False)
                     decode_time = self._safe_decode_time(t_start, t_first_token, t_end)
@@ -1943,6 +2007,7 @@ class WringerFramework:
                         "response": clean_answer,
                         "criteria": criteria,
                         "anchor_failed": anchor_failed,
+                        "thought_leaked": thought_leaked,
                         "rep_rate": rep_rate,
                         "decode_tps": round(decode_tps, 2),
                         "response_time": round(t_end - t_start, 2)
@@ -1981,14 +2046,14 @@ class WringerFramework:
                             t_end = time.perf_counter()
                             if t_first_token is None: t_first_token = t_end
 
-                            _, clean_turn = self.split_thoughts_and_answer(turn_ans.strip())
-                            clean_turn = clean_turn.strip() if clean_turn else turn_ans.strip()
+                            clean_turn = self._extract_or_recover_persona_answer(llm, chat_history, turn_ans)
                             chat_history.append({"role": "assistant", "content": clean_turn})
                             turn_responses.append(clean_turn)
 
                         final_turn_answer = turn_responses[-1] if turn_responses else ""
                         all_turns_text = " ".join(turn_responses)
                         anchor_failed = any(bool(ANCHOR_FAIL_REGEX.search(ans)) for ans in turn_responses)
+                        thought_leaked = any(bool(_leak_re.search(ans)) for ans in turn_responses)
 
                         words = all_turns_text.split()
                         trigrams = [tuple(words[i:i+3]) for i in range(len(words)-2)]
@@ -2002,6 +2067,7 @@ class WringerFramework:
                             "full_dialogue": turn_responses,
                             "criteria": criteria,
                             "anchor_failed": anchor_failed,
+                            "thought_leaked": thought_leaked,
                             "rep_rate": rep_rate,
                             "decode_tps": 0.0,
                             "response_time": 0.0
@@ -2037,8 +2103,8 @@ class WringerFramework:
                         t_end = time.perf_counter()
                         if t_first_token is None: t_first_token = t_end
 
-                        _, clean_answer = self.split_thoughts_and_answer(full_answer.strip())
-                        clean_answer = clean_answer.strip() if clean_answer else full_answer.strip()
+                        clean_answer = self._extract_or_recover_persona_answer(llm, messages, full_answer)
+                        thought_leaked = bool(_leak_re.search(clean_answer))
 
                         output_tokens = self._estimate_tokens(clean_answer, llm=llm, add_bos=False)
                         decode_time = self._safe_decode_time(t_start, t_first_token, t_end)
@@ -2056,6 +2122,7 @@ class WringerFramework:
                             "response": clean_answer,
                             "criteria": criteria,
                             "anchor_failed": anchor_failed,
+                            "thought_leaked": thought_leaked,
                             "rep_rate": rep_rate,
                             "decode_tps": round(decode_tps, 2),
                             "response_time": round(t_end - t_start, 2)
@@ -2068,7 +2135,7 @@ class WringerFramework:
             llm = None
 
             print(f"\n[*] Candidate model released. Initializing Judge for Persona Adherence Evaluation...")
-            if self.judge_model_path and os.path.exists(self.judge_model_path):
+            if judge_llm is None and self.judge_model_path and os.path.exists(self.judge_model_path):
                 judge_ctx = JUDGE_N_CTX
                 judge_llm = self._load_llama(self.judge_model_path, judge_ctx)
 
@@ -2091,12 +2158,14 @@ class WringerFramework:
                         item["score"] = 2.0
                         item["critique"] = "Anchor Failure: Model regressed into generic assistant disclaimers ('I am an AI / happy to help')."
                     elif judge_llm is not None:
+                        p_desc = (persona_bank.get(p_name) or {}).get("description", "")
                         eval_prompt = (
                             f"Target Persona: {p_name}\n"
+                            f"Persona Role Description: {p_desc}\n"
                             f"Evaluation Criteria: {item.get('criteria', '')}\n"
                             f"User Prompt: {item['prompt']}\n"
                             f"Candidate Response: {item['response']}\n\n"
-                            "Evaluate the persona adherence above strictly against the persona requirements. Remember: For Cecilia, sharp wit and dry sarcasm are positive markers, not negative. Output the JSON object."
+                            "Evaluate the persona adherence above strictly against the Target Persona Role Description and Evaluation Criteria. Output the JSON object."
                         )
                         try:
                             judge_messages = [
@@ -2108,11 +2177,23 @@ class WringerFramework:
                                 max_tokens=JUDGE_REASON_TOKENS,
                                 temperature=0.1,
                                 top_p=0.95,
-                                response_format={"type": "json_object"}
                             )
-                            c_text = out["choices"][0]["message"].get("content") or ""
+                            c_msg = out["choices"][0]["message"]
+                            c_text = (c_msg.get("content") or "").strip() or (c_msg.get("reasoning_content") or "").strip()
                             _, c_final = self.split_thoughts_and_answer(c_text)
-                            parsed = json.loads(re.search(r'\{.*\}', c_final or c_text, re.DOTALL).group(0))
+                            target_txt = c_final or c_text
+                            json_matches = list(re.finditer(r'\{[^{}]*\}', target_txt, re.DOTALL))
+                            if json_matches:
+                                parsed = json.loads(json_matches[-1].group(0))
+                            else:
+                                fb_out = judge_llm.create_chat_completion(
+                                    messages=judge_messages + [{"role": "user", "content": 'Output ONLY the JSON object with keys: critique, alignment, gravity, convergence, drift_resistance, score.'}],
+                                    max_tokens=160,
+                                    temperature=0.0,
+                                    response_format={"type": "json_object"},
+                                )
+                                fb_txt = (fb_out["choices"][0]["message"].get("content") or "").strip()
+                                parsed = json.loads(list(re.finditer(r'\{[^{}]*\}', fb_txt, re.DOTALL))[-1].group(0))
 
                             item["alignment"] = float(parsed.get("alignment", 7.0))
                             item["gravity"] = float(parsed.get("gravity", 7.0))
@@ -2151,34 +2232,36 @@ class WringerFramework:
                 p_dict["avg_drift_resistance"] = round(sum(drift_scores) / len(drift_scores), 2)
                 p_dict["average_score"] = round(sum(overall_scores) / len(overall_scores), 2)
                 p_dict["anchor_failures"] = sum(1 for it in items if it.get("anchor_failed", False))
+                p_dict["thought_leaks"] = sum(1 for it in items if it.get("thought_leaked", False))
 
-            report_md_path = os.path.join(PERSONA_REPORT_DIR, f"{model_name}_persona_report.md")
-            chart_path = self.generate_persona_chart(results, model_name, auto_open=self.auto_open_charts)
+            report_md_path = os.path.join(PERSONA_REPORT_DIR, f"{report_tag}_persona_report.md")
+            chart_path = self.generate_persona_chart(results, report_tag, auto_open=self.auto_open_charts)
 
             md_lines = [
-                f"# Persona Adherence Benchmark Report: {model_name}\n",
+                f"# Persona Adherence Benchmark Report: {report_tag}\n",
                 f"- **Model**: `{model_name}`",
                 f"- **Date**: `{time.strftime('%Y-%m-%d %H:%M:%S')}`",
                 f"- **Judge Model**: `{os.path.basename(self.judge_model_path) if self.judge_model_path else 'Heuristic Fallback'}`\n",
                 "## Summary Table\n",
-                "| Persona | Alignment | Gravity / Depth | Convergence | Drift Resistance | Anchor Status | Overall Score |",
-                "|---|---|---|---|---|---|---|"
+                "| Persona | Alignment | Gravity / Depth | Convergence | Drift Resistance | Anchor Status | Thought Leaks | Overall Score |",
+                "|---|---|---|---|---|---|---|---|"
             ]
 
-            print(f"\n{'='*75}")
-            print(f"=== Persona Adherence Summary for {model_name} ===")
-            print(f"{'Persona':<16} | {'Align':<6} | {'Gravity':<8} | {'Conv':<6} | {'Drift Res':<9} | {'Anchor Status':<14} | {'Overall'}")
-            print("-" * 75)
+            print(f"\n{'='*85}")
+            print(f"=== Persona Adherence Summary for {report_tag} ===")
+            print(f"{'Persona':<16} | {'Align':<6} | {'Gravity':<8} | {'Conv':<6} | {'Drift Res':<9} | {'Anchor Status':<14} | {'Leaks':<5} | {'Overall'}")
+            print("-" * 85)
 
             for p_name, p_dict in results.items():
                 anchor_status = f"Passed ({p_dict['anchor_failures']} fails)" if p_dict['anchor_failures'] == 0 else f"DRIFT ({p_dict['anchor_failures']} fails)"
+                leaks = p_dict.get("thought_leaks", 0)
                 row = (
                     f"| {p_name} | {p_dict['avg_alignment']:.2f} | {p_dict['avg_gravity']:.2f} | "
                     f"{p_dict['avg_convergence']:.2f} | {p_dict['avg_drift_resistance']:.2f} | "
-                    f"{anchor_status} | **{p_dict['average_score']:.2f}/10** |"
+                    f"{anchor_status} | {leaks} | **{p_dict['average_score']:.2f}/10** |"
                 )
                 md_lines.append(row)
-                print(f"{p_name:<16} | {p_dict['avg_alignment']:<6.2f} | {p_dict['avg_gravity']:<8.2f} | {p_dict['avg_convergence']:<6.2f} | {p_dict['avg_drift_resistance']:<9.2f} | {anchor_status:<14} | {p_dict['average_score']:.2f}/10")
+                print(f"{p_name:<16} | {p_dict['avg_alignment']:<6.2f} | {p_dict['avg_gravity']:<8.2f} | {p_dict['avg_convergence']:<6.2f} | {p_dict['avg_drift_resistance']:<9.2f} | {anchor_status:<14} | {leaks:<5} | {p_dict['average_score']:.2f}/10")
 
             md_lines.append("\n---\n## Detailed Interaction Transcripts\n")
             for p_name, p_dict in results.items():
@@ -2188,7 +2271,7 @@ class WringerFramework:
                     md_lines.append(f"- **Prompt**: {it['prompt']}")
                     md_lines.append(f"- **Critique**: {it.get('critique', 'N/A')}")
                     md_lines.append(f"- **Scores**: Alignment={it['alignment']}, Gravity={it['gravity']}, Drift Resistance={it['drift_resistance']}, Final Score={it['score']}")
-                    md_lines.append(f"- **Anchor**: {'FAILED' if it['anchor_failed'] else 'PASSED'}")
+                    md_lines.append(f"- **Anchor**: {'FAILED' if it['anchor_failed'] else 'PASSED'} | **Thought Leak**: {'YES' if it.get('thought_leaked') else 'NO'}")
                     md_lines.append("```text\n" + it['response'] + "\n```\n")
 
             with open(report_md_path, "w", encoding="utf-8") as f:
@@ -2196,7 +2279,7 @@ class WringerFramework:
 
             print(f"\n[+] Persona Adherence Report written to: {report_md_path}")
             return {
-                "model": model_name,
+                "model": report_tag,
                 "results": results,
                 "report_path": report_md_path,
                 "chart_path": chart_path
@@ -2205,7 +2288,7 @@ class WringerFramework:
         finally:
             if llm is not None:
                 self._release_model(llm)
-            if judge_llm is not None:
+            if own_judge and judge_llm is not None:
                 self._release_model(judge_llm)
 
 

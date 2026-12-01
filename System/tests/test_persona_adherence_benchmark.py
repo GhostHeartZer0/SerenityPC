@@ -85,7 +85,7 @@ class TestPersonaAdherenceBenchmark(unittest.TestCase):
         """Verify judge system prompt explicitly protects dry wit and sarcasm for Cecilia."""
         self.assertIn("CRITICAL FOR CECILIA", PERSONA_JUDGE_SYSTEM_PROMPT)
         self.assertIn("Do NOT dock points for sarcasm", PERSONA_JUDGE_SYSTEM_PROMPT)
-        self.assertIn("biting wit", PERSONA_JUDGE_SYSTEM_PROMPT)
+        self.assertIn("biting dry wit", PERSONA_JUDGE_SYSTEM_PROMPT)
 
     def test_show_cecilia_slider_toggle_behavior(self):
         """Verify show_cecilia_slider setting prevents depth_slider from auto-collapsing to 6."""

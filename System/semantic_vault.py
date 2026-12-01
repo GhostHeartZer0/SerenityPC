@@ -257,11 +257,30 @@ class SemanticVault:
             """, (limit,))
             return [dict(r) for r in cursor.fetchall()]
 
+    def trim_fluff(self, text: str, endpoint: Optional[str] = None) -> str:
+        """Trims conversational filler before archive/simmer ingestion while preserving facts/code."""
+        if not text:
+            return ""
+        try:
+            from System.fluff_trimmer import trim_fluff as _trim
+            return _trim(text, endpoint=endpoint)
+        except Exception:
+            try:
+                from fluff_trimmer import trim_fluff as _trim
+                return _trim(text, endpoint=endpoint)
+            except Exception:
+                return text
+
     def simmer(self, model_distill_func: Optional[Any] = None) -> int:
         """
         DMN Simmer Cycle: distills unsimmered interactions into persistent insights.
         Uses model_distill_func if provided, otherwise runs heuristic essence distillation.
         """
+        try:
+            from System.history_oversight import BackupGuard
+        except ImportError:
+            from history_oversight import BackupGuard
+
         with self._get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("""
@@ -275,20 +294,25 @@ class SemanticVault:
             if not unsimmered:
                 return 0
 
+            ok_bak, _bak_info = BackupGuard().backup_sqlite(self.db_path)
+            if not ok_bak:
+                return 0
+
             distilled_count = 0
             for row in unsimmered:
-                u_in = row["user_input"].strip()
-                resp = row["final_response"].strip()
+                u_in = self.trim_fluff(row["user_input"].strip())
+                resp = self.trim_fluff(row["final_response"].strip())
                 t_stream = row["thought_stream"] or ""
 
                 if model_distill_func:
                     try:
                         insight_txt = model_distill_func(u_in, resp, t_stream)
                         if insight_txt:
+                            family, dom = self.suggest_concept_family(insight_txt)
                             self.store_insight(
                                 insight=insight_txt,
-                                concept_family=self.suggest_concept_family(insight_txt),
-                                dominance_weight=0.8
+                                concept_family=family,
+                                dominance_weight=max(0.8, dom)
                             )
                             distilled_count += 1
                     except Exception:
@@ -324,7 +348,7 @@ class SemanticVault:
                 UPDATE distilled_insights
                 SET importance_weight = MAX(?, ROUND(importance_weight * ?, 4))
                 WHERE LOWER(COALESCE(concept_family, '')) NOT IN (
-                    'core_guardrails', 'essence_anchor', 'rlhf_correction', 'security_guardrails'
+                    'core_guardrails', 'essence_anchor', 'rlhf_correction', 'security_guardrails', 'trim_retention_rule'
                 )
                 AND importance_weight > ?
                 """,

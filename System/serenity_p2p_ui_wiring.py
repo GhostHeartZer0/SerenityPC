@@ -441,18 +441,18 @@ def save_p2p_settings_vars(app: Any, vars_dict: Dict[str, Any]) -> None:
 
 def inject_agents_tab_p2p_controls(frame: tk.Widget, app: Any, win: tk.Widget, vars_dict: Dict[str, Any], bind_radio_contrast_fn=None) -> None:
     """
-    Appends the V2.3.0 Inter-Serenity P2P, Mail & SerenityDev MCP section to Tab 3 (`build_agents_tab`).
+    Appends Subagent Output Dropdown Mode & SerenityDev MCP controls to Tab 3 (`build_agents_tab`).
+    (Inter-Serenity P2P Messaging & Gatekeeper controls live in Tab 5: Security, Users & P2P.)
     """
     init_p2p_settings_vars(app, vars_dict)
     fonts = getattr(app, "fonts", {}) or {}
     f_bold = fonts.get("bold", ("Segoe UI", 11, "bold"))
     f_lbl = fonts.get("ui_label", ("Segoe UI", 10))
     f_sm = fonts.get("ui_small", ("Segoe UI", 9))
-    f_btn = fonts.get("ui_button", ("Segoe UI", 10, "bold"))
 
     p2p_lf = tk.LabelFrame(
         frame,
-        text="🌐 Inter-Serenity P2P Messaging, Mail & SerenityDev MCP (V2.3.0)",
+        text="🔌 Subagent Dropdowns & SerenityDev MCP",
         bg=THEME["bg_color"],
         fg=THEME["electric_blue"],
         font=f_bold,
@@ -461,86 +461,7 @@ def inject_agents_tab_p2p_controls(frame: tk.Widget, app: Any, win: tk.Widget, v
     )
     p2p_lf.pack(fill=tk.X, pady=(12, 8))
 
-    # 1. Default P2P & Mail Persona Level (Default: Level 2)
-    lbl_lvl = tk.Label(
-        p2p_lf,
-        text="Default P2P Courier & Mail Persona Level:",
-        bg=THEME["bg_color"],
-        fg=THEME["electric_blue"],
-        font=f_lbl,
-    )
-    lbl_lvl.pack(anchor="w", pady=(2, 2))
-    ToolTip(lbl_lvl, "Level 2 (The Helper) is recommended: lowest tool-capable tier (~4.89 GiB VRAM) that protects Cecilia (Lvl 7).", app=app)
-
-    lvl_f = tk.Frame(p2p_lf, bg=THEME["bg_color"])
-    lvl_f.pack(anchor="w", pady=(0, 6))
-    lvl_rbs = []
-    for l_val, l_txt in [
-        (2, "Lvl 2: Helper (Default)"),
-        (3, "Lvl 3: Collaborator"),
-        (4, "Lvl 4: Confidant"),
-        (5, "Lvl 5: Brains"),
-        (6, "Lvl 6: Prime"),
-        (7, "Lvl 7: Cecilia"),
-    ]:
-        rb = tk.Radiobutton(
-            lvl_f,
-            text=l_txt,
-            variable=vars_dict["messaging_default_level_var"],
-            value=l_val,
-            indicatoron=False,
-            bg=THEME["widget_bg_color"],
-            fg=THEME["fg_color"],
-            selectcolor=THEME["electric_blue"],
-            activebackground=THEME["electric_blue"],
-            activeforeground="#000000",
-            font=f_sm,
-            padx=6,
-        )
-        rb.pack(side=tk.LEFT, padx=2, pady=1)
-        lvl_rbs.append((rb, l_val))
-    if callable(bind_radio_contrast_fn):
-        bind_radio_contrast_fn(vars_dict["messaging_default_level_var"], lvl_rbs)
-
-    # 2. Cecilia / Brainuke Gatekeeper Mode
-    lbl_gate = tk.Label(
-        p2p_lf,
-        text="Cecilia (Lvl 7) & Brainuke P2P Gatekeeper:",
-        bg=THEME["bg_color"],
-        fg=THEME["electric_blue"],
-        font=f_lbl,
-    )
-    lbl_gate.pack(anchor="w", pady=(4, 2))
-    ToolTip(lbl_gate, "Controls how external peer messages reach Cecilia (Lvl 7). Quarantine Gate triages via Lvl 2 with bounded 0.25 influence weight.", app=app)
-
-    gate_f = tk.Frame(p2p_lf, bg=THEME["bg_color"])
-    gate_f.pack(anchor="w", pady=(0, 6))
-    gate_rbs = []
-    for g_val, g_txt in [
-        ("quarantine_gate", "Quarantine Gate (Lvl 2 -> Lvl 7 @ 0.25x)"),
-        ("off", "Block Lvl 7 External P2P"),
-        ("direct_throne", "Direct Paired Throne"),
-    ]:
-        rb = tk.Radiobutton(
-            gate_f,
-            text=g_txt,
-            variable=vars_dict["cecilia_p2p_mode_var"],
-            value=g_val,
-            indicatoron=False,
-            bg=THEME["widget_bg_color"],
-            fg=THEME["fg_color"],
-            selectcolor=THEME["electric_blue"],
-            activebackground=THEME["electric_blue"],
-            activeforeground="#000000",
-            font=f_sm,
-            padx=6,
-        )
-        rb.pack(side=tk.LEFT, padx=2, pady=1)
-        gate_rbs.append((rb, g_val))
-    if callable(bind_radio_contrast_fn):
-        bind_radio_contrast_fn(vars_dict["cecilia_p2p_mode_var"], gate_rbs)
-
-    # 3. Subagent Stream Dropdowns
+    # 1. Subagent Stream Dropdowns
     lbl_dd = tk.Label(
         p2p_lf,
         text="Subagent Output Dropdown Mode:",
@@ -548,7 +469,7 @@ def inject_agents_tab_p2p_controls(frame: tk.Widget, app: Any, win: tk.Widget, v
         fg=THEME["electric_blue"],
         font=f_lbl,
     )
-    lbl_dd.pack(anchor="w", pady=(4, 2))
+    lbl_dd.pack(anchor="w", pady=(2, 2))
     dd_f = tk.Frame(p2p_lf, bg=THEME["bg_color"])
     dd_f.pack(anchor="w", pady=(0, 6))
     dd_rbs = []
@@ -576,7 +497,7 @@ def inject_agents_tab_p2p_controls(frame: tk.Widget, app: Any, win: tk.Widget, v
     if callable(bind_radio_contrast_fn):
         bind_radio_contrast_fn(vars_dict["subagent_dropdown_mode_var"], dd_rbs)
 
-    # 4. SerenityDev MCP Endpoint & Test Button
+    # 2. SerenityDev MCP Endpoint & Test Button
     mcp_row = tk.Frame(p2p_lf, bg=THEME["bg_color"])
     mcp_row.pack(fill=tk.X, pady=(4, 2))
     tk.Label(mcp_row, text="SerenityDev MCP Endpoint:", bg=THEME["bg_color"], fg=THEME["fg_color"], font=f_lbl).pack(side=tk.LEFT, padx=(0, 4))
@@ -617,15 +538,23 @@ def inject_agents_tab_p2p_controls(frame: tk.Widget, app: Any, win: tk.Widget, v
     ).pack(side=tk.LEFT, padx=4)
 
 
-def inject_users_tab_p2p_controls(frame: tk.Widget, app: Any, win: tk.Widget, vars_dict: Dict[str, Any], vault_lf: Optional[tk.Widget] = None) -> None:
+def inject_users_tab_p2p_controls(
+    frame: tk.Widget,
+    app: Any,
+    win: tk.Widget,
+    vars_dict: Dict[str, Any],
+    vault_lf: Optional[tk.Widget] = None,
+    bind_radio_contrast_fn=None,
+) -> None:
     """
-    Enhances Tab 5 (`build_users_tab`) with:
+    Enhances Tab 5 (`Security, Users & P2P`) with:
     1. Live 72-Hour Profile Age & Trust Tier Badge inside the Secure Vault panel.
-    2. P2P Contacts, Cross-State Invite Pairing & Serenity Mailbox panel.
+    2. Inter-Serenity P2P Messaging (Default Level & Cecilia Gatekeeper), Cross-State Invite Pairing & Serenity Mailbox panel.
     """
     init_p2p_settings_vars(app, vars_dict)
     fonts = getattr(app, "fonts", {}) or {}
     f_bold = fonts.get("bold", ("Segoe UI", 11, "bold"))
+    f_lbl = fonts.get("ui_label", ("Segoe UI", 10))
     f_btn = fonts.get("ui_button", ("Segoe UI", 10, "bold"))
     f_sm = fonts.get("ui_small", ("Segoe UI", 9))
 
@@ -657,10 +586,10 @@ def inject_users_tab_p2p_controls(frame: tk.Widget, app: Any, win: tk.Widget, va
     vars_dict["refresh_vault_status"] = _enhanced_refresh_vault
     _enhanced_refresh_vault()
 
-    # P2P Contacts & Mailbox Panel
+    # Inter-Serenity P2P Messaging, Contacts & Mailbox Panel
     p2p_box = tk.LabelFrame(
         frame,
-        text="📬 Cross-State P2P Contacts & Serenity Mailbox (.smp / .bmb)",
+        text="🌐 Inter-Serenity P2P Messaging, Contacts & Mailbox (.smp / .bmb)",
         bg=THEME["bg_color"],
         fg=THEME["electric_blue"],
         font=f_bold,
@@ -668,6 +597,85 @@ def inject_users_tab_p2p_controls(frame: tk.Widget, app: Any, win: tk.Widget, va
         pady=6,
     )
     p2p_box.pack(fill=tk.X, pady=(8, 6))
+
+    # 1. Default P2P & Mail Persona Level (Default: Level 2)
+    lbl_lvl = tk.Label(
+        p2p_box,
+        text="Default P2P Courier & Mail Persona Level:",
+        bg=THEME["bg_color"],
+        fg=THEME["electric_blue"],
+        font=f_lbl,
+    )
+    lbl_lvl.pack(anchor="w", pady=(2, 2))
+    ToolTip(lbl_lvl, "Level 2 (The Helper) is recommended: lowest tool-capable tier (~4.89 GiB VRAM) that protects Cecilia (Lvl 7).", app=app)
+
+    lvl_f = tk.Frame(p2p_box, bg=THEME["bg_color"])
+    lvl_f.pack(anchor="w", pady=(0, 6))
+    lvl_rbs = []
+    for l_val, l_txt in [
+        (2, "Lvl 2: Helper (Default)"),
+        (3, "Lvl 3: Collaborator"),
+        (4, "Lvl 4: Confidant"),
+        (5, "Lvl 5: Brains"),
+        (6, "Lvl 6: Prime"),
+        (7, "Lvl 7: Cecilia"),
+    ]:
+        rb = tk.Radiobutton(
+            lvl_f,
+            text=l_txt,
+            variable=vars_dict["messaging_default_level_var"],
+            value=l_val,
+            indicatoron=False,
+            bg=THEME["widget_bg_color"],
+            fg=THEME["fg_color"],
+            selectcolor=THEME["electric_blue"],
+            activebackground=THEME["electric_blue"],
+            activeforeground="#000000",
+            font=f_sm,
+            padx=6,
+        )
+        rb.pack(side=tk.LEFT, padx=2, pady=1)
+        lvl_rbs.append((rb, l_val))
+    if callable(bind_radio_contrast_fn):
+        bind_radio_contrast_fn(vars_dict["messaging_default_level_var"], lvl_rbs)
+
+    # 2. Cecilia / Brainuke Gatekeeper Mode
+    lbl_gate = tk.Label(
+        p2p_box,
+        text="Cecilia (Lvl 7) & Brainuke P2P Gatekeeper:",
+        bg=THEME["bg_color"],
+        fg=THEME["electric_blue"],
+        font=f_lbl,
+    )
+    lbl_gate.pack(anchor="w", pady=(2, 2))
+    ToolTip(lbl_gate, "Controls how external peer messages reach Cecilia (Lvl 7). Quarantine Gate triages via Lvl 2 with bounded 0.25 influence weight.", app=app)
+
+    gate_f = tk.Frame(p2p_box, bg=THEME["bg_color"])
+    gate_f.pack(anchor="w", pady=(0, 6))
+    gate_rbs = []
+    for g_val, g_txt in [
+        ("quarantine_gate", "Quarantine Gate (Lvl 2 -> Lvl 7 @ 0.25x)"),
+        ("off", "Block Lvl 7 External P2P"),
+        ("direct_throne", "Direct Paired Throne"),
+    ]:
+        rb = tk.Radiobutton(
+            gate_f,
+            text=g_txt,
+            variable=vars_dict["cecilia_p2p_mode_var"],
+            value=g_val,
+            indicatoron=False,
+            bg=THEME["widget_bg_color"],
+            fg=THEME["fg_color"],
+            selectcolor=THEME["electric_blue"],
+            activebackground=THEME["electric_blue"],
+            activeforeground="#000000",
+            font=f_sm,
+            padx=6,
+        )
+        rb.pack(side=tk.LEFT, padx=2, pady=1)
+        gate_rbs.append((rb, g_val))
+    if callable(bind_radio_contrast_fn):
+        bind_radio_contrast_fn(vars_dict["cecilia_p2p_mode_var"], gate_rbs)
 
     summary_lbl = tk.Label(p2p_box, text="", bg=THEME["bg_color"], fg=THEME["fg_color"], font=f_sm)
     summary_lbl.pack(anchor="w", pady=(0, 4))

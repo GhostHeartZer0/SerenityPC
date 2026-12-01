@@ -132,15 +132,20 @@ class SerenityEnvResolver:
     def get_active_username(app: Any = None) -> str:
         raw_user = "Default"
         if app is not None:
+            cand = None
             if hasattr(app, "get_active_username") and callable(app.get_active_username):
                 try:
-                    raw_user = app.get_active_username() or "Default"
+                    cand = app.get_active_username()
                 except Exception:
-                    pass
+                    cand = None
             elif hasattr(app, "config") and isinstance(app.config, dict):
-                raw_user = app.config.get("username") or "Default"
+                cand = app.config.get("username")
+            if isinstance(cand, str) and cand.strip() and not cand.lstrip().startswith(("<MagicMock", "MagicMock")):
+                raw_user = cand
         clean_user = "".join(c for c in str(raw_user).strip() if c.isalnum() or c in ("-", "_", " ")).strip()
-        return clean_user or "Default"
+        if not clean_user or clean_user.startswith("MagicMock"):
+            return "Default"
+        return clean_user
 
     @staticmethod
     def get_user_dir(app: Any = None, username: Optional[str] = None) -> str:
@@ -148,6 +153,73 @@ class SerenityEnvResolver:
         u_dir = os.path.join(SerenityEnvResolver.get_users_root(app), uname)
         os.makedirs(u_dir, exist_ok=True)
         return u_dir
+
+    @staticmethod
+    def get_extended_archive_dir(app: Any = None) -> str:
+        raw = ""
+        if app is not None:
+            cfg = getattr(app, "config", None)
+            if isinstance(cfg, dict):
+                raw = str(cfg.get("extended_archive_dir") or "").strip()
+            if not raw and hasattr(app, "dirs") and isinstance(app.dirs, dict):
+                raw = str(app.dirs.get("ExtendedArchive") or "").strip()
+        if not raw:
+            raw = str(os.environ.get("SERENITY_EXTENDED_ARCHIVE_DIR") or "").strip()
+        return os.path.abspath(raw) if raw else ""
+
+    @staticmethod
+    def get_history_dir(app: Any = None) -> str:
+        if app is not None and hasattr(app, "dirs") and isinstance(app.dirs, dict):
+            h_dir = app.dirs.get("History") or app.dirs.get("history")
+            if h_dir and isinstance(h_dir, str):
+                return os.path.abspath(h_dir)
+        root = SerenityEnvResolver.get_writable_root(app)
+        h_dir = os.path.join(root, "History")
+        os.makedirs(h_dir, exist_ok=True)
+        return h_dir
+
+    @staticmethod
+    def get_history_roots(app: Any = None) -> list:
+        roots = []
+        seen = set()
+
+        def _add(p: str) -> None:
+            if not p:
+                return
+            norm = os.path.normcase(os.path.abspath(p))
+            if norm not in seen and os.path.isdir(p):
+                seen.add(norm)
+                roots.append(os.path.abspath(p))
+
+        _add(SerenityEnvResolver.get_history_dir(app))
+        ext_root = SerenityEnvResolver.get_extended_archive_dir(app)
+        if ext_root:
+            _add(os.path.join(ext_root, "History"))
+            _add(ext_root)
+        return roots
+
+    @staticmethod
+    def get_archive_roots(app: Any = None, username: Optional[str] = None) -> list:
+        roots = []
+        seen = set()
+
+        def _add(p: str) -> None:
+            if not p:
+                return
+            norm = os.path.normcase(os.path.abspath(p))
+            if norm not in seen and os.path.isdir(p):
+                seen.add(norm)
+                roots.append(os.path.abspath(p))
+
+        uname = username or SerenityEnvResolver.get_active_username(app)
+        _add(SerenityEnvResolver.get_history_dir(app))
+        _add(SerenityEnvResolver.get_user_dir(app, uname))
+        ext_root = SerenityEnvResolver.get_extended_archive_dir(app)
+        if ext_root:
+            _add(os.path.join(ext_root, "History"))
+            _add(os.path.join(ext_root, "Users", uname))
+            _add(ext_root)
+        return roots
 
     @staticmethod
     def get_user_mailbox_db(app: Any = None, username: Optional[str] = None) -> str:

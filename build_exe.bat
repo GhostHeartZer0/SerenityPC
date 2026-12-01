@@ -18,7 +18,7 @@ if "%CHOICE%"=="2" (
     echo Building onedir application folder...
 )
 
-set "APP_NAME=SerenityPC v1.8.0"
+set "APP_NAME=SerenityPC v1.10.0"
 
 echo [1/2] Checking dependencies...
 call .venv\Scripts\python.exe -m pip install pyinstaller

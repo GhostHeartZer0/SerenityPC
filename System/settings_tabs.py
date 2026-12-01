@@ -6,7 +6,7 @@ Provides modular, clean builders for all 6 settings tabs:
 2. Inference (HAO-style push-radios, Overfill Behavior, separate Halt options, History mode)
 3. Agents (Single column delegation pipeline)
 4. Additional Settings (Offline mode, hardware inputs, and Loading/Status bar)
-5. Users & Security (User profile switcher, logout, and Secure Vault panel)
+9. 5. Security, Users & P2P (User profile switcher, logout, Secure Vault & Inter-Serenity P2P)
 6. Personalize (Theme previews, side-by-side fonts, texture finish, dark mode, scaling)
 """
 
@@ -211,6 +211,7 @@ def build_models_tab(parent, app, win, vars_dict, generation_sensitive_widgets):
         bind_entry_limit(ctx_ents[key], max_len=8)
         ctx_ents[key].insert(0, str(app.context_size_config.get(key, 4096)))
         ctx_ents[key].pack(side=tk.LEFT, padx=2)
+        ToolTip(ctx_ents[key], "Persistent base KV context window (n_ctx) for this tier. Editing clears any temporary session auto-scale override.", app=app)
         generation_sensitive_widgets.append(ctx_ents[key])
 
         tk.Label(r1b, text="Batch:", bg=THEME["bg_color"], fg=THEME["fg_color"]).pack(side=tk.LEFT, padx=(4, 0))
@@ -478,21 +479,32 @@ def build_inference_tab(parent, app, win, vars_dict):
 
     radio_groups = []
 
-    def _make_push_radios(p, title, tooltip, var, options, width=10):
+    def _make_push_radios(p, title, tooltip, var, options, width=10, subtitle=None):
         lbl = tk.Label(p, text=title, bg=THEME["bg_color"], fg=THEME["electric_blue"], font=app.fonts["ui_label"])
         lbl.pack(anchor="w", pady=(6, 1))
         ToolTip(lbl, tooltip, app=app)
+        if subtitle:
+            sub_lbl = tk.Label(
+                p, text=subtitle, bg=THEME["bg_color"],
+                fg=THEME.get("dim_fg", "#8899aa"), font=app.fonts["ui_small"],
+                wraplength=430, justify=tk.LEFT
+            )
+            sub_lbl.pack(anchor="w", pady=(0, 2))
         row_f = tk.Frame(p, bg=THEME["bg_color"])
         row_f.pack(anchor="w", pady=(0, 4))
         rbs = []
         for opt in options:
-            val, disp = (opt, opt) if isinstance(opt, str) else opt
+            if isinstance(opt, tuple):
+                val, disp = opt[0], opt[1]
+                opt_tip = opt[2] if len(opt) > 2 and opt[2] else f"Select {disp}."
+            else:
+                val, disp, opt_tip = opt, opt, f"Select {opt}."
             rb = tk.Radiobutton(row_f, text=str(disp), variable=var, value=val, indicatoron=False,
                                 bg=THEME["widget_bg_color"], fg=THEME["fg_color"], selectcolor=THEME["electric_blue"],
                                 activebackground=THEME["electric_blue"], activeforeground="#000000",
                                 font=app.fonts["ui_small"], width=width)
             rb.pack(side=tk.LEFT, padx=2, pady=1)
-            ToolTip(rb, f"Select {disp}.", app=app)
+            ToolTip(rb, opt_tip, app=app)
             rbs.append((rb, val))
         bind_radio_contrast(var, rbs)
         radio_groups.append(rbs)
@@ -511,12 +523,24 @@ def build_inference_tab(parent, app, win, vars_dict):
     # 4. Response Headroom (ctx/N)
     _make_push_radios(col1, "Response Headroom (ctx/N):", "Maximum token generation headroom relative to context.", vars_dict["ratio_var"], [(16, "U-Fast (16)"), (8, "Fast (8)"), (4, "Balanced (4)"), (2, "Deep (2)")], width=11)
 
-    # 5. Overfill Behavior (Natural context budget limit reached)
+    # 5. Overfill Behavior (Natural output token budget limit reached)
     overfill_var = vars_dict.get("overfill_behavior_var", vars_dict.get("budget_recovery_var"))
     if overfill_var is None:
         overfill_var = tk.StringVar(value=getattr(app, "config", {}).get("overfill_behavior_mode", "wrapup"))
         vars_dict["overfill_behavior_var"] = overfill_var
-    _make_push_radios(col1, "Overfill Behavior (Token Limit):", "Action taken when token context budget limit is reached naturally.", overfill_var, ["off", "respond", "wrapup", "autocont"], width=9)
+    _make_push_radios(
+        col1,
+        "Overfill Behavior (Output Token Limit):",
+        "What happens mid-response when generated output reaches max_tokens / Response Headroom. Does NOT resize the KV context window.",
+        overfill_var,
+        [
+            ("off", "off", "Stop immediately when generated output hits max_tokens."),
+            ("respond", "respond", "Prompt model to deliver the final answer immediately on output limit."),
+            ("wrapup", "wrapup", "Ask model to concisely wrap up remaining thoughts on output limit."),
+            ("autocont", "autocont", "Automatically continue generation across turns on output limit."),
+        ],
+        width=9,
+    )
 
     # 5b. Context Auto-Scaling (KV Cache Window Overflow Behavior)
     ctx_scale_var = vars_dict.get("ctx_auto_scale_var")
@@ -525,11 +549,18 @@ def build_inference_tab(parent, app, win, vars_dict):
         vars_dict["ctx_auto_scale_var"] = ctx_scale_var
     _make_push_radios(
         col1,
-        "KV / Context Auto-Scaling:",
-        "Dynamic KV cache / context window scaling when prompt or history exceeds loaded n_ctx (session-only runtime scaling).",
+        "KV / Context Auto-Scaling (Input Window n_ctx):",
+        "Session-only runtime scaling of the model's KV cache (n_ctx) when prompt + history nears capacity. If capped or Off, Serenity trims/clamps safely so inference never fails.",
         ctx_scale_var,
-        [("step_up", "Auto (Step-Up)"), ("2x", "Auto (2x)"), ("fit", "Auto (Fit)"), ("ask", "Ask First"), ("off", "Off / Manual")],
-        width=11
+        [
+            ("step_up", "Step-Up (+15%)", "Step-Up (+15% headroom): Reloads model to the next KV ladder rung (4k→6k→8k→12k→16k→24k→32k→…→262k) with extra room for follow-up turns. Session-only; resets on restart."),
+            ("2x", "Double (2x)", "Double (2x): Doubles current n_ctx (snapped to KV ladder) on overflow to minimize model reloads during long chats or tool chains. Session-only."),
+            ("fit", "Tight Fit", "Tight Fit (Min VRAM): Reloads to the smallest KV ladder step that fits this turn (+5% margin) to conserve VRAM. Session-only."),
+            ("ask", "Ask First", "Ask Before Reload: Prompts with token count and target n_ctx before reloading. Declining safely prunes/truncates the prompt to fit current n_ctx."),
+            ("off", "Off (Prune)", "Off / Fixed n_ctx: Never reloads KV cache; keeps the Context Size from Models & Params and automatically prunes/truncates oversized prompts or history to fit."),
+        ],
+        width=11,
+        subtitle="Session-only n_ctx expansion when prompt + history nears KV capacity (auto-trims to fit if capped or Off).",
     )
 
     # 6. Halt Options (Clicking Halt button behavior)
@@ -620,6 +651,74 @@ def build_inference_tab(parent, app, win, vars_dict):
         vars_dict["history_level_format_var"] = tk.StringVar(value=getattr(app, "config", {}).get("history_level_format", "All"))
     _make_push_radios(col2, "History Level Naming:", "Pipeline level display in archive filenames and badges.", vars_dict["history_level_format_var"], ["All", "full", "ordered", "first", "last"], width=7)
 
+    # 9. Serenity History Trim Oversight (Lvls 1-6: 4-way)
+    if "serenity_trim_oversight_var" not in vars_dict:
+        vars_dict["serenity_trim_oversight_var"] = tk.StringVar(value=getattr(app, "config", {}).get("serenity_trim_oversight_mode", "off"))
+    _make_push_radios(
+        col2,
+        "Serenity Trim Oversight (Lvls 1-6):",
+        "Gate persistent history/context trimming: Off (disabled), Cecilia (auto-gate), Both (Cecilia pre-critique + User queue), or User.",
+        vars_dict["serenity_trim_oversight_var"],
+        [("off", "Off"), ("cecilia", "Cecilia"), ("both", "Both"), ("user", "User")],
+        width=8,
+    )
+
+    # 10. Cecilia Hybrid Affect Slider (Lvl 7)
+    if "cecilia_hybrid_affect_slider_var" not in vars_dict:
+        vars_dict["cecilia_hybrid_affect_slider_var"] = tk.DoubleVar(value=float(getattr(app, "config", {}).get("cecilia_hybrid_affect_slider", 0.0)))
+    lbl_aff = tk.Label(col2, text="Cecilia Trim Oversight (Lvl 7 Hybrid Affect 'C'):", bg=THEME["bg_color"], fg=THEME["electric_blue"], font=app.fonts["ui_label"])
+    lbl_aff.pack(anchor="w", pady=(6, 1))
+    ToolTip(lbl_aff, "0.0 = full User approval; 1.0 = Cecilia full autonomy using rolling retention confidence 'C'.", app=app)
+    aff_row = tk.Frame(col2, bg=THEME["bg_color"])
+    aff_row.pack(fill=tk.X, pady=(0, 4))
+    c_now = 0.0
+    if hasattr(app, "oversight_controller") and app.oversight_controller:
+        c_now = app.oversight_controller.confidence_state.confidence_c
+    aff_val_lbl = tk.Label(aff_row, text=f"{vars_dict['cecilia_hybrid_affect_slider_var'].get():.2f} (C={c_now:.2f})", bg=THEME["bg_color"], fg=THEME["fg_color"], font=app.fonts["ui_small"])
+    def _on_aff_move(val):
+        try:
+            v = float(val)
+            c_cur = app.oversight_controller.confidence_state.confidence_c if getattr(app, "oversight_controller", None) else 0.0
+            mode_txt = "User" if v <= 0.0 else ("Cecilia" if v >= 1.0 else "Hybrid")
+            aff_val_lbl.config(text=f"{v:.2f} {mode_txt} (C={c_cur:.2f})")
+        except Exception:
+            pass
+    aff_scale = tk.Scale(
+        aff_row, from_=0.0, to=1.0, resolution=0.05, orient=tk.HORIZONTAL,
+        variable=vars_dict["cecilia_hybrid_affect_slider_var"], command=_on_aff_move,
+        showvalue=False, bg=THEME["widget_bg_color"], fg=THEME["fg_color"],
+        activebackground=THEME["electric_blue"], highlightthickness=0, length=160,
+    )
+    aff_scale.pack(side=tk.LEFT, padx=(0, 6))
+    aff_val_lbl.pack(side=tk.LEFT, padx=(0, 6))
+    if hasattr(app, "open_trim_oversight_queue"):
+        q_cnt = len(app.oversight_controller.list_pending()) if getattr(app, "oversight_controller", None) else 0
+        tk.Button(
+            aff_row, text=f"Queue ({q_cnt})", command=lambda: app.open_trim_oversight_queue(win),
+            bg=THEME["widget_bg_color"], fg=THEME["electric_blue"], font=app.fonts["ui_small"], padx=6, pady=1,
+        ).pack(side=tk.LEFT)
+
+    if "kv_trim_oversight_var" not in vars_dict:
+        vars_dict["kv_trim_oversight_var"] = tk.BooleanVar(value=bool(getattr(app, "config", {}).get("kv_trim_oversight_enabled", False)))
+    if "trim_queue_persist_var" not in vars_dict:
+        vars_dict["trim_queue_persist_var"] = tk.BooleanVar(value=bool(getattr(app, "config", {}).get("trim_queue_persist", True)))
+    opt_row = tk.Frame(col2, bg=THEME["bg_color"])
+    opt_row.pack(fill=tk.X, pady=(0, 4))
+    cb_kv_ov = tk.Checkbutton(
+        opt_row, text="KV Trim Oversight (Opt-in)", variable=vars_dict["kv_trim_oversight_var"],
+        bg=THEME["bg_color"], fg=THEME["fg_color"], selectcolor=THEME["widget_bg_color"],
+        activebackground=THEME["bg_color"], activeforeground=THEME["electric_blue"], font=app.fonts["ui_small"],
+    )
+    cb_kv_ov.pack(side=tk.LEFT, padx=(0, 10))
+    ToolTip(cb_kv_ov, "Opt-in: route in-memory KV overflow trims through Oversight & BackupGuard (off by default).", app=app)
+    cb_q_pers = tk.Checkbutton(
+        opt_row, text="Save Pending Queue on Exit", variable=vars_dict["trim_queue_persist_var"],
+        bg=THEME["bg_color"], fg=THEME["fg_color"], selectcolor=THEME["widget_bg_color"],
+        activebackground=THEME["bg_color"], activeforeground=THEME["electric_blue"], font=app.fonts["ui_small"],
+    )
+    cb_q_pers.pack(side=tk.LEFT)
+    ToolTip(cb_q_pers, "Persist pending trim proposals to trim_pending_queue.json across restarts.", app=app)
+
     vars_dict["inference_radio_groups"] = radio_groups
     return frame
 
@@ -672,14 +771,33 @@ def build_agents_tab(parent, app, win, vars_dict):
     # 4. Cecilia Mode
     lbl_c = tk.Label(frame, text="Cecilia Mode (Lvl 7):", bg=THEME["bg_color"], fg=THEME["electric_blue"], font=app.fonts["ui_label"])
     lbl_c.pack(anchor="w", pady=(4, 2))
-    ToolTip(lbl_c, "Choose between Shadow Wizard (full subagent orchestration) or Divine Judgement (direct omniscience).", app=app)
+    ToolTip(lbl_c, "Choose between Shadow Wizard (full subagent orchestration), Divine Judgement (direct omniscience + Affect), or True Signal (zero-bloat Cecilia bypass).", app=app)
     c_frame = tk.Frame(frame, bg=THEME["bg_color"])
     c_frame.pack(anchor="w", pady=(0, 6))
-    for val, txt in [("shadow_wizard", "Shadow Wizard (Subagent Orchestration)"), ("divine_judgement", "Divine Judgement (Direct Omniscience)")]:
+    for val, txt in [
+        ("shadow_wizard", "Shadow Wizard (Subagent Orchestration + Lvl 6 + Affect)"),
+        ("divine_judgement", "Divine Judgement (Direct Cecilia + Affect, No Subagents)"),
+        ("true_signal", "True Signal (Pure Cecilia Bypass — Zero Delegation/Affect Bloat)"),
+    ]:
         rb = tk.Radiobutton(c_frame, text=txt, variable=vars_dict["cecilia_mode_var"], value=val,
                             bg=THEME["bg_color"], fg=THEME["fg_color"], selectcolor=THEME["widget_bg_color"], font=app.fonts["ui_small"])
         rb.pack(anchor="w", pady=1)
         ToolTip(rb, f"Set Cecilia operating mode to: {txt}.", app=app)
+
+    # 4b. Delegation Architecture
+    deleg_arch_var = vars_dict.setdefault("delegation_arch_var", tk.StringVar(value=str(getattr(app, "config", {}).get("delegation_architecture", "tool_driven")).lower()))
+    lbl_arch = tk.Label(frame, text="Delegation Architecture (Lvls 6 & 7):", bg=THEME["bg_color"], fg=THEME["electric_blue"], font=app.fonts["ui_label"])
+    lbl_arch.pack(anchor="w", pady=(4, 2))
+    arch_frame = tk.Frame(frame, bg=THEME["bg_color"])
+    arch_frame.pack(anchor="w", pady=(0, 6))
+    for val, txt in [
+        ("tool_driven", "Tool-Driven (Orchestrator Prefills First — Recommended)"),
+        ("auto_pipeline", "Auto-Pipeline (Pre-Inference Utility DAG)"),
+    ]:
+        rb = tk.Radiobutton(arch_frame, text=txt, variable=deleg_arch_var, value=val,
+                            bg=THEME["bg_color"], fg=THEME["fg_color"], selectcolor=THEME["widget_bg_color"], font=app.fonts["ui_small"])
+        rb.pack(anchor="w", pady=1)
+        ToolTip(rb, f"Set delegation architecture to: {txt}.", app=app)
 
     show_cecilia_var = vars_dict.setdefault("show_cecilia_slider_var", tk.BooleanVar(value=bool(getattr(app, "config", {}).get("show_cecilia_slider", False))))
     cb_show_cecilia = tk.Checkbutton(frame, text="Always Show Cecilia on Persona Slider (Lvl 7)",
@@ -826,6 +944,12 @@ def build_agents_tab(parent, app, win, vars_dict):
     bind_radio_contrast(norm_fmt_var, norm_fmt_rbs)
 
     try:
+        from System.system_prompt_editor import inject_system_prompt_editor
+        inject_system_prompt_editor(frame, app, win, vars_dict, bind_radio_contrast_fn=bind_radio_contrast)
+    except Exception as _spe_err:
+        print(f"[SETTINGS] System Prompt Editor hook notice: {_spe_err}")
+
+    try:
         from System.serenity_p2p_ui_wiring import inject_agents_tab_p2p_controls
         inject_agents_tab_p2p_controls(frame, app, win, vars_dict, bind_radio_contrast_fn=bind_radio_contrast)
     except Exception as _p2p_err:
@@ -858,6 +982,7 @@ def build_additional_tab(parent, app, win, vars_dict):
         "offline_mode_var": tk.BooleanVar(value=app.config.get("offline_mode", False)),
         "kiwix_search_enabled_var": tk.BooleanVar(value=app.config.get("kiwix_search_enabled", True)),
         "kiwix_zim_dir_var": tk.StringVar(value=app.config.get("kiwix_zim_dir", "")),
+        "extended_archive_dir_var": tk.StringVar(value=app.config.get("extended_archive_dir", "")),
         "auto_vram_var": tk.BooleanVar(value=app.config.get("auto_vram_offload", False)),
         "spec_draft_var": tk.BooleanVar(value=app.config.get("speculative_drafting", False)),
         "ghost_var": tk.BooleanVar(value=app.config.get("ghost_mode", False)),
@@ -936,6 +1061,22 @@ def build_additional_tab(parent, app, win, vars_dict):
     btn_zim = tk.Button(zim_row, text="Browse...", command=_browse_zim_dir, bg=THEME["widget_bg_color"], fg=THEME["electric_blue"], font=app.fonts["ui_small"], padx=8, pady=1)
     btn_zim.pack(side="left")
     ToolTip(zim_row, "Folder containing local .zim archives searched by Lvl 2 / web_search.", app=app)
+
+    # Extended Archive Storage Folder selector
+    ext_row = tk.Frame(frame, bg=THEME["bg_color"])
+    ext_row.pack(fill="x", pady=(4, 4))
+    tk.Label(ext_row, text="Extended Archive Dir:", bg=THEME["bg_color"], fg=THEME["fg_color"], font=app.fonts["ui_small"]).pack(side="left", padx=(0, 6))
+    tk.Entry(ext_row, textvariable=vars_dict["extended_archive_dir_var"], bg=THEME["widget_bg_color"], fg=THEME["fg_color"], insertbackground=THEME["fg_color"], font=app.fonts["ui_small"]).pack(side="left", fill="x", expand=True, padx=(0, 6))
+
+    def _browse_ext_dir():
+        from tkinter import filedialog
+        d = filedialog.askdirectory(parent=win, initialdir=vars_dict["extended_archive_dir_var"].get() or getattr(app, "script_dir", os.getcwd()))
+        if d:
+            vars_dict["extended_archive_dir_var"].set(d)
+
+    btn_ext = tk.Button(ext_row, text="Browse...", command=_browse_ext_dir, bg=THEME["widget_bg_color"], fg=THEME["electric_blue"], font=app.fonts["ui_small"], padx=8, pady=1)
+    btn_ext.pack(side="left")
+    ToolTip(ext_row, "Optional external storage root (e.g. D:/SerenityArchive) for Users/ and History/ archives indexed by TurboVec.", app=app)
 
     # MTP & Speculative Drafter Combos Scanner
     def _open_mtp_scanner():
@@ -1302,8 +1443,8 @@ def build_users_tab(parent, app, win, vars_dict):
             pwd = wiz_pwd_var.get().strip()
             conf = wiz_conf_var.get().strip()
             if (hasattr(app, "vault_manager") and app.vault_manager) or pwd or conf:
-                if len(pwd) < 4:
-                    messagebox.showerror("Error", "Master password must be at least 4 characters long.", parent=wiz)
+                if len(pwd) < 8:
+                    messagebox.showerror("Error", "Master password must be at least 8 characters long.", parent=wiz)
                     return
                 if pwd != conf:
                     messagebox.showerror("Error", "New password and confirmation do not match.", parent=wiz)
@@ -1654,7 +1795,7 @@ def build_users_tab(parent, app, win, vars_dict):
 
     try:
         from System.serenity_p2p_ui_wiring import inject_users_tab_p2p_controls
-        inject_users_tab_p2p_controls(frame, app, win, vars_dict, vault_lf=vault_lf)
+        inject_users_tab_p2p_controls(frame, app, win, vars_dict, vault_lf=vault_lf, bind_radio_contrast_fn=bind_radio_contrast)
     except Exception as _p2p_err:
         print(f"[SETTINGS] P2P Users tab hook notice: {_p2p_err}")
 
@@ -1826,5 +1967,88 @@ def build_personalize_tab(parent, app, win, vars_dict):
                        font=app.fonts["ui_button"], relief=tk.FLAT, padx=6, pady=4)
     btn_sc.pack(anchor="w", pady=(4, 8))
     ToolTip(btn_sc, "Open comprehensive Text size & Scaling Center for fine-tuned per-category font sizing and live preview.", app=app)
+
+    # 6. Custom Border & Text Color Indicators
+    try:
+        from serenity_resources import DEFAULT_COLOR_OVERRIDES, _is_valid_hex
+    except Exception:
+        DEFAULT_COLOR_OVERRIDES = {
+            "primary": "", "secondary": "", "prompt_border": "", "response_border": "",
+            "prompt_text": "", "response_text": "", "log_text": "", "thought_text": "",
+            "header_1": "", "header_2": "", "header_3": "",
+        }
+        _is_valid_hex = lambda v: isinstance(v, str) and v.strip().startswith("#") and len(v.strip()) in (4, 7)
+
+    co_lf = tk.LabelFrame(
+        frame, text="🎨 Custom Border & Text Color Indicators (Empty = Inherit Theme / Persona)",
+        bg=THEME["bg_color"], fg=THEME["electric_blue"], font=app.fonts["bold"], padx=8, pady=6
+    )
+    co_lf.pack(fill=tk.X, pady=(4, 8))
+
+    co_labels = [
+        ("primary", "Primary Accent"),
+        ("secondary", "Secondary Accent"),
+        ("prompt_border", "Prompt Border"),
+        ("response_border", "Response Border"),
+        ("prompt_text", "Prompt Text"),
+        ("response_text", "Response Text"),
+        ("log_text", "Log Text"),
+        ("thought_text", "Thought Text"),
+        ("header_1", "Header 1 (H1)"),
+        ("header_2", "Header 2 (H2)"),
+        ("header_3", "Header 3 (H3)"),
+    ]
+    co_vars = vars_dict.setdefault("color_override_vars", {})
+    existing_co = getattr(app, "config", {}).get("color_overrides", {}) if hasattr(app, "config") else {}
+    co_grid = tk.Frame(co_lf, bg=THEME["bg_color"])
+    co_grid.pack(fill=tk.X, pady=2)
+    co_grid.grid_columnconfigure(0, weight=1)
+    co_grid.grid_columnconfigure(1, weight=1)
+
+    for idx, (ckey, clabel) in enumerate(co_labels):
+        if ckey not in co_vars:
+            co_vars[ckey] = tk.StringVar(value=str(existing_co.get(ckey, "") or ""))
+        cvar = co_vars[ckey]
+        r, c = divmod(idx, 2)
+        cell = tk.Frame(co_grid, bg=THEME["bg_color"])
+        cell.grid(row=r, column=c, sticky="ew", padx=(0, 8), pady=2)
+
+        tk.Label(cell, text=f"{clabel}:", width=15, anchor="w", bg=THEME["bg_color"], fg=THEME["fg_color"], font=app.fonts["ui_small"]).pack(side=tk.LEFT)
+        init_hex = cvar.get().strip() if _is_valid_hex(cvar.get()) else THEME.get("widget_bg_color", "#222228")
+        swatch = tk.Button(cell, text="  ", width=3, bg=init_hex, relief=tk.SOLID, bd=1, cursor="hand2")
+        swatch.pack(side=tk.LEFT, padx=(2, 4))
+
+        ent = tk.Entry(cell, textvariable=cvar, width=9, bg=THEME["widget_bg_color"], fg=THEME["fg_color"],
+                       insertbackground=THEME.get("electric_blue", THEME["fg_color"]), font=app.fonts["ui_small"])
+        bind_entry_limit(ent, max_len=8)
+        ent.pack(side=tk.LEFT, padx=(0, 2))
+
+        def _sync_swatch(_ev=None, v=cvar, sw=swatch):
+            val = v.get().strip()
+            sw.config(bg=val if _is_valid_hex(val) else THEME.get("widget_bg_color", "#222228"))
+
+        def _pick_color(v=cvar, sw=swatch, lbl=clabel):
+            from tkinter import colorchooser
+            cur = v.get().strip()
+            _, hx = colorchooser.askcolor(color=cur if _is_valid_hex(cur) else None, title=f"Choose {lbl}", parent=win)
+            if hx:
+                v.set(hx)
+                sw.config(bg=hx)
+
+        def _clear_color(v=cvar, sw=swatch):
+            v.set("")
+            sw.config(bg=THEME.get("widget_bg_color", "#222228"))
+
+        swatch.config(command=_pick_color)
+        cvar.trace_add("write", lambda *_: _sync_swatch())
+        tk.Button(cell, text="×", command=_clear_color, bg=THEME["button_bg_color"], fg="#ff8888",
+                  font=app.fonts["ui_small"], relief=tk.FLAT, padx=3, pady=0).pack(side=tk.LEFT)
+
+    def _reset_all_colors():
+        for v in co_vars.values():
+            v.set("")
+
+    tk.Button(co_lf, text="Reset All Color Overrides", command=_reset_all_colors,
+              bg=THEME["button_bg_color"], fg="#ff8888", font=app.fonts["ui_small"], relief=tk.FLAT, padx=6, pady=2).pack(anchor="w", pady=(4, 0))
 
     return frame

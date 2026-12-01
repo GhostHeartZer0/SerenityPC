@@ -130,7 +130,7 @@ class TestDeepCookCyclesAndDropdowns(unittest.TestCase):
                 "Inference &\nExecution",
                 "Agents &\nDeep Cook",
                 "Additional\nSettings",
-                "Users &\nSecurity",
+                "Security,\nUsers & P2P",
                 "Personalize\n& Theme"
             ]
             for exp in expected_submenus:
@@ -458,6 +458,10 @@ class TestDeepCookCyclesAndDropdowns(unittest.TestCase):
             app._extract_cycle_plan_points = ChatbotApp._extract_cycle_plan_points
             app._perform_final_synthesis = MagicMock(return_value="Final deep dive output.")
             app.model = MagicMock()
+            app._open_guarded_chat_stream.side_effect = lambda msgs, params, **kw: (
+                app.model.create_chat_completion(messages=msgs, **params),
+                msgs,
+            )
             return app
 
         # Subcase A: Analyze returns [READY TO ANSWER] -> skips Plan/Critique, no OTL subagent status

@@ -2,13 +2,31 @@
 
 ## Pending Verification
 
+### 0. v1.10.0 Release Verification (`Security, Users & P2P`, System Prompt Editor, 3-Mode Cecilia, Archive & Trim Oversight)
+- [ ] Human verification: Open Settings -> `Security, Users & P2P` tab (renamed Tab 5) to verify relocated Inter-Serenity P2P Courier (`messaging_default_level`) & Cecilia P2P Gatekeeper (`cecilia_p2p_mode`) controls and 8-char Vault password minimum.
+- [ ] Human verification: Open Settings -> `Agents & Deep Cook` tab -> `System Prompt Editor` to verify per-user editing/resetting of Standalone Personas (1-6), Orchestrator & Synthesis (Lvl 6), Subagents (1-6), Deep Cook Prompts/Phases (`base_objective`, `lvl1..6`, `phase_analyze..phase_refine`), and separate locked-by-default Cecilia (Lvl 7) override.
+- [ ] Human verification: Open Settings (`Agents & Deep Cook` tab) to verify 3-mode Cecilia (`shadow_wizard` / `divine_judgement` / `true_signal`) and `Delegation Architecture` (`tool_driven` / `auto_pipeline`), and verify live Lvl 6/7 post-tool streaming + zero thought leaks in GUI chat.
+- [ ] Human verification: Open Settings (`Personalize` tab -> `Custom Border & Text Color Indicators`) to verify live color picker swatches, `Reset All Color Overrides`, and `prompt_border` / `response_border` / `header_1..3` / `log_text` updates.
+
+### 0b. Extended Encrypted Archive & Pre-KV Fluff Trimming
+- [ ] Human verification: Open Settings (`Additional` tab -> `Extended Archive Dir`) to visually verify `<Extended Archive Dir>` selection, live `soft_reload_turbovec()` reload, and Vault Lock/Unlock clearing RAM search hits across `History/`, `Users/<profile>/`, and extended archive roots.
+- [ ] Human verification: Open Settings (`Inference & Execution` tab) to verify 4-way `Serenity Trim Oversight (Lvls 1-6)` (`Off`/`Cecilia`/`Both`/`User`), Lvl 7 `Cecilia Trim Oversight` Hybrid Affect Slider (`0.0..1.0` + `C` readout), and Archive `🧹 Condense` -> non-blocking Queue (`Diff?`, `Approve`, `Re-Trim w/ Points`, `Reject`), plus `📄 Original` / `✨ Condensed` swap toggle and `KV Trim Oversight (Opt-in)` / `Save Pending Queue on Exit`.
+- [ ] Optional: Configure `fluff_trim_endpoint` in `System/config.json` once a promoted `fluff_trim_420m.lora.gguf` endpoint is served locally (`StyleTransplanter.clean_filler_phrases` deterministic fallback active until set).
+
 ### 1. Serenity Main GUI (`main.py` / `hud_viewer.py`)
+- [ ] Live multi-model chained tool calling spot-check (Gemma-4 & non-Gemma PTC: `list_directory` -> multi-file `read_file` -> `write_file` / synthesis with zero one-and-done stops or mid-chain hesitation).
 - [ ] `/testbank` (active-model routing) & `/monitor` (`AgenticMonitor`).
+testbank test results:[ENGINE] Tokenizer BOS Verification: BOS ID=2 (Valid: True), EOS ID=1
+System: Loaded gemma-4-26B_q4_0-it_Doctored.gguf
+[TURBOVEC] Ingested 325 new chunks. Total indexed: 376
+System: [TestBank] Generating readable test bank (Please make a test bank for intelligence in math, science & coding.)...
+[INFERENCE] Starting blocking inference (Gemma).
+C:\Users\ccrg6\Desktop\Hub\Serenities\Environment M\Training Station\benchmarks\wringer\custom_test_banks\001_2026-11-20_please_make_a_test_bank.json
 
 ### 2. Inference, Orchestration & Streaming
 - [ ] Live Deep Cook Lvl 2 directory deep-dive (Analyze-before-Plan speed, tool path resolution, no re-listing loops) & T1 per-call tool dropdown visual collapse/expand check.
 - [ ] Overfill modes (`off` / `respond` / `wrapup` / `autocont`).
-- [ ] Dynamic / Auto KV Cache & Context Scaling under real context-exceeded recovery.
+- [ ] Dynamic / Auto KV Cache & Context Scaling under real context-exceeded recovery (live GUI spot-check for `KV / Context Auto-Scaling` & `Overfill Behavior` tooltips/subtitles and 163840->207922 recovery).
 - [ ] DiffusionGemma visual denoising live across multi-turn conversation.
 
 ### 3. Wringer & Debate Arena
@@ -63,6 +81,8 @@ V2.9.0: Lvl 2 search lookup optimization using keyword actuated lookup extractio
 - Verify features like scrolling and clicking
 
 Backburner:
+Quick Settings addon options: Cecilia Mode, Subagents Enabled, MTP, thinking, dynamic auto-offload
+tool call toggle 
 - Troubleshoot Serenity lvls on smaller models (Cecilia fine, Serenity needs refining).
 - App version compatibility & distro targets.
 - Test Dynamic Parameter Auto-Adjustment (Coding/Math/Creative/Factual; user config; Settings toggle).
@@ -71,6 +91,7 @@ Backburner:
 - Wringer reasoning strengths.
 - Tool calls do run, but I'm waiting a while for it to finish. when does, prompt massdumps.
 - Disableable hints such as "Pick me! I'm all-purpose!" says Serenity Prime. or "I'll help you find it by Serenity Lvl 2. or "Hmph" -Cecilia.
+- serenity_frustrated.png
 
 TBD / Future Roadmap:
 - Fix UI scaling
@@ -79,3 +100,9 @@ TBD / Future Roadmap:
 - Easier user update distribution.
 - `Wringer.py`: semantic depth & coding test banks; expand Lvls 6 & 7 + optional persona alignment test; decide whether Lvl 6/7 `test_bank` items swap or stay as-is before expanding to ~10 each.
 overview scroll lock to lines of text and wait on tool calls settings.
+
+### 0c. v1.10.0 Open Follow-Ups (from sync session)
+- [ ] Persona honing (Rule 1: needs user approval before editing prompts 4/6/7): Wringer OG->v1.10.0 left Serenity_4 8.03, Serenity_Prime 8.25 (prime_5 meta-leak "As Serenity Prime..."), Cecilia 7.81 vs OG 8.62 (prompt unchanged; theatrical stage-directions/'darling' drift). Report: benchmarks/wringer/persona_reports/OG_vs_v1.10.0_comparison.md
+- [ ] Environment M: System/tests/test_gamerenity.py::test_resolve_live_station_config_models fails - LFM3-*.Q4_K_M.gguf under Training Station/GGUForge/omni_merged/ not on disk; restore models or repoint station_config.json.
+- [ ] Environment M: test_tool_chaining.py::test_mid_chain_hesitation_recovery_and_bound assertion loosened (== 2 -> <= 3 inference calls) after merging SerenityPC hesitation gate; confirm desired nudge semantics.
+- [ ] Legacy: run build_exe.bat (v1.10.0) + frozen launch check (already listed in Legacy/TODO.txt).

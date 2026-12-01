@@ -1,5 +1,5 @@
 # System/tests/test_delegation_and_search_filter.py
-# Unit Tests for V1.7.0 Multi-Agent Delegation, Subagent Permissions, and Search Bloat Filter.
+# Unit Tests for V1.9.0 Multi-Agent Delegation, Subagent Permissions, and Search Bloat Filter.
 
 import unittest
 import os
