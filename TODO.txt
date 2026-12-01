@@ -2,6 +2,12 @@
 
 ## Pending Verification
 
+### 0. v1.10.0 Release Verification (`Security, Users & P2P`, System Prompt Editor, 3-Mode Cecilia, Archive & Trim Oversight)
+- [ ] Human verification: Open Settings -> `Security, Users & P2P` tab (renamed Tab 5) to verify relocated Inter-Serenity P2P Courier & Cecilia P2P Gatekeeper controls and 8-char Vault password minimum.
+- [ ] Human verification: Open Settings -> `Agents & Deep Cook` tab -> `System Prompt Editor` to verify per-user editing/resetting of Personas (1-6), Orchestrator (Lvl 6), Subagents (1-6), Deep Cook Prompts/Phases, and separate locked-by-default Cecilia (Lvl 7) override.
+- [ ] Human verification: Open Settings (`Agents & Deep Cook` tab) to verify 3-mode Cecilia (`shadow_wizard` / `divine_judgement` / `true_signal`) and `Delegation Architecture` (`tool_driven` / `auto_pipeline`), plus Personalize -> `Custom Border & Text Color Indicators`.
+- [ ] Human verification: Open Settings (`Additional` -> `<Extended Archive Dir>` + `Inference & Execution` -> 4-way Trim Oversight, Hybrid Affect Slider, Archive `🧹 Condense` / `Diff?`).
+
 ### 1. Serenity Main GUI (`main.py` / `hud_viewer.py`)
 - [ ] `/testbank` (active-model routing) & `/monitor` (`AgenticMonitor`).
 
@@ -17,7 +23,8 @@
 
 ### 4. Security Hardening & Post-Scrub Manual Actions (v1.9.0)
 - [ ] Manual GUI check: LLM `run_terminal_command` Approve/Deny confirmation popup (approve & deny paths), external media click-to-load popup, and vault-locked profile deletion prompt in Settings.
-- [ ] Legacy Build & Hardware check: Run `build_exe.bat` (`onedir` and `onefile` PyInstaller targets for `SerenityPC Legacy v1.9.0`), verify frozen launch, and spot-check live Gemma-4 + multimodal `patch_llama_chat_template_kwargs()` thinking/tool inference on Legacy CUDA 12 / `sm_86`.
+- [ ] Legacy Build & Hardware check: Run `build_exe.bat` (`onedir` and `onefile` PyInstaller targets for `SerenityPC Legacy v1.10.0`), verify frozen launch, and spot-check live Gemma-4 + multimodal `patch_llama_chat_template_kwargs()` thinking/tool inference on Legacy CUDA 12 / `sm_86`.
+- [ ] Verify first-run `run.bat` + `setup.py` `.venv` creation using bundled `python\python.exe` + offline `wheels/` + `Misc/CUDA` on friend's machine.
 - [ ] Note: `test_training_station.py` (1) and `test_gamerenity.py` (2) skip Training Station tests locally because `benchmarks/training station/` migrated to `Environment M`.
 
 
@@ -81,3 +88,9 @@ TBD / Future Roadmap:
 - Easier user update distribution.
 - `Wringer.py`: semantic depth & coding test banks; expand Lvls 6 & 7 + optional persona alignment test; decide whether Lvl 6/7 `test_bank` items swap or stay as-is before expanding to ~10 each.
 overview scroll lock to lines of text and wait on tool calls settings.
+
+### 0c. v1.10.0 Open Follow-Ups (from sync session)
+- [ ] Persona honing (Rule 1: needs user approval before editing prompts 4/6/7): Wringer OG->v1.10.0 left Serenity_4 8.03, Serenity_Prime 8.25 (prime_5 meta-leak "As Serenity Prime..."), Cecilia 7.81 vs OG 8.62 (prompt unchanged; theatrical stage-directions/'darling' drift). Report: benchmarks/wringer/persona_reports/OG_vs_v1.10.0_comparison.md
+- [ ] Environment M: System/tests/test_gamerenity.py::test_resolve_live_station_config_models fails - LFM3-*.Q4_K_M.gguf under Training Station/GGUForge/omni_merged/ not on disk; restore models or repoint station_config.json.
+- [ ] Environment M: test_tool_chaining.py::test_mid_chain_hesitation_recovery_and_bound assertion loosened (== 2 -> <= 3 inference calls) after merging SerenityPC hesitation gate; confirm desired nudge semantics.
+- [ ] Legacy: run build_exe.bat (v1.10.0) + frozen launch check (already listed in Legacy/TODO.txt).

@@ -40,6 +40,7 @@ class TestUserProfilesAndStatusBar(unittest.TestCase):
             get_user_history_dir = ChatbotApp.get_user_history_dir
             get_user_dir = ChatbotApp.get_user_dir
             list_user_profiles = ChatbotApp.list_user_profiles
+            get_extended_archive_dir = lambda self: ""
             switch_user = ChatbotApp.switch_user
             get_history_path = ChatbotApp.get_history_path
             _load_dmn_backbone = ChatbotApp._load_dmn_backbone
@@ -184,6 +185,7 @@ class TestUserProfilesAndStatusBar(unittest.TestCase):
                 os.makedirs(os.path.join(self.dirs["Users"], "NormalUser"), exist_ok=True)
             def get_active_username(self): return "NormalUser"
             list_user_profiles = ChatbotApp.list_user_profiles
+            get_extended_archive_dir = lambda self: ""
 
         d_app = DummyApp(self.root_dir)
         profiles = d_app.list_user_profiles()
@@ -231,6 +233,7 @@ class TestUserProfilesAndStatusBar(unittest.TestCase):
             get_user_history_dir = ChatbotApp.get_user_history_dir
             get_user_dir = ChatbotApp.get_user_dir
             list_user_profiles = ChatbotApp.list_user_profiles
+            get_extended_archive_dir = lambda self: ""
             switch_user = ChatbotApp.switch_user
             get_history_path = ChatbotApp.get_history_path
             _load_dmn_backbone = ChatbotApp._load_dmn_backbone
@@ -298,6 +301,7 @@ class TestUserProfilesAndStatusBar(unittest.TestCase):
             get_user_history_dir = ChatbotApp.get_user_history_dir
             get_user_dir = ChatbotApp.get_user_dir
             list_user_profiles = ChatbotApp.list_user_profiles
+            get_extended_archive_dir = lambda self: ""
 
         app = MockApp(self.root_dir)
         # 1. get_active_username must default to "Default" when config contains MagicMock

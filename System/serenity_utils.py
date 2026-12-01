@@ -638,9 +638,28 @@ class HardwareProfile:
     
     @staticmethod
     def initialize_gpu_acceleration():
-        """Finds the latest CUDA toolkit installation and adds it to the DLL search path."""
+        """Links bundled Misc/CUDA DLLs first, then adds the latest system CUDA toolkit to the DLL search path."""
         if sys.platform != "win32": return
-        
+
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        bundled_candidates = [os.path.join(repo_root, "Misc", "CUDA")]
+        if getattr(sys, "frozen", False):
+            bundled_candidates.insert(0, os.path.join(os.path.dirname(sys.executable), "Misc", "CUDA"))
+
+        cur_path_parts = os.environ.get("PATH", "").split(os.pathsep)
+        for local_cuda in bundled_candidates:
+            if os.path.isdir(local_cuda):
+                try:
+                    if hasattr(os, 'add_dll_directory'):
+                        os.add_dll_directory(local_cuda)
+                    if local_cuda not in cur_path_parts:
+                        os.environ["PATH"] = local_cuda + os.pathsep + os.environ.get("PATH", "")
+                        cur_path_parts.insert(0, local_cuda)
+                    print(f"[HARDWARE] Apex Bundled CUDA Link Established: {local_cuda}")
+                except Exception as e:
+                    print(f"[HARDWARE] Bundled CUDA DLL Link Failed ({local_cuda}): {e}")
+                break
+
         import glob
         cuda_path = None
         base_install = r"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA"
@@ -648,7 +667,9 @@ class HardwareProfile:
         if os.path.exists(base_install):
             versions = glob.glob(os.path.join(base_install, "v*")) 
             if versions:
-                cuda_path = os.path.join(sorted(versions)[-1], "bin")
+                v12 = [v for v in versions if os.path.basename(v).startswith("v12")]
+                selected = sorted(v12)[-1] if v12 else sorted(versions)[-1]
+                cuda_path = os.path.join(selected, "bin")
         
         if not cuda_path:
             cuda_path = os.environ.get('CUDA_PATH') or os.environ.get('CUDA_HOME')

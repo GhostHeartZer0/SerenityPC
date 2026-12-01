@@ -29,7 +29,7 @@ if /I "!BUILD_MODE!"=="onefile" (
     echo Building onedir application folder...
 )
 
-set "APP_NAME=SerenityPC Legacy v1.9.0"
+set "APP_NAME=SerenityPC Legacy v1.10.0"
 set "DIST_TARGET=dist\!APP_NAME!"
 
 echo [1/2] Checking dependencies...

@@ -3,7 +3,7 @@ import os
 import re
 from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
 
-app_version = "1.9.0"
+app_version = "1.10.0"
 changelog_path = os.path.join(os.path.dirname(os.path.abspath(SPEC)), "CHANGELOG.md") if 'SPEC' in globals() and SPEC else "CHANGELOG.md"
 if os.path.exists(changelog_path):
     try:
@@ -112,6 +112,10 @@ a = Analysis(
         'System.diffusion_wrapper',
         'System.gguf_draft_model',
         'System.tri_attention_core',
+        'System.exact_circuit_sandbox_guard',
+        'System.fluff_trimmer',
+        'System.history_oversight',
+        'System.system_prompt_editor',
         'serenity_resources',
     ],
     hookspath=[],

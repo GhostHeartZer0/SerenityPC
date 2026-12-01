@@ -9,12 +9,34 @@
 ### Version 2.0.0
 - Stable, polished release (Manual Verification).
 
-### Version 1.9.0
-- Cleared v1.9.0 Creature Comforts, Tooling, DMN Simmering & Verification milestones (see below; GUI spot-checks logged in `TODO.txt`).
+---
+
+## Current Version:
+
+### Version 1.10.0 (Release)
+- **SerenityPC Local Legacy v1.10.0 Sync & Portable Packaging Parity (`main.py`, `SerenityPC.spec`, `build_exe.bat`, `Welcome!.txt`, `System/serenity_utils.py`)**:
+  - Synchronized all post-`1.9.0` features, Wringer persona honing, security fixes, Tab 5 `Security, Users & P2P` + Expanded System Prompt Editor, 3-mode Cecilia (`true_signal`), `tool_driven` orchestration, `exact_circuit_sandbox`, KV Auto-Scaling, `BackupGuard`, 4-way Trim Oversight, and `FluffTrimmer` from `SerenityPC` while preserving `multiprocessing.freeze_support()`, `run.bat`, `setup.py`, and Legacy `llama-cpp-python 0.3.26` `patch_llama_chat_template_kwargs()` + `Misc/CUDA` support.
+- **Tab 5 `Security, Users & P2P` & Expanded System Prompt Editor (`System/system_prompt_editor.py`, `System/serenity_p2p_ui_wiring.py`, `System/settings_tabs.py`, `System/settings_ui.py`, `main.py`, `System/orchestration_manager.py`)**:
+  - Renamed Tab 5 to **`Security, Users & P2P`**, relocated Inter-Serenity P2P Courier & Cecilia P2P Gatekeeper controls into Tab 5, and added the per-user **Expanded System Prompt Editor** in Tab 3 (Personas 1–6, Orchestrator, Subagents 1–6, Deep Cook Prompts/Phases, and locked-by-default Cecilia Lvl 7 override).
+- **Post-v1.9.0 Vulnerability Hardening (`System/history_oversight.py`, `System/fluff_trimmer.py`, `System/tool_registry.py`, `System/serenity_mail_courier.py`, `System/settings_ui.py`, `main.py`)**:
+  - Added `.encz` Vault encryption + lock-purge on `OversightController`, loopback-only + no-redirect + 256 KB cap on `FluffTrimmer`, `delegate_subtask` int/privilege bounds, `exact_circuit_sandbox` length/AST/hex guards, `MagicMock` username guard, and 8-char UI Vault password minimum.
+- **Wringer Persona Honing (Lvls 1, 2, 3, 5) & Per-Persona Judge Calibration (`serenity_resources.py`, `benchmarks/wringer/Wringer.py`)**:
+  - Honed `PERSONA_PROMPTS[1, 2, 3, 5]` and updated `PERSONA_JUDGE_SYSTEM_PROMPT` + `_extract_or_recover_persona_answer` (`Serenity_1` `10.00`, `Serenity_2` `10.00`, `Serenity_3` `9.81`, `Serenity_5` `9.06`, `0` thought leaks).
+- **3-Mode Cecilia (`true_signal`), `tool_driven` Orchestration, KV Auto-Scaling, `BackupGuard`, Multi-Root Archive & Color Overrides (`main.py`, `System/kv_manager.py`, `System/history_oversight.py`, `System/exact_circuit_sandbox_guard.py`, `System/tool_registry.py`, `System/semantic_vault.py`)**:
+  - Integrated `"true_signal"`, `"tool_driven"` delegation, `_ChatStreamDemux`, `DEFAULT_COLOR_OVERRIDES`, live tokenizer `set_tokenizer`, `clamp_messages_to_window`, `_open_guarded_chat_stream`/`_open_guarded_raw_stream`, `BackupGuard` (`backups/pre_trim/`), 4-way Trim Oversight, and multi-root `extended_archive_dir` TurboVec indexing.
 
 ---
 
 ### Version 1.9.0 (Release)
+- **Portable Standalone Bundle Support (`run.bat`, `setup.py`, `System/serenity_utils.py`, `Tools/updater.py`)**:
+  - Updated `run.bat` to prefer bundled portable `%~dp0python\python.exe` before falling back to system Python, and prepend `%~dp0Misc\CUDA` to `PATH` before `.venv` health checks.
+  - Updated `setup.py` for offline-first `.venv` bootstrapping (`ninja`/`pip`/`wheel`/`setuptools` + `-r requirements.txt` via `--no-index --find-links wheels`), removed `--no-deps` from `llama-cpp-python` wheel install so `diskcache`/deps install automatically, and added `inject_bundled_cuda()` for `Misc/CUDA`.
+  - Hardened `setup.py` & `run.bat` against partial/interrupted setups: resolved `REQUIREMENTS_FILE` relative to `_workspace`, preferred bundled `python/python.exe` when creating `.venv`, surfaced Step 4 `pip` progress, and added incomplete-`.venv` auto-repair + `errorlevel` checks in `run.bat`.
+  - Added CPU-only `llama-cpp-python` wheel fallback (`wheels/cpu/`) + `nvcuda.dll` auto-detection and Option `[5]` in `setup.py` for non-NVIDIA/AMD systems.
+  - Updated `HardwareProfile.initialize_gpu_acceleration()` in `System/serenity_utils.py` to link bundled `Misc/CUDA` DLLs first and prefer CUDA `v12*` toolkits over CUDA 13+.
+  - Added `python` and `Misc/CUDA` to `PRESERVED_REL_PATHS` in `Tools/updater.py`.
+- **Version Scanner & Updater (`Tools/updater.py`, `System/tests/test_updater.py`)**:
+  - Added `Tools/updater.py` to scan source/target versions (`CHANGELOG.md`, PyInstaller `.exe` name, `version.json`), detect `_internal` (`onedir`) vs `main.py` (`standalone`) layouts, and apply updates from folders or `.zip` archives while preserving user data (`Users/`, `History/`, `Logs/`, `Models/`, `.venv/`, `.env`, `System/config.json`, `System/vault*`, `*.db`), filtering dev/cache artifacts, guarding downgrades, and supporting `--scan`, `--dry-run`, `--include-wheels`, `--setup`, and `--export-zip` (Drive bundle export with `wheels/`).
 - **SerenityPC Local Legacy v1.9.0 Integration & Packaging Parity (`SerenityPC.spec`, `build_exe.bat`, `System/serenity_utils.py`, `main.py`, `serenitypc_local_legacy_readme.md`)**:
   - Integrated `main` `v1.8.1`–`v1.9.0` security hardening, Deep Cook Analyze-Before-Plan overhaul, P2P encrypted mail/courier, multi-model tool calling, and Tier 1 slimming into `SerenityPC Local Legacy`.
   - Extended `patch_llama_chat_template_kwargs()` in `System/serenity_utils.py` to wrap both `_chat_handlers` and active `self.chat_handler` instances with signature filtering for Legacy `llama-cpp-python` `0.3.26` wheels.

@@ -521,6 +521,180 @@ class TestStopTokenAndPromptSafety(unittest.TestCase):
         self.assertIn("tool_call_start", emitted_statuses)
         self.assertIn("tool_call_done", emitted_statuses)
 
+    def test_balanced_nested_braces_multiline_ptc_and_postorder_chaining(self):
+        """Parser handles nested JSON/code braces in Gemma tag calls, nested brackets in [TOOL_CALLS], and prose + multiline PTC."""
+        from System.tool_registry import GemmaToolRegistry
+
+        # 1. Gemma tag call with nested JSON braces inside content + second chained call in same turn
+        gemma_chain = (
+            '<|tool_call>call:write_file{path:"out.json", content:<|"|>{"alpha": {"nested": [1, 2]}, "ok": true}<|"|>}<tool_call|>'
+            '<|tool_call>call:read_file{path:"out.json"}<tool_call|>'
+        )
+        parsed_gemma = GemmaToolRegistry.parse_tool_calls_static(gemma_chain)
+        self.assertEqual(
+            parsed_gemma,
+            [
+                ("write_file", {"path": "out.json", "content": '{"alpha": {"nested": [1, 2]}, "ok": true}'}),
+                ("read_file", {"path": "out.json"}),
+            ],
+        )
+
+        # 2. Mistral [TOOL_CALLS] with nested array inside arguments
+        mistral_nested = '[TOOL_CALLS] [{"name": "control_rgb", "arguments": {"color": [255, 128, 0], "style": "Steady"}}, {"name": "get_system_stats", "arguments": {}}]'
+        parsed_mistral = GemmaToolRegistry.parse_tool_calls_static(mistral_nested)
+        self.assertEqual(
+            parsed_mistral,
+            [
+                ("control_rgb", {"color": [255, 128, 0], "style": "Steady"}),
+                ("get_system_stats", {}),
+            ],
+        )
+
+        # 3. Prose mixed with multi-line + nested-paren Python PTC calls (no code fences)
+        prose_ptc = (
+            "Checking directory and reading target files:\n"
+            "ls(\n    path='System'\n)\n"
+            "web_search(\n    query='Gemma 4 (26B) tool chaining'\n)"
+        )
+        parsed_ptc = GemmaToolRegistry.parse_tool_calls_static(prose_ptc)
+        self.assertEqual(
+            parsed_ptc,
+            [
+                ("list_directory", {"path": "System"}),
+                ("web_search", {"query": "Gemma 4 (26B) tool chaining"}),
+            ],
+        )
+
+        # 4. Nested Python call executes inner dependency before outer call (post-order)
+        nested_code = "```python\nwrite_file('copy.txt', read_file('orig.txt'))\n```"
+        parsed_nested = GemmaToolRegistry.parse_tool_calls_static(nested_code)
+        self.assertEqual(parsed_nested[0][0], "read_file")
+        self.assertEqual(parsed_nested[1][0], "write_file")
+
+    def test_stop_strings_heal_tool_call_closer_for_multi_tool_turns(self):
+        """_get_inference_params strips <tool_call|> (which truncates multi-tool turns) and keeps <|tool_response>."""
+        from main import ChatbotApp
+
+        app = MagicMock(spec=ChatbotApp)
+        app.current_model_tier = "search"
+        app.active_persona_level = 2
+        app.model_path = "gemma-4-26B-it.gguf"
+        app.config = {"dynamic_params_enabled": False, "reasoning_strength": "medium", "thinking_checkbox": True}
+        app.params = {}
+        app.stop_strings_config = {"search": "<|turn>, <turn|>, <tool_call|>, <tool_response|>, <eos>"}
+        app.temp_config = {"search": 0.7}
+        app.top_p_config = {"search": 0.95}
+        app.min_p_config = {"search": 0.05}
+        app.repeat_penalty_config = {"search": 1.1}
+        app.frequency_penalty_config = {"search": 0.0}
+        app.presence_penalty_config = {"search": 0.0}
+        app.top_k_config = {"search": 64}
+        app._get_effective_context_size = MagicMock(return_value=16384)
+        app.load_params = MagicMock()
+
+        inf = ChatbotApp._get_inference_params(app)
+        self.assertNotIn("<tool_call|>", inf["stop"])
+        self.assertIn("<|tool_response>", inf["stop"])
+        self.assertIn("<turn|>", inf["stop"])
+
+    def test_multi_hop_chaining_native_tool_messages_and_anti_hesitation(self):
+        """Verifies 3-hop chaining, native GGUF tool_calls/role:tool formatting, thought isolation, and mid-chain hesitation recovery."""
+        from System.tool_registry import GemmaToolRegistry
+        from main import ChatbotApp
+
+        app = MagicMock(spec=ChatbotApp)
+        app.config = {}
+        app.active_persona_level = 2
+        app.model_path = "gemma-4-26B.gguf"
+        app.stop_process = MagicMock()
+        app.stop_process.is_set.return_value = False
+        app.process_queue = MagicMock()
+
+        # Simulate GGUF model with native Jinja tool_calls + tool_response support
+        fake_model = MagicMock()
+        fake_model.chat_handler = None
+        fake_model.metadata = {"tokenizer.chat_template": "{% if message.get('tool_calls') %}<|tool_response>{% endif %}"}
+        app.model = fake_model
+
+        tr = GemmaToolRegistry(app)
+        app.tool_registry = tr
+        app._detect_any_tool_calls = lambda c: ChatbotApp._detect_any_tool_calls(app, c)
+        app._run_tool_loop = lambda *a, **kw: ChatbotApp._run_tool_loop(app, *a, **kw)
+
+        captured_msgs = []
+        responses = iter([
+            # Hop 1 output: model hesitates instead of reading discovered files!
+            "Found files in directory.<channel|>Would you like me to read alpha.txt and beta.txt now?",
+            # Hesitation recovery output: model immediately chains parallel read_file calls!
+            "Reading both files now.<channel|><|tool_call>call:read_file{path:\"alpha.txt\"}<tool_call|><|tool_call>call:read_file{path:\"beta.txt\"}<tool_call|>",
+            # Hop 2 output: model chains a third action (write_file) before finishing!
+            "Writing combined summary.<channel|><|tool_call>call:write_file{path:\"summary.txt\", content:\"A+B\"}<tool_call|>",
+            # Hop 3 output: final synthesis with prefilled thought channel
+            "All steps verified.<channel|>Summary written to summary.txt combining alpha and beta.",
+        ])
+        def _fake_infer(msgs, params):
+            captured_msgs.append(msgs)
+            return next(responses)
+
+        app._run_blocking_inference = _fake_infer
+        init_msgs = [{"role": "system", "content": "Sys"}, {"role": "user", "content": "Inspect dir, read files, write summary.txt"}]
+        init_out = '<|channel>thought\nListing dir first.<channel|><|tool_call>call:list_directory{path:"."}<tool_call|>'
+
+        with patch.object(
+            tr,
+            "execute",
+            side_effect=[
+                "Directory: .\n[FILE] alpha.txt\n[FILE] beta.txt",
+                "Alpha data",
+                "Beta data",
+                "Success: Wrote 3 chars to summary.txt",
+            ],
+        ) as mock_exec:
+            final_raw = ChatbotApp._run_tool_loop(app, init_out, init_msgs, {})
+
+        # All 4 tool calls executed across 3 chained hops despite mid-chain hesitation!
+        self.assertEqual(mock_exec.call_count, 4)
+        # Native assistant tool_calls + role:tool messages emitted with reasoning_content isolated
+        first_hop_msgs = captured_msgs[0]
+        asst_tc = first_hop_msgs[2]
+        tool_r = first_hop_msgs[3]
+        self.assertEqual(asst_tc["role"], "assistant")
+        self.assertEqual(asst_tc["reasoning_content"], "Listing first." if False else "Listing dir first.")
+        self.assertEqual(asst_tc["tool_calls"][0]["function"]["name"], "list_directory")
+        self.assertEqual(tool_r["role"], "tool")
+        self.assertIn("alpha.txt", tool_r["content"])
+
+        # Final thought vs visible response cleanly separable with zero thought leakage
+        thought_part, visible_part = ChatbotApp._split_step_thought_and_visible(final_raw)
+        self.assertEqual(thought_part, "All steps verified.")
+        self.assertEqual(visible_part, "Summary written to summary.txt combining alpha and beta.")
+
+    def test_user_denied_never_triggers_hesitation_retry(self):
+        """When run_terminal_command returns [USER DENIED], anti-hesitation gate must NOT auto-retry."""
+        from System.tool_registry import GemmaToolRegistry
+        from main import ChatbotApp
+
+        app = MagicMock(spec=ChatbotApp)
+        app.config = {}
+        app.active_persona_level = 2
+        app.model_path = "qwen.gguf"
+        app.model = None
+        app.stop_process = MagicMock()
+        app.stop_process.is_set.return_value = False
+        app.process_queue = MagicMock()
+        tr = GemmaToolRegistry(app)
+        app.tool_registry = tr
+        app._detect_any_tool_calls = lambda c: ChatbotApp._detect_any_tool_calls(app, c)
+        app._run_tool_loop = lambda *a, **kw: ChatbotApp._run_tool_loop(app, *a, **kw)
+        app._run_blocking_inference = MagicMock(return_value="Shall I run a different check instead?")
+
+        with patch.object(tr, "execute", return_value="[USER DENIED] User declined executing terminal command 'dir'."):
+            out = ChatbotApp._run_tool_loop(app, "run_terminal_command(command='dir')", [{"role": "user", "content": "run dir"}], {})
+
+        # Inference called only once (no hesitation retry after [USER DENIED])
+        self.assertEqual(app._run_blocking_inference.call_count, 1)
+        self.assertEqual(out, "Shall I run a different check instead?")
+
 
 if __name__ == "__main__":
     unittest.main()

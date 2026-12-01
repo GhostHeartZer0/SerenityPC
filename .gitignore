@@ -2,7 +2,6 @@
 # Byte-compiled / Optimized / Caches / Environments
 # ==============================================================================
 __pycache__/
-.pytest_cache/
 *.py[cod]
 *$py.class
 .cache/
@@ -68,8 +67,14 @@ System/vault/
 System/vault_state.json
 System/rlhf_logs.json
 System/dmn_backbone.json
+System/subagents.json
 System/.pyre_configuration
 *.p2p.bak
+*.bak
+backups/
+trim_pending_queue*
+trim_oversight_state.json
+level_customizations*
 
 # ==============================================================================
 # Heavy Model Weights & External Binaries

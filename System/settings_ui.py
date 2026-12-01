@@ -184,13 +184,13 @@ def apply_theme_to_settings_window(win, app=None):
 
 def open_settings_window(app, is_generating=None):
     """
-    Opens the reorganized SerenityPC settings window (V1.7.0).
+    Opens the reorganized SerenityPC settings window (V1.10.0).
     Features a 6-tabbed layout:
     1. Models & Params
     2. Inference
     3. Agents
     4. Additional Settings (including Status Bar / Loading Bar)
-    5. Users & Security
+    5. Security, Users & P2P
     6. Personalize
     Supports selective generation-state guarding (allows settings to open during generation
     while disabling only model weights and layer offloads).
@@ -424,11 +424,16 @@ def open_settings_window(app, is_generating=None):
             "history_lookup_var": tk.StringVar(value=app.config.get("history_lookup_mode", "targeted")),
             "history_autosave_var": tk.StringVar(value=app.config.get("history_autosave_mode", "End")),
             "history_level_format_var": tk.StringVar(value=app.config.get("history_level_format", "All")),
+            "serenity_trim_oversight_var": tk.StringVar(value=app.config.get("serenity_trim_oversight_mode", "off")),
+            "cecilia_hybrid_affect_slider_var": tk.DoubleVar(value=float(app.config.get("cecilia_hybrid_affect_slider", 0.0))),
+            "kv_trim_oversight_var": tk.BooleanVar(value=bool(app.config.get("kv_trim_oversight_enabled", False))),
+            "trim_queue_persist_var": tk.BooleanVar(value=bool(app.config.get("trim_queue_persist", True))),
             "reasoning_var": tk.StringVar(value=init_reasoning),
             "delegation_enabled_var": tk.BooleanVar(value=app.config.get("delegation_enabled", True)),
             "delegation_model_mode_var": tk.StringVar(value=app.config.get("delegation_model_mode", "lvl6_7_model")),
             "subagent_density_var": tk.StringVar(value=app.config.get("subagent_selection_mode", "minimal")),
             "cecilia_mode_var": tk.StringVar(value=app.config.get("cecilia_delegation_mode", "shadow_wizard")),
+            "delegation_arch_var": tk.StringVar(value=app.config.get("delegation_architecture", "tool_driven")),
             "show_cecilia_slider_var": tk.BooleanVar(value=app.config.get("show_cecilia_slider", False)),
             "chain_preset_var": tk.StringVar(value=app.config.get("delegation_chain_preset", "standard")),
             "handoff_target_var": tk.StringVar(value=app.config.get("delegation_handoff_target", "lvl3_compiler")),
@@ -439,6 +444,7 @@ def open_settings_window(app, is_generating=None):
             "offline_mode_var": tk.BooleanVar(value=app.config.get("offline_mode", False)),
             "kiwix_search_enabled_var": tk.BooleanVar(value=app.config.get("kiwix_search_enabled", True)),
             "kiwix_zim_dir_var": tk.StringVar(value=app.config.get("kiwix_zim_dir", "")),
+            "extended_archive_dir_var": tk.StringVar(value=app.config.get("extended_archive_dir", "")),
             "auto_vram_var": tk.BooleanVar(value=app.config.get("auto_vram_offload", False)),
             "spec_draft_var": tk.BooleanVar(value=app.config.get("speculative_drafting", False)),
             "ghost_var": tk.BooleanVar(value=app.config.get("ghost_mode", False)),
@@ -561,8 +567,8 @@ def open_settings_window(app, is_generating=None):
                 new_p = new_pwd_var.get().strip()
                 conf_p = confirm_pwd_var.get().strip()
                 curr_p = curr_pwd_var.get().strip() if is_already_enabled else None
-                if len(new_p) < 4:
-                    messagebox.showerror("Error", "Password must be at least 4 characters long.", parent=pwd_win)
+                if len(new_p) < 8:
+                    messagebox.showerror("Error", "Master password must be at least 8 characters long.", parent=pwd_win)
                     return
                 if new_p != conf_p:
                     messagebox.showerror("Error", "New password and confirmation do not match.", parent=pwd_win)
@@ -715,7 +721,7 @@ def open_settings_window(app, is_generating=None):
             ("inference", "Inference &\nExecution"),
             ("agents", "Agents &\nDeep Cook"),
             ("additional", "Additional\nSettings"),
-            ("users", "Users &\nSecurity"),
+            ("users", "Security,\nUsers & P2P"),
             ("personalize", "Personalize\n& Theme")
         ]
         for t_key, t_title in tab_defs:
@@ -747,6 +753,19 @@ def open_settings_window(app, is_generating=None):
             app.config["history_lookup_mode"] = vars_dict["history_lookup_var"].get()
             app.config["history_autosave_mode"] = vars_dict["history_autosave_var"].get()
             app.config["history_level_format"] = vars_dict["history_level_format_var"].get()
+            if "serenity_trim_oversight_var" in vars_dict:
+                app.config["serenity_trim_oversight_mode"] = vars_dict["serenity_trim_oversight_var"].get()
+            if "cecilia_hybrid_affect_slider_var" in vars_dict:
+                try:
+                    app.config["cecilia_hybrid_affect_slider"] = float(vars_dict["cecilia_hybrid_affect_slider_var"].get())
+                except Exception:
+                    pass
+            if "kv_trim_oversight_var" in vars_dict:
+                app.config["kv_trim_oversight_enabled"] = bool(vars_dict["kv_trim_oversight_var"].get())
+            if "trim_queue_persist_var" in vars_dict:
+                app.config["trim_queue_persist"] = bool(vars_dict["trim_queue_persist_var"].get())
+            if hasattr(app, "sync_oversight_controller"):
+                app.sync_oversight_controller()
             app.config["history_usage"] = vars_dict["history_usage_var"].get()
             app.config["history_mode"] = vars_dict["history_mode_var"].get()
             hm = vars_dict["history_mode_var"].get().lower()
@@ -820,7 +839,10 @@ def open_settings_window(app, is_generating=None):
             app.config["overfill_behavior_mode"] = vars_dict["overfill_behavior_var"].get()
             app.config["budget_recovery_mode"] = vars_dict["overfill_behavior_var"].get()
             if "ctx_auto_scale_var" in vars_dict:
-                app.config["ctx_auto_scale_mode"] = vars_dict["ctx_auto_scale_var"].get()
+                new_scale_mode = vars_dict["ctx_auto_scale_var"].get()
+                app.config["ctx_auto_scale_mode"] = new_scale_mode
+                if str(new_scale_mode).lower().strip() in ("off", "manual") and hasattr(app, "session_context_overrides") and isinstance(app.session_context_overrides, dict):
+                    app.session_context_overrides.clear()
             app.config["halt_behavior_mode"] = vars_dict["halt_behavior_var"].get()
             app.config["monitor_graph_mode"] = vars_dict["monitor_graph_var"].get()
             app.config["show_tooltips"] = vars_dict["show_tooltips_var"].get()
@@ -865,7 +887,14 @@ def open_settings_window(app, is_generating=None):
                 try: app.gpu_layer_config[t] = int(e.get())
                 except: pass
             for t, e in ctx_ents.items():
-                try: app.context_size_config[t] = int(e.get())
+                try:
+                    new_ctx_val = int(e.get())
+                    old_ctx_val = app.context_size_config.get(t)
+                    app.context_size_config[t] = new_ctx_val
+                    if old_ctx_val != new_ctx_val and hasattr(app, "session_context_overrides") and isinstance(app.session_context_overrides, dict):
+                        app.session_context_overrides.pop(t, None)
+                        if t == getattr(app, "current_model_tier", None) and getattr(app, "kv_manager", None) is not None:
+                            app.kv_manager.set_max_context(new_ctx_val)
                 except: pass
             for t, e in n_batch_ents.items():
                 try: app.n_batch_config[t] = int(e.get())
@@ -893,6 +922,14 @@ def open_settings_window(app, is_generating=None):
             app.config["offline_mode"] = vars_dict["offline_mode_var"].get()
             app.config["kiwix_search_enabled"] = vars_dict["kiwix_search_enabled_var"].get()
             app.config["kiwix_zim_dir"] = vars_dict["kiwix_zim_dir_var"].get().strip()
+            old_ext_dir = app.config.get("extended_archive_dir", "")
+            new_ext_dir = vars_dict["extended_archive_dir_var"].get().strip()
+            app.config["extended_archive_dir"] = new_ext_dir
+            if new_ext_dir != old_ext_dir and hasattr(app, "soft_reload_turbovec"):
+                try:
+                    app.soft_reload_turbovec()
+                except Exception as e:
+                    print(f"[SETTINGS] TurboVec reload warning: {e}")
             try:
                 from System.network_guard import set_offline_mode
                 set_offline_mode(vars_dict["offline_mode_var"].get())
@@ -920,6 +957,12 @@ def open_settings_window(app, is_generating=None):
 
             app.config["delegation_enabled"] = vars_dict["delegation_enabled_var"].get()
             app.config["cecilia_delegation_mode"] = vars_dict["cecilia_mode_var"].get()
+            if "delegation_arch_var" in vars_dict:
+                app.config["delegation_architecture"] = vars_dict["delegation_arch_var"].get()
+            if "color_override_vars" in vars_dict:
+                app.config["color_overrides"] = {
+                    k: v.get().strip() for k, v in vars_dict["color_override_vars"].items() if v.get().strip()
+                }
             app.config["show_cecilia_slider"] = vars_dict["show_cecilia_slider_var"].get()
             if hasattr(app, "depth_slider") and app.depth_slider:
                 if app.config["show_cecilia_slider"]:
@@ -930,6 +973,13 @@ def open_settings_window(app, is_generating=None):
             app.config["delegation_model_mode"] = vars_dict["delegation_model_mode_var"].get()
             app.config["delegation_chain_preset"] = vars_dict["chain_preset_var"].get()
             app.config["delegation_handoff_target"] = vars_dict["handoff_target_var"].get()
+            if "allow_cecilia_override_var" in vars_dict:
+                app.config["allow_cecilia_prompt_override"] = bool(vars_dict["allow_cecilia_override_var"].get())
+            try:
+                from System.serenity_p2p_ui_wiring import save_p2p_settings_vars
+                save_p2p_settings_vars(app, vars_dict)
+            except Exception:
+                pass
 
             app.config["status_bar_mode"] = vars_dict["status_mode_var"].get()
             app.config["status_bar_anim_style"] = vars_dict["anim_style_var"].get()
@@ -966,7 +1016,12 @@ def open_settings_window(app, is_generating=None):
 
             try:
                 from serenity_resources import apply_theme_to_global
-                apply_theme_to_global(theme_k, tex_k, d_mode, getattr(app, "active_persona_level", 3), (app.model is not None), tex_int)
+                apply_theme_to_global(
+                    theme_k, tex_k, d_mode,
+                    getattr(app, "active_persona_level", 3),
+                    (app.model is not None), tex_int,
+                    color_overrides=app.config.get("color_overrides", {}),
+                )
                 if hasattr(app, "apply_current_theme"):
                     app.apply_current_theme()
                 if hasattr(app, "_update_hw_indicator"):
@@ -1007,6 +1062,21 @@ def open_settings_window(app, is_generating=None):
         def _live_sync_var(*_args):
             """Immediately syncs interactive Settings toggles/radios into app.config and persists to disk."""
             try:
+                if "history_level_format_var" in vars_dict:
+                    app.config["history_level_format"] = vars_dict["history_level_format_var"].get()
+                if "serenity_trim_oversight_var" in vars_dict:
+                    app.config["serenity_trim_oversight_mode"] = vars_dict["serenity_trim_oversight_var"].get()
+                if "cecilia_hybrid_affect_slider_var" in vars_dict:
+                    try:
+                        app.config["cecilia_hybrid_affect_slider"] = float(vars_dict["cecilia_hybrid_affect_slider_var"].get())
+                    except Exception:
+                        pass
+                if "kv_trim_oversight_var" in vars_dict:
+                    app.config["kv_trim_oversight_enabled"] = bool(vars_dict["kv_trim_oversight_var"].get())
+                if "trim_queue_persist_var" in vars_dict:
+                    app.config["trim_queue_persist"] = bool(vars_dict["trim_queue_persist_var"].get())
+                if hasattr(app, "sync_oversight_controller"):
+                    app.sync_oversight_controller()
                 if "deep_cook_cycles_var" in vars_dict:
                     c_raw = str(vars_dict["deep_cook_cycles_var"].get()).strip().lower()
                     app.config["deep_cook_cycles"] = "auto" if c_raw == "auto" else (int(c_raw) if c_raw.isdigit() else 3)
@@ -1020,10 +1090,19 @@ def open_settings_window(app, is_generating=None):
                     app.config["delegation_enabled"] = bool(vars_dict["delegation_enabled_var"].get())
                 if "delegation_model_mode_var" in vars_dict:
                     app.config["delegation_model_mode"] = vars_dict["delegation_model_mode_var"].get()
+                if "allow_cecilia_override_var" in vars_dict:
+                    app.config["allow_cecilia_prompt_override"] = bool(vars_dict["allow_cecilia_override_var"].get())
+                try:
+                    from System.serenity_p2p_ui_wiring import save_p2p_settings_vars
+                    save_p2p_settings_vars(app, vars_dict)
+                except Exception:
+                    pass
                 if "subagent_density_var" in vars_dict:
                     app.config["subagent_selection_mode"] = vars_dict["subagent_density_var"].get()
                 if "cecilia_mode_var" in vars_dict:
                     app.config["cecilia_delegation_mode"] = vars_dict["cecilia_mode_var"].get()
+                if "delegation_arch_var" in vars_dict:
+                    app.config["delegation_architecture"] = vars_dict["delegation_arch_var"].get()
                 if "show_cecilia_slider_var" in vars_dict:
                     app.config["show_cecilia_slider"] = bool(vars_dict["show_cecilia_slider_var"].get())
                 if "chain_preset_var" in vars_dict:
@@ -1055,7 +1134,10 @@ def open_settings_window(app, is_generating=None):
                     app.config["overfill_behavior_mode"] = vars_dict["overfill_behavior_var"].get()
                     app.config["budget_recovery_mode"] = vars_dict["overfill_behavior_var"].get()
                 if "ctx_auto_scale_var" in vars_dict:
-                    app.config["ctx_auto_scale_mode"] = vars_dict["ctx_auto_scale_var"].get()
+                    new_scale_mode = vars_dict["ctx_auto_scale_var"].get()
+                    app.config["ctx_auto_scale_mode"] = new_scale_mode
+                    if str(new_scale_mode).lower().strip() in ("off", "manual") and hasattr(app, "session_context_overrides") and isinstance(app.session_context_overrides, dict):
+                        app.session_context_overrides.clear()
                 if "halt_behavior_var" in vars_dict:
                     app.config["halt_behavior_mode"] = vars_dict["halt_behavior_var"].get()
                 if "reasoning_var" in vars_dict:
@@ -1383,7 +1465,7 @@ def open_text_scaling_center(app, parent_win=None):
             prev_text.tag_config("user_lead", font=app.fonts["bold"], foreground="#87CEFA")
             prev_text.tag_config("user", font=app.fonts["italic"], foreground="#007acc")
             prev_text.tag_config("ai_lead", font=app.fonts["bold"], foreground="#FFD700")
-            prev_text.tag_config("md_header_1", font=app.fonts["md_header_1"], foreground="#00ffcc")
+            prev_text.tag_config("md_header_1", font=app.fonts["md_header_1"], foreground=THEME.get("header_1_color", "#00ffcc"))
             prev_text.tag_config("md_bold", font=app.fonts["md_bold"])
             prev_text.tag_config("md_thought", font=app.fonts["md_thought"], foreground="#808080")
             prev_text.tag_config("md_code", font=app.fonts["md_code"], foreground="#E06C75", background="#1e1e1e")

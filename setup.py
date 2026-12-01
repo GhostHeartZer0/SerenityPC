@@ -48,7 +48,7 @@ os.environ["TORCH_EXTENSIONS_DIR"] = _torch_ext_dir
 os.environ["PIP_CACHE_DIR"] = _pip_dir
 
 # --- Configuration ---
-REQUIREMENTS_FILE = "requirements.txt"
+REQUIREMENTS_FILE = os.path.join(_workspace, "requirements.txt")
 # For 12700KF: We target the 8 P-Cores (16 threads). 
 # For 3050 LP: sm_86 is the architecture.
 # --- End Configuration ---
@@ -64,10 +64,17 @@ def ensure_venv():
 
     if sys.prefix != sys.base_prefix:
         if not shutil.which("ninja"):
+            wheels_dir = os.path.join(_workspace, "wheels")
             try:
-                subprocess.check_call([sys.executable, "-m", "pip", "install", "ninja", "--quiet"])
+                if os.path.exists(wheels_dir) and os.listdir(wheels_dir):
+                    subprocess.check_call([sys.executable, "-m", "pip", "install", "--no-index", "--find-links", wheels_dir, "ninja", "--quiet"])
+                else:
+                    subprocess.check_call([sys.executable, "-m", "pip", "install", "ninja", "--quiet"])
             except Exception:
-                pass
+                try:
+                    subprocess.check_call([sys.executable, "-m", "pip", "install", "ninja", "--quiet"])
+                except Exception:
+                    pass
         return
 
     venv_dir = os.path.join(_workspace, ".venv")
@@ -76,11 +83,16 @@ def ensure_venv():
 
     if not os.path.exists(py_exe):
         print(f"[*] Creating .venv environment at: {venv_dir}")
-        subprocess.check_call([sys.executable, "-m", "venv", venv_dir])
+        bundled_py = os.path.join(_workspace, "python", "python.exe" if is_win else "python")
+        venv_creator = bundled_py if os.path.isfile(bundled_py) else sys.executable
+        subprocess.check_call([venv_creator, "-m", "venv", venv_dir])
         wheels_dir = os.path.join(_workspace, "wheels")
         if os.path.exists(wheels_dir) and os.listdir(wheels_dir):
             print("  > Installing bootstrapping packages from local wheels...")
-            subprocess.check_call([py_exe, "-m", "pip", "install", "--no-index", "--find-links", wheels_dir, "pip", "wheel", "setuptools", "ninja", "--quiet"])
+            try:
+                subprocess.check_call([py_exe, "-m", "pip", "install", "--no-index", "--find-links", wheels_dir, "pip", "wheel", "setuptools", "ninja", "--quiet"])
+            except subprocess.CalledProcessError:
+                subprocess.check_call([py_exe, "-m", "pip", "install", "--find-links", wheels_dir, "--upgrade", "pip", "wheel", "setuptools", "ninja", "--quiet"])
         else:
             subprocess.check_call([py_exe, "-m", "pip", "install", "--upgrade", "pip", "wheel", "setuptools", "ninja", "--quiet"])
 
@@ -148,6 +160,20 @@ def inject_cuda_path(cuda_bin_path):
                 print(f"  > [V] Apex Link Established: {cuda_bin_path}")
             except Exception as e:
                 print(f"  > [!] DLL Error: {e}")
+
+def inject_bundled_cuda():
+    """Register bundled Misc/CUDA DLLs if present so offline machines work without CUDA Toolkit."""
+    local_cuda = os.path.join(_workspace, "Misc", "CUDA")
+    if os.path.isdir(local_cuda):
+        cur_paths = os.environ.get("PATH", "").split(os.pathsep)
+        if local_cuda not in cur_paths:
+            os.environ["PATH"] = local_cuda + os.pathsep + os.environ.get("PATH", "")
+        if hasattr(os, "add_dll_directory"):
+            try:
+                os.add_dll_directory(local_cuda)
+            except Exception as e:
+                print(f"  > [!] Bundled CUDA DLL Link Error: {e}")
+        print(f"  > [V] Bundled CUDA Link Established: {local_cuda}")
 
 def find_vcvars():
     """Locate Visual Studio / MSVC vcvars64.bat, prioritizing VS 2022 for CUDA compatibility."""
@@ -524,6 +550,7 @@ def main():
     setup_msvc_env()
     cuda_path = get_cuda_path()
     inject_cuda_path(cuda_path)
+    inject_bundled_cuda()
     check_build_environment()
 
     # 1. Check for existing hardware-accelerated build & verify stability
@@ -543,16 +570,21 @@ def main():
     except Exception as e:
         status_msg = f"[X] Not installed yet ({e})."
         
+    has_nvidia_driver = (os.name != "nt") or os.path.exists(os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "nvcuda.dll"))
     print(f"Status: {status_msg}")
     if not is_installed:
-        print("\n[*] First-time installation detected: Pre-compiled engine wheel will be installed automatically from local wheels directory.")
+        if not has_nvidia_driver:
+            print("\n[*] No NVIDIA driver (nvcuda.dll) detected: CPU-only wheel will be selected automatically.")
+        else:
+            print("\n[*] First-time installation detected: Pre-compiled engine wheel will be installed automatically from local wheels directory.")
     print("\nSelect llama-cpp-python Option:")
     print(" [1] Fast Install / Keep existing (Recommended)")
     print(" [2] Rebuild/Install from local source folder (llama-cpp-python-src) with GPU acceleration")
     print(" [3] Install default version from PyPI")
     print(" [4] Skip engine setup entirely")
+    print(" [5] Install CPU-only engine from local wheels/cpu (AMD / No NVIDIA GPU)")
     
-    choice = input("Choice [1/2/3/4] (default: 1): ").strip()
+    choice = input("Choice [1/2/3/4/5] (default: 1): ").strip()
     if not choice:
         choice = "1"
         
@@ -567,14 +599,29 @@ def main():
         force_pypi = True
     elif choice == "4":
         skip_reinstall = True
+    elif choice == "5":
+        skip_reinstall = True
+        wheels_dir = os.path.join(_workspace, "wheels")
+        cpu_dir = os.path.join(wheels_dir, "cpu")
+        cpu_wheels = glob.glob(os.path.join(cpu_dir, "llama_cpp_python*.whl"))
+        if cpu_wheels:
+            print(f"[*] Installing pre-compiled CPU-only engine wheel ({os.path.basename(cpu_wheels[0])})...")
+            subprocess.check_call([sys.executable, "-m", "pip", "install", "--no-index", "--find-links", wheels_dir, "--force-reinstall", cpu_wheels[0]])
+        else:
+            print(f"[!] No CPU-only wheel found in {cpu_dir}")
     else:  # choice == "1"
         skip_reinstall = True
         if not is_installed:
             wheels_dir = os.path.join(_workspace, "wheels")
+            cpu_dir = os.path.join(wheels_dir, "cpu")
+            cpu_wheels = glob.glob(os.path.join(cpu_dir, "llama_cpp_python*.whl"))
             cuda_wheels = glob.glob(os.path.join(wheels_dir, "llama_cpp_python*.whl"))
-            if cuda_wheels:
+            if not has_nvidia_driver and cpu_wheels:
+                print(f"[*] Installing pre-compiled CPU-only engine wheel ({os.path.basename(cpu_wheels[0])})...")
+                subprocess.check_call([sys.executable, "-m", "pip", "install", "--no-index", "--find-links", wheels_dir, "--force-reinstall", cpu_wheels[0]])
+            elif cuda_wheels:
                 print(f"[*] Installing pre-compiled CUDA engine wheel ({os.path.basename(cuda_wheels[0])})...")
-                subprocess.check_call([sys.executable, "-m", "pip", "install", "--no-index", "--find-links", wheels_dir, "llama-cpp-python", "--no-deps"])
+                subprocess.check_call([sys.executable, "-m", "pip", "install", "--no-index", "--find-links", wheels_dir, "--force-reinstall", cuda_wheels[0]])
 
     if not skip_reinstall:
         # Uninstall llama-cpp-python only to prevent caching conflicts
@@ -608,9 +655,14 @@ def main():
         wheels_dir = os.path.join(_workspace, "wheels")
         if os.path.exists(wheels_dir) and os.listdir(wheels_dir):
             print("  > Installing from local wheels directory...")
-            subprocess.check_call([sys.executable, "-m", "pip", "install", "--find-links", wheels_dir, "-r", REQUIREMENTS_FILE, "--quiet"])
+            try:
+                subprocess.check_call([sys.executable, "-m", "pip", "install", "--no-index", "--find-links", wheels_dir, "-r", REQUIREMENTS_FILE])
+            except subprocess.CalledProcessError:
+                subprocess.check_call([sys.executable, "-m", "pip", "install", "--find-links", wheels_dir, "-r", REQUIREMENTS_FILE])
         else:
-            subprocess.check_call([sys.executable, "-m", "pip", "install", "-r", REQUIREMENTS_FILE, "--quiet"])
+            subprocess.check_call([sys.executable, "-m", "pip", "install", "-r", REQUIREMENTS_FILE])
+    else:
+        print(f"  > [!] WARNING: Requirements file not found at {REQUIREMENTS_FILE}")
     
     print("\n[STEP 5]: Setting up Web Automation Driver (Playwright)...")
     try:

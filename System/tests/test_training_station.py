@@ -1,14 +1,18 @@
+import json
 import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
-import pytest
 
-# Add project root and training station to sys.path
 BASE_DIR = Path(__file__).resolve().parents[2]
-STATION_DIR = BASE_DIR / "benchmarks" / "training station"
-if not STATION_DIR.exists():
-    pytest.skip("Training Station migrated to Environment M", allow_module_level=True)
+STATION_DIR = BASE_DIR / "Training Station"
+if not STATION_DIR.is_dir():
+    ALT_STATION = BASE_DIR.parent / "Environment M" / "Training Station"
+    if ALT_STATION.is_dir():
+        STATION_DIR = ALT_STATION
+        BASE_DIR = ALT_STATION.parent
+
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 if str(STATION_DIR) not in sys.path:
@@ -17,10 +21,13 @@ if str(STATION_DIR) not in sys.path:
 from harvesters.kiwix_zim_harvester import KiwixZimHarvester
 from harvesters.game_lore_harvester import GameLoreHarvester
 from harvesters.dmn_dream_harvester import DmnDreamHarvester
+from harvesters.fluff_trim_harvester import harvest_fluff_trim_pairs
 from crucible.solver_rollout import SolverRollout
 from crucible.wringer_gate import WringerGate
-from crucible.style_transplanter import StyleTransplanter
-from cartridges.game_assistants.gamerenity_core import GamerenityGuideManager
+from crucible.retrain_recipe import RECIPE_PRESETS, run_recipe_preset
+from trainers.dense_qlora_grpo import compute_fluff_trim_reward, run_dense_training
+from trainers.gguf_forge import GgufForge
+
 
 class TestTrainingStation(unittest.TestCase):
 
@@ -42,10 +49,10 @@ class TestTrainingStation(unittest.TestCase):
     def test_wringer_zpd_gate(self):
         gate = WringerGate(min_zpd=2.0, max_zpd=8.0)
         candidates = [
-            {"prompt": "p1", "score": 9.5},  # too easy
-            {"prompt": "p2", "score": 6.0},  # valid ZPD
-            {"prompt": "p3", "score": 1.0},  # too hard/broken
-            {"prompt": "p4", "score": 4.5},  # valid ZPD
+            {"prompt": "p1", "score": 9.5},
+            {"prompt": "p2", "score": 6.0},
+            {"prompt": "p3", "score": 1.0},
+            {"prompt": "p4", "score": 4.5},
         ]
         kept = gate.filter_zpd_candidates(candidates)
         self.assertEqual(len(kept), 2)
@@ -62,6 +69,43 @@ class TestTrainingStation(unittest.TestCase):
         misses = d_harvester.harvest_rlhf_misses()
         self.assertIsInstance(misses, list)
 
+    def test_fluff_trim_pipeline_and_420m_guards(self):
+        self.assertIn("fluff_trim_420m", RECIPE_PRESETS)
+        cfg_p = str(STATION_DIR / "station_config.json")
+        with tempfile.TemporaryDirectory() as td:
+            harvested = harvest_fluff_trim_pairs(cfg_path=cfg_p, output_dir=td, max_pairs=24)
+            self.assertGreaterEqual(harvested["total"], 16)
+            self.assertTrue(Path(harvested["train_path"]).is_file())
+
+            man = run_dense_training(
+                cfg_p,
+                harvested["train_path"],
+                os.path.join(td, "adp"),
+                base_model="S:/LLM/M Data/Training_Isolated/gemma-3.1-420M-GHZdoctored-genshin",
+                mode="grpo",
+                save_layernorms=True,
+                reward_profile="fluff_trim",
+                dry_run=True,
+            )
+            self.assertFalse(man["hyperparams"]["save_layernorms"])
+            self.assertTrue(man["hyperparams"]["is_420m_upscale"])
+
+            forge = GgufForge(config_path=cfg_p)
+            with self.assertRaises(ValueError):
+                forge.merge_and_forge("S:/LLM/M Data/Training_Isolated/gemma-3.1-420M-GHZdoctored-genshin", td, os.path.join(td, "bad.gguf"), dry_run=True)
+
+            src = "Certainly! I'd be happy to help you! Set port `8092` and `save_layernorms=False`. Hope this helps! Let me know if you need anything else!"
+            good = compute_fluff_trim_reward(src, "Set port `8092` and `save_layernorms=False`.")
+            eroded = compute_fluff_trim_reward(src, "Sure thing! I can help.")
+            leaky = compute_fluff_trim_reward(src, "<think>x</think>Set port `8092` and `save_layernorms=False`.")
+            self.assertGreater(good["total"], eroded["total"])
+            self.assertLess(leaky["thought_penalty"], 0.0)
+
+        dry_summary = run_recipe_preset(cfg_p, preset_name="fluff_trim_420m", dry_run=True)
+        self.assertTrue(dry_summary["dry_run"])
+        self.assertFalse(dry_summary["save_layernorms"])
+        self.assertEqual(dry_summary["reward_profile"], "fluff_trim")
+
+
 if __name__ == "__main__":
     unittest.main()
-
