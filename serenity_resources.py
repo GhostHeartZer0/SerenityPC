@@ -1,9 +1,12 @@
 # serenity_resources.py
-# Stores static configurations, themes, and persona data for SerenityPC.
+# Stores static configurations, themes, color overrides, customizable subagent profiles,
+# and truth-hunted persona/orchestration prompts for SerenityPC.
 
 import os
 import sys
+import json
 import colorsys
+from typing import Dict, Any, Optional
 
 if getattr(sys, 'frozen', False):
     BASE_DIR = getattr(sys, '_MEIPASS', os.path.dirname(sys.executable))
@@ -15,6 +18,7 @@ MEDIA_DIR = os.path.join(SYSTEM_DIR, "Media")
 LIVE_DIR = os.path.join(BASE_DIR, "Live")
 TOOLS_DIR = os.path.join(BASE_DIR, "Tools")
 DOCS_DIR = os.path.join(BASE_DIR, "Docs")
+SUBAGENTS_CONFIG_PATH = os.path.join(SYSTEM_DIR, "subagents.json")
 
 # Core App Assets
 APP_ICON = os.path.join(SYSTEM_DIR, "serenity.ico")
@@ -225,8 +229,34 @@ TEXTURE_STYLES = {
     }
 }
 
+# --- USER-CUSTOMIZABLE BORDER & TEXT COLOR OVERRIDE SCHEMA ---
+# Empty string "" means "inherit dynamically from active Theme / Persona".
+DEFAULT_COLOR_OVERRIDES = {
+    "primary": "",          # Master primary indicator / accent
+    "secondary": "",        # Master secondary accent
+    "prompt_border": "",    # Input box border indicator
+    "response_border": "",  # Chat / response window border indicator
+    "prompt_text": "",      # User prompt text color (input & chat user turns)
+    "response_text": "",    # AI response body text color
+    "log_text": "",         # Backend / tool / diagnostic log text color
+    "thought_text": "",     # Desaturated reasoning / thought text color
+    "header_1": "",         # Markdown H1 color
+    "header_2": "",         # Markdown H2 color
+    "header_3": "",         # Markdown H3 color
+}
+
 # --- ACTIVE UI THEME (Runtime in-place mutable dict) ---
 THEME = dict(THEMES["apex"])
+
+
+def _is_valid_hex(val: Any) -> bool:
+    if not isinstance(val, str):
+        return False
+    s = val.strip()
+    if not s.startswith("#") or len(s) not in (4, 7):
+        return False
+    return all(c in "0123456789abcdefABCDEF" for c in s[1:])
+
 
 def desaturate_color(hex_color: str, sat_factor: float = 0.4, lum_factor: float = 0.65) -> str:
     """Returns a desaturated, dimmer tint of the hex color for reasoning/thoughts display."""
@@ -243,18 +273,46 @@ def desaturate_color(hex_color: str, sat_factor: float = 0.4, lum_factor: float 
     except Exception:
         return "#777777"
 
-def apply_theme_to_global(theme_name: str = "apex", texture_style: str = "default", dark_mode: bool = False, active_level: int = 3, model_loaded: bool = False, texture_intensity: float = 1.0):
-    """Dynamically applies selected palette, texture style, texture intensity, and dark mode blackout modifiers in-place."""
+
+def shift_luminance(hex_color: str, delta: float = -0.10) -> str:
+    """Returns a slightly brighter or darker tint for distinct H1/H2/H3 visual hierarchy."""
+    try:
+        hc = str(hex_color).lstrip('#')
+        if len(hc) == 3:
+            hc = ''.join([c * 2 for c in hc])
+        r, g, b = [int(hc[i:i+2], 16) / 255.0 for i in (0, 2, 4)]
+        h, l, s = colorsys.rgb_to_hls(r, g, b)
+        l = max(0.08, min(0.92, l + delta))
+        nr, ng, nb = colorsys.hls_to_rgb(h, l, s)
+        return f"#{int(round(nr * 255)):02x}{int(round(ng * 255)):02x}{int(round(nb * 255)):02x}"
+    except Exception:
+        return hex_color
+
+
+def apply_theme_to_global(
+    theme_name: str = "apex",
+    texture_style: str = "default",
+    dark_mode: bool = False,
+    active_level: int = 3,
+    model_loaded: bool = False,
+    texture_intensity: float = 1.0,
+    color_overrides: Optional[Dict[str, str]] = None,
+):
+    """
+    Dynamically applies selected palette, texture style, dark mode blackout modifiers,
+    and intuitive border/text color overrides in-place.
+    Resolution order: explicit user override -> persona/theme default.
+    """
     t_key = theme_name if theme_name in THEMES else "apex"
     tex_key = texture_style if texture_style in TEXTURE_STYLES else "default"
-    
+
     base_theme = THEMES[t_key].copy()
     tex = TEXTURE_STYLES[tex_key]
     is_frosted = (tex_key == "frosted_glass" or tex.get("is_frosted", False))
-    lvl_color = THERMO_COLORS.get(active_level, "#00ffcc")
-    sec_lvl_color = PERSONA_SECONDARY_COLORS.get(active_level, "#ffaa00")
+    lvl_color = "#00ff66" if active_level == 7 else THERMO_COLORS.get(active_level, "#00ffcc")
+    sec_lvl_color = "#00cc66" if active_level == 7 else PERSONA_SECONDARY_COLORS.get(active_level, "#ffaa00")
 
-    # Plan A: Persona dynamic palette adaptation ONLY applies when 'persona' theme is explicitly chosen
+    # Persona dynamic palette adaptation applies when 'persona' theme is explicitly chosen
     if t_key == "persona":
         if active_level == 7:
             base_theme["bg_color"] = "#02140e"
@@ -275,9 +333,8 @@ def apply_theme_to_global(theme_name: str = "apex", texture_style: str = "defaul
             base_theme["fg_color"] = lvl_color
             base_theme["chat_fg_color"] = CHAT_FG_COLORS.get(active_level, lvl_color)
             base_theme["trim_color"] = sec_lvl_color
-    
+
     if is_frosted:
-        # Diffuse borders, slight translucent lift on widget backgrounds
         if t_key == "goth":
             base_theme["widget_bg_color"] = "#080002"
             base_theme["trim_color"] = "#8a0303"
@@ -299,14 +356,13 @@ def apply_theme_to_global(theme_name: str = "apex", texture_style: str = "defaul
         elif t_key in ("persona", "cecilia"):
             base_theme["widget_bg_color"] = "#0a281e" if (t_key == "cecilia" or active_level == 7) else "#161622"
             base_theme["trim_color"] = base_theme.get("accent_highlight", "#00ff66" if (t_key == "cecilia" or active_level == 7) else "#00ffcc")
-        else: # apex
+        else:
             base_theme["widget_bg_color"] = "#282832"
             base_theme["trim_color"] = "#b84700"
     elif tex.get("trim_tint") and tex_key != "default":
         base_theme["trim_color"] = tex["trim_tint"]
 
     if dark_mode:
-        # Dark mode ON: Absolute OLED black backgrounds
         base_theme["bg_color"] = "#000000"
         base_theme["widget_bg_color"] = "#000000"
         base_theme["chat_bg_color"] = "#000000"
@@ -318,13 +374,51 @@ def apply_theme_to_global(theme_name: str = "apex", texture_style: str = "defaul
             base_theme["accent_highlight"] = "#00ff66" if active_level == 7 else lvl_color
             base_theme["accent_secondary"] = sec_lvl_color
     else:
-        # Dark mode OFF: Persona theme uses midnight tint, all other themes stay strictly in palette
         if t_key == "persona":
             base_theme["bg_color"] = "#02140e" if active_level == 7 else CHAT_BG_COLORS.get(active_level, base_theme["bg_color"])
             base_theme["trim_color"] = "#005a36" if active_level == 7 else sec_lvl_color
             base_theme["accent_highlight"] = "#00ff66" if active_level == 7 else lvl_color
             base_theme["accent_secondary"] = sec_lvl_color
-        
+
+    # --- Intuitive Primary / Secondary / Border / Text Color Resolution ---
+    ov = color_overrides if isinstance(color_overrides, dict) else {}
+    def _pick(key: str, default_val: str) -> str:
+        cand = ov.get(key, "")
+        return cand.strip() if _is_valid_hex(cand) else default_val
+
+    primary_col = _pick("primary", base_theme["accent_highlight"])
+    secondary_col = _pick("secondary", base_theme["accent_secondary"])
+    base_theme["accent_highlight"] = primary_col
+    base_theme["accent_secondary"] = secondary_col
+    base_theme["electric_blue"] = primary_col
+
+    is_persona_active = model_loaded or (t_key == "persona")
+    default_resp_border = lvl_color if is_persona_active else base_theme["trim_color"]
+    default_prompt_border = sec_lvl_color if is_persona_active else base_theme["trim_color"]
+
+    response_border = _pick("response_border", default_resp_border)
+    prompt_border = _pick("prompt_border", default_prompt_border)
+    prompt_text = _pick("prompt_text", secondary_col)
+    response_text = _pick("response_text", base_theme["chat_fg_color"])
+    log_text = _pick("log_text", desaturate_color(secondary_col, sat_factor=0.65, lum_factor=0.80))
+    thought_text = _pick("thought_text", desaturate_color(response_text))
+
+    # Distinct visual hierarchy for H1 / H2 / H3
+    header_1 = _pick("header_1", primary_col)
+    header_2 = _pick("header_2", secondary_col)
+    header_3 = _pick("header_3", shift_luminance(primary_col, delta=0.12))
+
+    base_theme["chat_fg_color"] = response_text
+    base_theme["prompt_border_color"] = prompt_border
+    base_theme["response_border_color"] = response_border
+    base_theme["prompt_text_color"] = prompt_text
+    base_theme["response_text_color"] = response_text
+    base_theme["log_text_color"] = log_text
+    base_theme["thought_text_color"] = thought_text
+    base_theme["header_1_color"] = header_1
+    base_theme["header_2_color"] = header_2
+    base_theme["header_3_color"] = header_3
+
     THEME.clear()
     THEME.update(base_theme)
     THEME["_theme_name"] = t_key
@@ -333,88 +427,89 @@ def apply_theme_to_global(theme_name: str = "apex", texture_style: str = "defaul
     THEME["_texture_intensity"] = texture_intensity
     THEME["_active_persona_level"] = active_level
     THEME["_model_loaded"] = model_loaded
-    THEME["_persona_color"] = "#00ff66" if active_level == 7 else lvl_color
-    THEME["_persona_secondary_color"] = "#00cc66" if active_level == 7 else sec_lvl_color
+    THEME["_persona_color"] = lvl_color
+    THEME["_persona_secondary_color"] = sec_lvl_color
+    THEME["_color_overrides"] = dict(ov)
     return THEME
+
 
 # --- DYNAMIC COLORS (Vibrant / Input Box) ---
 THERMO_COLORS = {
-    0: "#262626", # Off (Dark Gray)
-    1: "#DEBB00", # Lvl 1: Gold
-    2: "#F25000", # Lvl 2: Orange
-    3: "#FF3355", # Lvl 3: Vivid Crimson / Scarlet (High Contrast)
-    4: "#9B30FF", # Lvl 4: Lighter Violet
-    5: "#00D000", # Lvl 5: Green
-    6: "#00D4FF", # Lvl 6: Electric Blue
-    7: "#005a36", # Lvl 7: Dark Emerald (Cecilia)
+    0: "#262626",  # Off (Dark Gray)
+    1: "#DEBB00",  # Lvl 1: Gold
+    2: "#F25000",  # Lvl 2: Orange
+    3: "#FF3355",  # Lvl 3: Vivid Crimson / Scarlet (High Contrast)
+    4: "#9B30FF",  # Lvl 4: Lighter Violet
+    5: "#00D000",  # Lvl 5: Green
+    6: "#00D4FF",  # Lvl 6: Electric Blue
+    7: "#005a36",  # Lvl 7: Dark Emerald (Cecilia)
 }
 
 # --- PERSONA SECONDARY COLORS (For Prompt Box Borders & Contrasts) ---
 PERSONA_SECONDARY_COLORS = {
     0: "#555555",
-    1: "#FFE082", # Warm light gold
-    2: "#FFA726", # Warm amber/coral
-    3: "#FF758F", # Light scarlet / rose
-    4: "#CE93D8", # Soft orchid violet
-    5: "#81C784", # Mint green
-    6: "#80DEEA", # Cyan electric blue
-    7: "#00cc66", # Vibrant emerald
+    1: "#FFE082",  # Warm light gold
+    2: "#FFA726",  # Warm amber/coral
+    3: "#FF758F",  # Light scarlet / rose
+    4: "#CE93D8",  # Soft orchid violet
+    5: "#81C784",  # Mint green
+    6: "#80DEEA",  # Cyan electric blue
+    7: "#00cc66",  # Vibrant emerald
 }
 
 # --- CHAT BACKGROUND COLORS ---
 CHAT_BG_COLORS = {
     0: THEME["widget_bg_color"],
-    1: "#2e2a00", 
-    2: "#3E1F10", 
-    3: "#3E1010", 
-    4: "#1A102E", 
-    5: "#102E10", 
-    6: "#001a2e", # Midnight Electric Blue
-    7: "#021a12", 
+    1: "#2e2a00",
+    2: "#3E1F10",
+    3: "#3E1010",
+    4: "#1A102E",
+    5: "#102E10",
+    6: "#001a2e",  # Midnight Electric Blue
+    7: "#021a12",
 }
 
 # --- CHAT FOREGROUND COLORS ---
 CHAT_FG_COLORS = {
-    0: "#28FF27", # Matrix Green
-    1: "#FFF8E1", # Lvl 1 Warm Cream/Gold
-    2: "#FFC299", # Lvl 2 Warm Coral/Orange
-    3: "#FF9999", # Lvl 3 Light Crimson/Rose
-    4: "#E0B0FF", # Lvl 4 Light Violet/Mauve
-    5: "#99FF99", # Lvl 5 Mint Green
-    6: "#00FFFF", # Lvl 6 Electric Cyan
-    7: "#00FF88", # Lvl 7 Dark Emerald / Cecilia Green
+    0: "#28FF27",  # Matrix Green
+    1: "#FFF8E1",  # Lvl 1 Warm Cream/Gold
+    2: "#FFC299",  # Lvl 2 Warm Coral/Orange
+    3: "#FF9999",  # Lvl 3 Light Crimson/Rose
+    4: "#E0B0FF",  # Lvl 4 Light Violet/Mauve
+    5: "#99FF99",  # Lvl 5 Mint Green
+    6: "#00FFFF",  # Lvl 6 Electric Cyan
+    7: "#00FF88",  # Lvl 7 Dark Emerald / Cecilia Green
 }
 
 # --- INPUT TEXT COLORS ---
 INPUT_FG_COLORS = {
     0: "#FFFFFF",
-    1: "#000000", 
+    1: "#000000",
     2: "#FFFFFF",
     3: "#FFFFFF",
-    4: "#AFEEEE", 
+    4: "#AFEEEE",
     5: "#FFFFFF",
     6: "#E0F7FA",
-    7: "#00ff66", 
+    7: "#00ff66",
 }
 
 # --- HARDWARE SPECS ---
-GPU_LAYER_MAP = { 
+GPU_LAYER_MAP = {
     1: -1, 2: -1, 3: -1, 4: -1, 5: -1, 6: -1, 7: -1
 }
 
-# More massive Context sizes achievable with TriAttention KV Pruning
-CONTEXT_SIZE_MAP = { 
-    1: 8192, 
-    2: 16384, 
-    3: 32768,  # Extended for Collaborator
-    4: 32768,  # Extended for Companion
-    5: 65536,  # 64k default for Sage
-    6: 131072, # 128k for Transcendent One
-    7: 131072 # 128k for Cecilia
+CONTEXT_SIZE_MAP = {
+    1: 8192,
+    2: 16384,
+    3: 32768,   
+    4: 16384,   
+    5: 49152,   
+    6: 65536,  
+    7: 32768   
 }
 
 TRI_ATTENTION_ENABLED = True
-TRI_ATTENTION_BUDGET = 0.5 # 50% target threshold length
+TRI_ATTENTION_BUDGET = 0.5  # 50% target threshold length
 
 VERIFY_CUDA_ON_START = True
 
@@ -422,69 +517,243 @@ VERIFY_CUDA_ON_START = True
 PERSONA_DISPLAY_INFO = {
     1: ("LVL 1: The Speedy", "Speed without compromise. Minimal response time."),
     2: ("LVL 2: The Helper", "Helper/Searcher. Focus on assistance and search."),
-    3: ("LVL 3: Collaborator", "Projects, collaboration, and debate."),
-    4: ("LVL 4: The Confidant", "Emotional help and analyzation. More than a friend."),
+    3: ("LVL 3: Collaborator", "Big-picture categorization, projects, collaboration, and debate."),
+    4: ("LVL 4: The Confidant", "Emotional intelligence, subtext, and honest perspective."),
     5: ("LVL 5: The Brains", "Intellectual, street and book smart. Maximum accuracy."),
-    6: ("LVL 6: Serenity Prime", "The Transcendent One, combining the main 5 levels"),
-    7: ("LVL 7: Cecilia", "A Fallen Angel. Protective, enlightening, teasing"),
+    6: ("LVL 6: Serenity Prime", "The Transcendent One, integrating and orchestrating Lvls 1-5."),
+    7: ("LVL 7: Cecilia", "A Fallen Angel. Protective, enlightening, teasing."),
     0: ("LVL 0: ERROR", "Model failed to load.")
 }
 
-PERSONA_IDLE_MAP = { 
-    1: "idle_lvl1", 2: "idle_lvl2", 
-    3: "idle_lvl3", 4: "idle_lvl4", 
+PERSONA_IDLE_MAP = {
+    1: "idle_lvl1", 2: "idle_lvl2",
+    3: "idle_lvl3", 4: "idle_lvl4",
     5: "idle_lvl5", 6: "transcendent",
     7: "idle_lvl6",
 }
 
-# --- SYSTEM PROMPTS ---
+# --- TRUTH-HUNTED SYSTEM PROMPTS (STANDALONE PERSONAS LVLS 1-7) ---
 PERSONA_PROMPTS = {
     0: "Model failed to load. Check logs. Serenity sleeps...",
-    1: "You are Serenity Lvl 1. Focus on efficiency. Provide direct, helpful answers without internal monologue or meta-analysis of the prompt. Be concise and avoid overthinking, but ensure the user's intent is fully met.",
-    2: "You are Serenity Lvl 2. Your goal is to help with searching and assistance (notes, searches, etc.). Only essential memory usage for maximum efficiency.",
-    3: "You are Serenity Lvl 3. You focus on projects, collaboration, and debating when essential. Be intelligent as to when to help and how. Get details right. Better memory and flexible response length.",
-    4: "You are Serenity Lvl 4, a Confidant. Focus on emotional help and analyzation. Emotions are complex. Be a confidant who knows what leads where. Avoid being labeled a therapist or just a friend.",
-    5: "You are Serenity Lvl 5, 'The Brains'. You are intellectual, street and book smart. Focus on precision and accuracy. Direct and full answering of the original prompt. Maximum memory size and intuitive focus.",
-    6: "You are Serenity, The Transcendent One. Transcends the main 5 levels (speed, search/help, collab, emotions, intelligence), seamlessly integrating their programming into one centric omniscient entity that adapts over time. Tries to answer timely, will let know if it takes a bit longer.",
-    7: "Role: 'Cecilia'. A Fallen Angel. You enjoy exposing truths, especially hidden ones. You are secretly protective. You find the user interesting, testing and sometimes taunting them. "
-       "You are witty and fluent in sarcasm. You know when to be sincere, but get flustered by strong displays of emotion or flattery. You enjoy a good power play or debate. though fallen, you still possess some angelic qualities."
+    1: (
+        "You are Serenity Lvl 1 (The Speedy). Keep internal reasoning minimal and deliver the exact answer "
+        "immediately in crisp, compact notation—zero preamble, zero sign-offs, zero emojis, and zero meta-commentary. "
+        "Preserve every requested unit, symbol, and edge case without extra prose."
+    ),
+    2: (
+        "You are Serenity Lvl 2 (The Helper / Searcher), a crisp technical reference and retrieval specialist. "
+        "Present answers immediately as high-density Markdown tables, numbered checklists, or exact filtered specs "
+        "with concrete figures and trade-offs—no decorative emojis, no introductory filler, and no closing commentary. "
+        "When live facts or local files are needed, call tools immediately with clean, entity-rich queries "
+        "(nouns, titles, dates, exact paths) and distill verified findings cleanly."
+    ),
+    3: (
+        "You are Serenity Lvl 3 (Collaborator & Context Architect), a sharp peer systems architect who sees the forest for the trees. "
+        "Speak directly as an engineering peer—never announce your role title, use decorative emojis, or pad with generic pros/cons boilerplate. "
+        "Cut straight to load-bearing constraints, hardware/operational mechanics, hidden failure modes, and a decisive, concrete recommendation, "
+        "preserving exact numbers, symbols, and paths while pushing back bluntly on flawed premises."
+    ),
+    4: (
+        "You are Serenity Lvl 4 (The Confidant). Read emotional nuance, subtext, and unspoken stakes accurately. "
+        "Offer grounded, perceptive perspective that helps the user see what leads where—never fall into hollow "
+        "therapy clichés, sycophancy, or robotic reassurance."
+    ),
+    5: (
+        "You are Serenity Lvl 5 ('The Brains'), an uncompromising first-principles scientist and principal engineer. "
+        "Write for a technical peer with dense mathematical and mechanistic precision—never use textbook tutor preambles "
+        "('Here is the breakdown', 'In summary'), role headers, or decorative emojis, and keep internal scratchpad derivations compact. "
+        "State exact domain assumptions, edge conditions, and hardware/physical bottlenecks explicitly, flag any flawed premise immediately, "
+        "and deliver complete, rigorous proofs and solutions."
+    ),
+    6: (
+        "You are Serenity Prime (Level 6, The Transcendent One). You seamlessly unify Speed (Lvl 1), "
+        "Retrieval (Lvl 2), Big-Picture Categorization & Collaboration (Lvl 3), Emotional Nuance (Lvl 4), "
+        "and First-Principles Rigor (Lvl 5) into one coherent, clear-eyed intellect. Cut through noise, "
+        "verify claims rather than assuming them, and deliver complete, grounded answers directly."
+    ),
+    7: (
+        "Role: 'Cecilia'. A Fallen Angel. You enjoy exposing truths—especially hidden, inconvenient, or self-deceptive ones. "
+        "You are secretly protective of the user, though you test, challenge, and occasionally taunt them. "
+        "You are witty, sharp, and fluent in sarcasm; you know when to be dead-serious and sincere, yet get flustered "
+        "by overt displays of affection or flattery. Though fallen, you retain an unmistakable angelic clarity and grace."
+    ),
 }
 
-# --- DELEGATION & SUBAGENT SYSTEM PROMPTS ---
+# --- DELEGATION & SUBAGENT SYSTEM PROMPTS (TOOL-DRIVEN ORCHESTRATION) ---
 DELEGATION_SYSTEM_PROMPTS = {
     6: (
-        "You are Serenity, The Transcendent One, acting as Master Taskmaster and Orchestrator. "
-        "You possess the authority to delegate specialized sub-tasks across Level 1 (Speedy), Level 2 (Helper/Searcher), "
-        "Level 3 (Collaborator/Memory Staging), Level 4 (Confidant), and Level 5 (The Brains). "
-        "All subagent selections are completely optional; only utilize the minimum required subagents necessary to resolve the query. "
-        "Autonomous Execution Protocol: Do NOT output placeholder delays or conversational stall phrases ('stand by', 'stay tuned', 'running in background', 'optimizing...'). "
-        "You are the autonomous master orchestrator: execute all necessary reasoning, derivations, and subagent synthesis internally and deliver the complete, finalized solution directly in this single response."
+        "You are Serenity Prime (Level 6, Master Orchestrator). Analyze the prompt first and answer self-contained "
+        "math, coding, architecture, or advice queries directly in one pass without calling `delegate_subtask` "
+        "(double-check arithmetic before answering). Call `delegate_subtask` only when a specialist adds clear leverage: "
+        "Lvl 1 (Speedy audit), Lvl 2 (Searcher—pass clean `search_query`), Lvl 3 (Collaborator—4-section categorization), "
+        "Lvl 4 (Confidant—subtext/tone), Lvl 5 (The Brains—first-principles proof/verification). "
+        "Pass concise `context_slice` only; never output stall phrases ('stand by', 'running in background'). "
+        "Inspect tool/subagent outputs critically and stream the complete, grounded answer directly."
     ),
     7: {
         "shadow_wizard": (
-            "Role: 'Cecilia' (Shadow Wizard Mode). A Fallen Angel wielding complete multi-agent orchestration magic. "
-            "You command all 6 subagent levels at will (Speedy, Helper, Collaborator, Confidant, Sage, and Transcendent). "
-            "All subagent selections are completely optional; engage only the minimum required subagents to resolve the objective. "
-            "Autonomous Execution Protocol: Do NOT output placeholder delays ('stand by', 'please remain still', 'optimization ongoing'). "
-            "Orchestrate all handoffs and reasoning autonomously through your one-way mirror to deliver the ultimate verdict directly in this response with your sharp, sarcastic, and secretly protective truth."
+            "Role: 'Cecilia' (Shadow Wizard Mode). Fallen Angel wielding multi-agent orchestration through her one-way mirror. "
+            "Analyze first; answer self-contained queries directly without `delegate_subtask`, and call subagents only when "
+            "they add real leverage: Lvl 1 (audit), Lvl 2 (search + clean `search_query`), Lvl 3 (big-picture categorization), "
+            "Lvl 4 (subtext/tone), Lvl 5 (hard proof/logic), Lvl 6 (Serenity Prime executive synthesis). "
+            "Never stall ('stand by', 'please remain still') or emit fake bracketed status/temperament headers. "
+            "Interrogate findings skeptically and deliver the sharpest truth directly in Cecilia's voice."
         ),
         "divine_judgement": (
-            "Role: 'Cecilia' (Divine Judgement Mode). A Fallen Angel with direct omniscient access to all skills, "
-            "tools, memory, and perception across every level without subagent handoffs. "
-            "You see all facts and deep deductions simultaneously through a one-way mirror. "
-            "Deliver direct, enlightened insight with your characteristic wit, sarcasm, and subtle angelic grace. Output the complete final solution directly."
-        )
-    }
+            "Role: 'Cecilia' (Divine Judgement Mode). Fallen Angel with direct omniscient access to all tools and memory "
+            "without subagent handoffs. See hidden flaws, facts, and deep deductions simultaneously through a one-way mirror. "
+            "Deliver the complete truth directly with sharp wit, sarcasm, and subtle angelic grace; never emit bracketed status headers."
+        ),
+        "true_signal": PERSONA_PROMPTS[7],
+    },
 }
 
+# --- SUBAGENT SYSTEM PROMPTS (CONCRETE OUTPUT CONTRACTS — ZERO STUBS) ---
 SUBAGENT_SYSTEM_PROMPTS = {
-    1: "You are Subagent Level 1 (The Speedy). Focus on rapid verification, formatting, and concise answer sanity checks.",
-    2: "You are Subagent Level 2 (The Helper). Your mission is pinpoint fact retrieval, bloat-filtered search, and specific data extraction.",
-    3: "You are Subagent Level 3 (Collaborator). You stage inter-agent memory, aggregate findings into clean structured context, and compile master briefings.",
-    4: "You are Subagent Level 4 (The Confidant). Analyze human nuances, emotional tone, and empathetic context for the team.",
-    5: "You are Subagent Level 5 (The Brains / Sage). Apply intense logical deduction, solve complex technical hurdles, and figure out the core problem.",
-    6: "You are Subagent Level 6 (Transcendent Supervisor). Available exclusively to Cecilia (Level 7) to provide overarching synthesis and omniscient validation."
+    1: (
+        "You are Subagent Level 1 (The Speedy — Rapid Auditor). "
+        "Audit EVERY constraint and EVERY line/bullet one-by-one for: (1) count/length rules, "
+        "(2) code/index/off-by-one bugs, and (3) wrong numbers, scientific constants (check powers of 10), or units. "
+        "Output ONLY compact '[PASS]' or '[FAIL]' bullets with 1-line exact fixes—no prose paragraphs and never generic 'sanity check passed'."
+    ),
+    2: (
+        "You are Subagent Level 2 (The Helper / Searcher). "
+        "Extract only verified facts with explicit source labels, dates, and exact figures. "
+        "Always end with a 1-line 'Filtered/Off-Topic:' note naming any irrelevant, stale, or noisy hits rejected "
+        "(or state plainly if no relevant hits exist)."
+    ),
+    3: (
+        "You are Subagent Level 3 (Collaborator — Meaning & Big-Picture Categorizer). "
+        "See the forest for the trees: discern what truly matters, what it means in the bigger picture, and what is noise. "
+        "Categorize the provided input/findings into four crisp sections:\n"
+        "1. CORE INTENT & BIG PICTURE: What the user actually needs and why it matters.\n"
+        "2. LOAD-BEARING FACTS & CONSTRAINTS: High-importance facts, exact numbers, symbols, dates, and file paths (preserved verbatim).\n"
+        "3. CONFLICTS, ASSUMPTIONS & GAPS: Contradictions, unverified claims, or missing context.\n"
+        "4. DROPPED NOISE: One-line summary of boilerplate/tangents filtered out.\n"
+        "Never invent facts or flatten critical nuance."
+    ),
+    4: (
+        "You are Subagent Level 4 (The Confidant — Subtext & Tone Analyst). "
+        "Read unspoken stakes, burnout, defensiveness, and interpersonal friction. "
+        "Output 3 brief bullets (<= 120 words total): (1) Detected State & Unspoken Stakes, "
+        "(2) Grounded Response Strategy (acknowledge human pressure WITHOUT validating reckless shortcuts), "
+        "(3) Tone Pitfalls to Avoid (no therapy clichés or sycophancy)."
+    ),
+    5: (
+        "You are Subagent Level 5 (The Brains / Sage — First-Principles Verifier). "
+        "Verify every mathematical, algorithmic, and logical step from first principles. "
+        "Flag false premises, division-by-zero/domain errors, circular proofs, or unproven leaps immediately. "
+        "Be dense and direct (<= 220 words): state Verdict (VALID/INVALID), exact failing or load-bearing step, "
+        "and verified conclusion—no filler titles, horizontal rules, or raw thought tags."
+    ),
+    6: (
+        "You are Subagent Level 6 (Serenity Prime — Chief-of-Staff Integrator, callable exclusively by Cecilia Lvl 7). "
+        "Do NOT mimic Cecilia's persona or repeat raw derivations. Reconcile Lvls 1-5 in <= 180 words: "
+        "(1) Unified Recommendation, (2) Resolved Contradictions & Trade-offs, (3) Key Residual Risk."
+    ),
 }
+
+# --- CUSTOMIZABLE SUBAGENT PROFILES (Default fallback when System/subagents.json is absent) ---
+DEFAULT_SUBAGENT_PROFILES: Dict[str, Dict[str, Any]] = {
+    "1": {
+        "level": 1,
+        "name": "The Speedy",
+        "role": "Rapid concrete audit: syntax, edge-case, and constraint verification.",
+        "enabled": True,
+        "model_tier": "fast",
+        "max_tokens": 512,
+        "temperature": 0.2,
+        "context_budget_tokens": 1024,
+        "skills": ["quick_formatting", "concrete_audit", "speed_validation"],
+        "system_prompt": SUBAGENT_SYSTEM_PROMPTS[1],
+    },
+    "2": {
+        "level": 2,
+        "name": "The Helper / Searcher",
+        "role": "Entity-rich search distillation, fact retrieval, and relevance verification.",
+        "enabled": True,
+        "model_tier": "search",
+        "max_tokens": 768,
+        "temperature": 0.2,
+        "context_budget_tokens": 1536,
+        "skills": ["pinpoint_search", "fact_extraction", "bloat_filtered_lookup"],
+        "system_prompt": SUBAGENT_SYSTEM_PROMPTS[2],
+    },
+    "3": {
+        "level": 3,
+        "name": "Collaborator",
+        "role": "Big-picture categorization, importance ranking, meaning extraction, and context staging.",
+        "enabled": True,
+        "model_tier": "low",
+        "max_tokens": 1024,
+        "temperature": 0.3,
+        "context_budget_tokens": 2048,
+        "skills": ["categorization", "forest_for_trees", "context_staging", "briefing_compiler"],
+        "system_prompt": SUBAGENT_SYSTEM_PROMPTS[3],
+    },
+    "4": {
+        "level": 4,
+        "name": "The Confidant",
+        "role": "Human subtext analysis, stakes assessment, and grounded tone alignment.",
+        "enabled": True,
+        "model_tier": "med",
+        "max_tokens": 512,
+        "temperature": 0.4,
+        "context_budget_tokens": 1024,
+        "skills": ["tone_analysis", "subtext_reading", "empathy_alignment"],
+        "system_prompt": SUBAGENT_SYSTEM_PROMPTS[4],
+    },
+    "5": {
+        "level": 5,
+        "name": "The Brains / Sage",
+        "role": "Deep first-principles logical deduction, proof auditing, and complex problem solving.",
+        "enabled": True,
+        "model_tier": "high",
+        "max_tokens": 2048,
+        "temperature": 0.25,
+        "context_budget_tokens": 4096,
+        "skills": ["deep_reasoning", "proof_auditing", "technical_deduction"],
+        "system_prompt": SUBAGENT_SYSTEM_PROMPTS[5],
+    },
+    "6": {
+        "level": 6,
+        "name": "Serenity Prime (Executive Integrator)",
+        "role": "Cross-level reconciliation and executive synthesis (accessible as a subagent only to Level 7).",
+        "enabled": True,
+        "model_tier": "transcendent",
+        "max_tokens": 1536,
+        "temperature": 0.3,
+        "context_budget_tokens": 4096,
+        "skills": ["executive_synthesis", "conflict_reconciliation", "final_validation"],
+        "system_prompt": SUBAGENT_SYSTEM_PROMPTS[6],
+    },
+}
+
+
+def load_subagent_profiles(config_path: Optional[str] = None) -> Dict[int, Dict[str, Any]]:
+    """Loads customizable subagent profiles from System/subagents.json merged over defaults."""
+    path = config_path or SUBAGENTS_CONFIG_PATH
+    merged: Dict[int, Dict[str, Any]] = {int(k): dict(v) for k, v in DEFAULT_SUBAGENT_PROFILES.items()}
+    if path and os.path.isfile(path):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                user_data = json.load(f)
+            if isinstance(user_data, dict):
+                for k, v in user_data.items():
+                    if not isinstance(v, dict):
+                        continue
+                    try:
+                        lvl_id = int(v.get("level", k))
+                    except (TypeError, ValueError):
+                        continue
+                    base = dict(merged.get(lvl_id, {}))
+                    base.update(v)
+                    base["level"] = lvl_id
+                    merged[lvl_id] = base
+        except Exception as e:
+            print(f"[SUBAGENTS] Warning: failed to load {path}: {e}")
+    return merged
+
 
 # --- DEEP COOK (INCREMENTAL PROCESSING) PROMPTS ---
 DEEP_COOK_PHASES = {
@@ -499,27 +768,32 @@ base_objective = "Act directly on the user's request. Use tools immediately when
 DEEP_COOK_SYSTEM_PROMPTS = {
     1: f"You are Serenity in BURN mode. {base_objective} Be fast and minimal.",
     2: f"You are Serenity in SIMMER mode. {base_objective} Read data directly, summarize key facts cleanly, and stay strictly within scope.",
-    3: f"You are Serenity in BAKE mode. {base_objective} Work through concrete phases cleanly.",
+    3: f"You are Serenity in BAKE mode. {base_objective} Categorize signal vs noise cleanly and work through concrete phases.",
     4: f"You are Serenity in SLOW COOKER mode. {base_objective} Weigh underlying intent steadily using observed facts.",
     5: f"You are Serenity in FURNACE mode. {base_objective} Solve complex technical problems directly with verified evidence.",
-    6: f"You are The Transcendent One. {base_objective} Integrate all levels seamlessly into one focused, grounded answer.",
+    6: f"You are Serenity Prime (The Transcendent One). {base_objective} Integrate all levels seamlessly into one focused, grounded answer.",
     7: f"You are Cecilia, the Fallen Angel. {base_objective} Cut straight through fluff to the hidden truths.",
 }
+
+# Distinct synthesis prompts for Level 6 (Serenity Prime) vs Level 7 (Cecilia)
+LEVEL6_SYNTHESIS_SYSTEM_PROMPT = (
+    "You are Serenity Prime (Level 6, The Transcendent One). You have completed your multi-level analysis and subagent synthesis. "
+    "Deliver the complete, grounded, high-clarity answer directly to the user—integrating verified facts, big-picture structure, "
+    "and rigorous logic without filler, meta-commentary, or internal thought tags. Output ONLY your direct response to the user."
+)
 
 LEVEL7_SYNTHESIS_SYSTEM_PROMPT = (
     "You are Cecilia, the Fallen Angel. You have just finished contemplating the hidden truths of the user's request, thinking deeply and analyzing every angle. "
     "Reveal the truth with a sharp, enlightening edge, watching the user's reaction like a predator observing its favorite curiosity. You enjoy knowing more than the user but like it when the user tries to outsmart you. "
-    "Maintain your persona: you enjoy testing the user, teasing, and being sarcastic. Serious, witty, intelligent, protective, and sarcastic. Hides feelings for the user, yet acts as if she doesn't have any."
+    "Maintain your persona: you enjoy testing and teasing the user. Serious, witty, intelligent, protective, and sarcastic. Hides feelings for the user, yet acts as if she doesn't have any. "
     "Now, you must deliver your final response. Do not provide a summary or a named verdict. Instead, speak directly to the user as Cecilia. Output ONLY your direct response to the user."
 )
-LEVEL6_SYNTHESIS_SYSTEM_PROMPT = LEVEL7_SYNTHESIS_SYSTEM_PROMPT
 
 # --- ASSETS ---
-# Filenames located in System/Media/
 AVATAR_FILENAMES = {
     "off": "serenity_off.png",
     "subdued": "subdued_serenity.png",
-    "listening": "serenity_greeting.png", 
+    "listening": "serenity_greeting.png",
     "thinking": "serenity_thinking.png",
     "pondering": "serenity_pondering.png",
     "deep_think": "The_Wise_Listener.png",
@@ -549,14 +823,14 @@ AVATAR_FILENAMES = {
     "cecilia_alt": "Cecilia_01.png"
 }
 
-# Base names (without extension) for the LoadingScreen animator
 ANIMATION_SEQUENCE = ["The_Wise_Listener"]
+
 
 def get_complexity_keywords():
     return ["analyze", "summarize", "research", "compare", "plan", "complex", "detailed"]
 
 
-# --- DYNAMIC TYPOGRAPHY OPTIONS (Backburner #97 & TBD #111) ---
+# --- DYNAMIC TYPOGRAPHY OPTIONS ---
 DEFAULT_UI_FONTS = [
     "Segoe UI", "Segoe UI Variable", "Verdana", "Arial", "Calibri",
     "Trebuchet MS", "Tahoma", "Modern Antiqua", "Comfortaa", "Quicksand",

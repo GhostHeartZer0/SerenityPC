@@ -128,6 +128,31 @@ Multi-round recursive thinking for complex prompts. Weighs intermediate conclusi
 - **Cryptographic Vault**: AES-256 encrypted chat history with Master Password auto-lock.
 - **Theming & Display**: OLED Dark Mode, Frosted Glass, Dynamic Persona palettes, and customizable UI/log font scaling.
 
+### 8. Fail-Closed Backups & Trimming Oversight
+Before any history or context condensing, refining, or fluff-filtering mutates stored data, `BackupGuard` writes an atomic, verified snapshot (`.history.jsonz`, ciphertext-preserving `.history.encz`, or SQLite `.db`). If backup creation fails, all mutations abort untouched.
+
+```mermaid
+flowchart TD
+    A["Condense / Refine / Fluff-Trim Trigger"] --> B["BackupGuard.ensure_backup()"]
+    B -- "Dir create failed / Disk err / Locked .encz" --> X["ABORT: Keep Original Untouched"]
+    B -- "Atomic write + hash/header verified" --> C{"Target Persona Level?"}
+    C -- "Lvls 1-6 (Serenity)" --> D{"4-Way Oversight Toggle"}
+    D -- "off" --> X
+    D -- "Cecilia" --> E["Cecilia Gate: Score & Critique"]
+    D -- "Both" --> E2["Cecilia Pre-Critique -> Non-Blocking Queue (Diff?)"]
+    D -- "User" --> F["Non-Blocking Queue (Diff?)"]
+    C -- "Lvl 7 (Cecilia)" --> G["Hybrid Affect Slider (0=User .. 1=Cecilia) + Rolling Context C"]
+    G -- "Confidence C >= Threshold" --> E
+    G -- "Needs User Gate" --> F
+    E -- "Disapprove + Improvement Points" --> R["Re-Trim w/ Constraints (<=2x) + Update Rolling Context"]
+    E2 -- "Disapprove + Improvement Points" --> R
+    F -- "Disapprove + Improvement Points" --> R
+    R -- "Still Disapproved" --> X
+    E -- "Approve" --> S["Commit Trimmed Output + Boost Confidence C"]
+    E2 -- "Approve" --> S
+    F -- "Approve" --> S
+```
+
 ---
 
 ## Credits & License

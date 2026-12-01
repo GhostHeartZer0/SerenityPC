@@ -68,6 +68,7 @@ class VaultManager:
         
         self._session_key: Optional[bytes] = None
         self._is_locked: bool = True
+        self._lock_callbacks = []
         self._state: Dict[str, Any] = self._load_state()
 
         if self._state.get("lock_enabled", False):
@@ -101,6 +102,7 @@ class VaultManager:
         self.state_file = target_state_file
         self._state = self._load_state()
         self._session_key = None
+        self._notify_lock_callbacks()
         if self._state.get("lock_enabled", False):
             self._is_locked = True
             self._auto_unlock_from_env()
@@ -379,12 +381,25 @@ class VaultManager:
             return True
         return False
 
+    def register_lock_callback(self, callback):
+        """Registers a zero-arg callable invoked whenever the vault locks or switches user."""
+        if callable(callback) and callback not in self._lock_callbacks:
+            self._lock_callbacks.append(callback)
+
+    def _notify_lock_callbacks(self):
+        for cb in list(getattr(self, "_lock_callbacks", [])):
+            try:
+                cb()
+            except Exception as e:
+                print(f"[VAULT] Lock callback error: {e}")
+
     def lock(self):
-        """Immediately locks the vault and purges the session key from memory."""
+        """Immediately locks the vault, purges the session key, and clears transient search buffers."""
         if self.is_lock_enabled():
             self._session_key = None
             self._is_locked = True
             print("[VAULT] Serenity Vault locked.")
+        self._notify_lock_callbacks()
 
     def set_password(self, new_password: str, current_password: Optional[str] = None) -> Tuple[bool, str]:
         """
@@ -567,6 +582,14 @@ class VaultManager:
         else:
             decompressed = safe_zlib_decompress(raw_data).decode("utf-8")
             return json.loads(decompressed)
+
+    def backup_history_archive(self, path: str, backup_root: Optional[str] = None) -> Tuple[bool, str]:
+        """Creates a fail-closed, ciphertext-preserving pre-modification backup of a history archive."""
+        try:
+            from System.history_oversight import BackupGuard
+        except ImportError:
+            from history_oversight import BackupGuard
+        return BackupGuard().backup_file(path, backup_root=backup_root)
 
     def write_history_messages(self, path: str, messages: List[Dict[str, Any]]):
         """

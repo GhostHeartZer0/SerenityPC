@@ -309,6 +309,7 @@ class TestNeedsFixingDeepVerify(unittest.TestCase):
         self.app.chat_history = hist
         self.app.state["response_start_idx"] = "1.0"
         self.app.messages = []
+        self.app._capture_scroll_anchor = MagicMock(return_value=(False, None, None))
         ChatbotApp._finalize_message(self.app, "User prompt", "", "", error=False, halted=True)
         self.assertIn("Actual response that was halted", hist.get("1.0", tk.END))
 
