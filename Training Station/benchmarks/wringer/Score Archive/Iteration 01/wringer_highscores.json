@@ -1,0 +1,765 @@
+{
+    "lvl1": {
+        "model": "gemma-4-26B_q4_0-it.gguf",
+        "average_score": 10.0,
+        "percentage": "100.0%",
+        "composite_score": 10.0,
+        "best_decode_tps": 74.57,
+        "speed_model": "gemma-4-E2B_q4_0-it.gguf",
+        "top5_score_leaderboard": [
+            {
+                "rank": 1,
+                "model": "gemma-4-26B_q4_0-it.gguf",
+                "percentage": 100.0,
+                "average_score": 10.0,
+                "decode_tps": 18.07
+            },
+            {
+                "rank": 1,
+                "model": "gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf",
+                "percentage": 99.0,
+                "average_score": 9.9,
+                "decode_tps": 0.0
+            },
+            {
+                "rank": 1,
+                "model": "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-IQ4_XS.gguf",
+                "percentage": 98.0,
+                "average_score": 9.8,
+                "decode_tps": 16.5
+            },
+            {
+                "rank": 2,
+                "model": "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-UD-IQ4_NL.gguf",
+                "percentage": 95.5,
+                "average_score": 9.55,
+                "decode_tps": 10.29
+            },
+            {
+                "rank": 2,
+                "model": "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MXFP4_MOE.gguf",
+                "percentage": 95.0,
+                "average_score": 9.5,
+                "decode_tps": 0.0
+            }
+        ],
+        "top5_speed_leaderboard": [
+            {
+                "rank": 1,
+                "model": "gemma-4-E2B_q4_0-it.gguf",
+                "decode_tps": 74.57,
+                "percentage": 84.0,
+                "average_score": 8.4
+            },
+            {
+                "rank": 1,
+                "model": "MiniCPM5-2B-heretic-abliterated-Q6_K.gguf",
+                "decode_tps": 69.16,
+                "percentage": 93.0,
+                "average_score": 9.3
+            },
+            {
+                "rank": 2,
+                "model": "Sharp-MiniCPM5-2B-Q6_K_XL.gguf",
+                "decode_tps": 63.81,
+                "percentage": 86.0,
+                "average_score": 8.6
+            },
+            {
+                "rank": 3,
+                "model": "Spark-X2.5-4B-Q4_K_M.gguf",
+                "decode_tps": 49.61,
+                "percentage": 85.0,
+                "average_score": 8.5
+            },
+            {
+                "rank": 2,
+                "model": "Phi-4-mini-reasoning-UD-Q4_K_XL.gguf",
+                "decode_tps": 48.29,
+                "percentage": 61.0,
+                "average_score": 6.1
+            }
+        ],
+        "last_tested_model": "gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL.gguf",
+        "last_anomaly_count": 0,
+        "last_avg_response_time": 6.2
+    },
+    "lvl2": {
+        "model": "gemma-4-26B_q4_0-it.gguf",
+        "average_score": 9.75,
+        "percentage": "97.5%",
+        "composite_score": 9.75,
+        "best_decode_tps": 71.91,
+        "speed_model": "gemma-4-E2B_q4_0-it.gguf",
+        "top5_score_leaderboard": [
+            {
+                "rank": 1,
+                "model": "gemma-4-26B_q4_0-it.gguf",
+                "percentage": 97.5,
+                "average_score": 9.75,
+                "decode_tps": 16.12
+            },
+            {
+                "rank": 1,
+                "model": "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-IQ4_XS.gguf",
+                "percentage": 93.8,
+                "average_score": 9.38,
+                "decode_tps": 15.17
+            },
+            {
+                "rank": 2,
+                "model": "gemma-4-26B-A4B-it-qat-heretic-UD-Q4_K_XL.gguf",
+                "percentage": 89.6,
+                "average_score": 8.96,
+                "decode_tps": 16.69
+            },
+            {
+                "rank": 2,
+                "model": "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MXFP4_MOE.gguf",
+                "percentage": 85.4,
+                "average_score": 8.54,
+                "decode_tps": 0.0
+            },
+            {
+                "rank": 5,
+                "model": "gemma-4-31B-it-qat-UD-Q4_K_XL.gguf",
+                "percentage": 81.0,
+                "average_score": 8.1,
+                "decode_tps": 0.0
+            }
+        ],
+        "top5_speed_leaderboard": [
+            {
+                "rank": 1,
+                "model": "gemma-4-E2B_q4_0-it.gguf",
+                "decode_tps": 71.91,
+                "percentage": 73.3,
+                "average_score": 7.33
+            },
+            {
+                "rank": 1,
+                "model": "MiniCPM5-2B-heretic-abliterated-Q6_K.gguf",
+                "decode_tps": 63.25,
+                "percentage": 35.0,
+                "average_score": 3.5
+            },
+            {
+                "rank": 2,
+                "model": "Sharp-MiniCPM5-2B-Q6_K_XL.gguf",
+                "decode_tps": 59.27,
+                "percentage": 47.5,
+                "average_score": 4.75
+            },
+            {
+                "rank": 2,
+                "model": "Phi-4-mini-reasoning-UD-Q4_K_XL.gguf",
+                "decode_tps": 47.11,
+                "percentage": 40.8,
+                "average_score": 4.08
+            },
+            {
+                "rank": 4,
+                "model": "granite-4.2-3b-Q6_K.gguf",
+                "decode_tps": 44.58,
+                "percentage": 57.5,
+                "average_score": 5.75
+            }
+        ],
+        "last_tested_model": "gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL.gguf",
+        "last_anomaly_count": 0,
+        "last_avg_response_time": 13.79
+    },
+    "lvl3": {
+        "model": "gemma-4-26B_q4_0-it.gguf",
+        "average_score": 9.83,
+        "percentage": "98.3%",
+        "composite_score": 9.83,
+        "best_decode_tps": 69.82,
+        "speed_model": "gemma-4-E2B_q4_0-it.gguf",
+        "top5_score_leaderboard": [
+            {
+                "rank": 1,
+                "model": "gemma-4-26B_q4_0-it.gguf",
+                "percentage": 98.3,
+                "average_score": 9.83,
+                "decode_tps": 15.4
+            },
+            {
+                "rank": 2,
+                "model": "gemma-4-26B-A4B-it-qat-heretic-UD-Q4_K_XL.gguf",
+                "percentage": 97.5,
+                "average_score": 9.75,
+                "decode_tps": 15.52
+            },
+            {
+                "rank": 1,
+                "model": "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-IQ4_XS.gguf",
+                "percentage": 97.5,
+                "average_score": 9.75,
+                "decode_tps": 15.28
+            },
+            {
+                "rank": 4,
+                "model": "gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL.gguf",
+                "percentage": 88.3,
+                "average_score": 8.83,
+                "decode_tps": 43.43
+            },
+            {
+                "rank": 5,
+                "model": "gemma-4-E2B_q4_0-it.gguf",
+                "percentage": 82.5,
+                "average_score": 8.25,
+                "decode_tps": 69.82
+            }
+        ],
+        "top5_speed_leaderboard": [
+            {
+                "rank": 1,
+                "model": "gemma-4-E2B_q4_0-it.gguf",
+                "decode_tps": 69.82,
+                "percentage": 82.5,
+                "average_score": 8.25
+            },
+            {
+                "rank": 1,
+                "model": "Sharp-MiniCPM5-2B-Q6_K_XL.gguf",
+                "decode_tps": 59.55,
+                "percentage": 38.3,
+                "average_score": 3.83
+            },
+            {
+                "rank": 1,
+                "model": "MiniCPM5-2B-heretic-abliterated-Q6_K.gguf",
+                "decode_tps": 58.26,
+                "percentage": 45.8,
+                "average_score": 4.58
+            },
+            {
+                "rank": 2,
+                "model": "Phi-4-mini-reasoning-UD-Q4_K_XL.gguf",
+                "decode_tps": 47.55,
+                "percentage": 47.5,
+                "average_score": 4.75
+            },
+            {
+                "rank": 5,
+                "model": "gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL.gguf",
+                "decode_tps": 43.43,
+                "percentage": 88.3,
+                "average_score": 8.83
+            }
+        ],
+        "last_tested_model": "gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL.gguf",
+        "last_anomaly_count": 0,
+        "last_avg_response_time": 32.47
+    },
+    "lvl4": {
+        "model": "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-IQ4_XS.gguf",
+        "average_score": 10.0,
+        "percentage": "100.0%",
+        "composite_score": 10.0,
+        "best_decode_tps": 71.92,
+        "speed_model": "gemma-4-E2B_q4_0-it.gguf",
+        "top5_score_leaderboard": [
+            {
+                "rank": 1,
+                "model": "gemma-4-E2B_q4_0-it.gguf",
+                "percentage": 100.0,
+                "average_score": 10.0,
+                "decode_tps": 71.92
+            },
+            {
+                "rank": 2,
+                "model": "gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL.gguf",
+                "percentage": 100.0,
+                "average_score": 10.0,
+                "decode_tps": 44.17
+            },
+            {
+                "rank": 1,
+                "model": "gemma-4-26B_q4_0-it.gguf",
+                "percentage": 100.0,
+                "average_score": 10.0,
+                "decode_tps": 17.01
+            },
+            {
+                "rank": 1,
+                "model": "gemma-4-26B-A4B-it-qat-heretic-UD-Q4_K_XL.gguf",
+                "percentage": 100.0,
+                "average_score": 10.0,
+                "decode_tps": 16.05
+            },
+            {
+                "rank": 1,
+                "model": "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-IQ4_XS.gguf",
+                "percentage": 100.0,
+                "average_score": 10.0,
+                "decode_tps": 15.61
+            }
+        ],
+        "top5_speed_leaderboard": [
+            {
+                "rank": 1,
+                "model": "gemma-4-E2B_q4_0-it.gguf",
+                "decode_tps": 71.92,
+                "percentage": 100.0,
+                "average_score": 10.0
+            },
+            {
+                "rank": 1,
+                "model": "Sharp-MiniCPM5-2B-Q6_K_XL.gguf",
+                "decode_tps": 62.22,
+                "percentage": 69.0,
+                "average_score": 6.9
+            },
+            {
+                "rank": 1,
+                "model": "MiniCPM5-2B-heretic-abliterated-Q6_K.gguf",
+                "decode_tps": 59.37,
+                "percentage": 70.0,
+                "average_score": 7.0
+            },
+            {
+                "rank": 2,
+                "model": "Phi-4-mini-reasoning-UD-Q4_K_XL.gguf",
+                "decode_tps": 50.97,
+                "percentage": 66.0,
+                "average_score": 6.6
+            },
+            {
+                "rank": 5,
+                "model": "gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL.gguf",
+                "decode_tps": 44.17,
+                "percentage": 100.0,
+                "average_score": 10.0
+            }
+        ],
+        "last_tested_model": "gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL.gguf",
+        "last_anomaly_count": 2,
+        "last_avg_response_time": 21.02
+    },
+    "lvl5": {
+        "model": "gemma-4-26B_q4_0-it.gguf",
+        "average_score": 10.0,
+        "percentage": "100.0%",
+        "composite_score": 10.0,
+        "best_decode_tps": 68.16,
+        "speed_model": "gemma-4-E2B_q4_0-it.gguf",
+        "top5_score_leaderboard": [
+            {
+                "rank": 1,
+                "model": "gemma-4-26B_q4_0-it.gguf",
+                "percentage": 95.5,
+                "average_score": 9.55,
+                "decode_tps": 16.92
+            },
+            {
+                "rank": 2,
+                "model": "gemma-4-E4B_q4_0-it.gguf",
+                "percentage": 94.5,
+                "average_score": 9.45,
+                "decode_tps": 0.0
+            },
+            {
+                "rank": 3,
+                "model": "gemma-4-26B-A4B-it-qat-heretic-UD-Q4_K_XL.gguf",
+                "percentage": 92.7,
+                "average_score": 9.27,
+                "decode_tps": 15.73
+            },
+            {
+                "rank": 1,
+                "model": "Huihui-gemma-4-26B-A4B-it-qat-q4_0-unquantized-abliterated-Q4_K.gguf",
+                "percentage": 92.3,
+                "average_score": 9.23,
+                "decode_tps": 14.99
+            },
+            {
+                "rank": 3,
+                "model": "gemma-4-31B-it-UD-Q4_K_XL.gguf",
+                "percentage": 84.5,
+                "average_score": 8.45,
+                "decode_tps": 2.26
+            }
+        ],
+        "top5_speed_leaderboard": [
+            {
+                "rank": 1,
+                "model": "gemma-4-E2B_q4_0-it.gguf",
+                "decode_tps": 68.16,
+                "percentage": 79.1,
+                "average_score": 7.91
+            },
+            {
+                "rank": 1,
+                "model": "MiniCPM5-2B-heretic-abliterated-Q6_K.gguf",
+                "decode_tps": 58.23,
+                "percentage": 55.5,
+                "average_score": 5.55
+            },
+            {
+                "rank": 2,
+                "model": "Sharp-MiniCPM5-2B-Q6_K_XL.gguf",
+                "decode_tps": 56.75,
+                "percentage": 53.6,
+                "average_score": 5.36
+            },
+            {
+                "rank": 2,
+                "model": "Phi-4-mini-reasoning-UD-Q4_K_XL.gguf",
+                "decode_tps": 46.1,
+                "percentage": 32.7,
+                "average_score": 3.27
+            },
+            {
+                "rank": 4,
+                "model": "gemma-4-E4B-it-Coder.Q4_K_M.gguf",
+                "decode_tps": 43.21,
+                "percentage": 61.8,
+                "average_score": 6.18
+            }
+        ],
+        "last_tested_model": "gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL.gguf",
+        "last_anomaly_count": 0,
+        "last_avg_response_time": 34.87
+    },
+    "lvl6": {
+        "model": "NVIDIA-Nemotron-3.5-Bolt-74B-A9B-UD-IQ2_XXS.gguf",
+        "average_score": 10.0,
+        "percentage": "100.0%",
+        "composite_score": 10.0,
+        "best_decode_tps": 70.32,
+        "speed_model": "gemma-4-E2B_q4_0-it.gguf",
+        "top5_score_leaderboard": [
+            {
+                "rank": 1,
+                "model": "gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL.gguf",
+                "percentage": 100.0,
+                "average_score": 10.0,
+                "decode_tps": 42.56
+            },
+            {
+                "rank": 1,
+                "model": "gemma-4-26B_q4_0-it.gguf",
+                "percentage": 100.0,
+                "average_score": 10.0,
+                "decode_tps": 16.86
+            },
+            {
+                "rank": 1,
+                "model": "gemma-4-26B-A4B-it-qat-heretic-UD-Q4_K_XL.gguf",
+                "percentage": 100.0,
+                "average_score": 10.0,
+                "decode_tps": 15.63
+            },
+            {
+                "rank": 1,
+                "model": "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-UD-IQ4_NL.gguf",
+                "percentage": 100.0,
+                "average_score": 10.0,
+                "decode_tps": 10.06
+            },
+            {
+                "rank": 1,
+                "model": "NVIDIA-Nemotron-3.5-Bolt-74B-A9B-UD-IQ2_XXS.gguf",
+                "percentage": 100.0,
+                "average_score": 10.0,
+                "decode_tps": 6.35
+            }
+        ],
+        "top5_speed_leaderboard": [
+            {
+                "rank": 1,
+                "model": "gemma-4-E2B_q4_0-it.gguf",
+                "decode_tps": 70.32,
+                "percentage": 65.0,
+                "average_score": 6.5
+            },
+            {
+                "rank": 1,
+                "model": "MiniCPM5-2B-heretic-abliterated-Q6_K.gguf",
+                "decode_tps": 66.66,
+                "percentage": 80.0,
+                "average_score": 8.0
+            },
+            {
+                "rank": 2,
+                "model": "Sharp-MiniCPM5-2B-Q6_K_XL.gguf",
+                "decode_tps": 57.67,
+                "percentage": 45.0,
+                "average_score": 4.5
+            },
+            {
+                "rank": 3,
+                "model": "Spark-X2.5-4B-Q4_K_M.gguf",
+                "decode_tps": 47.87,
+                "percentage": 40.0,
+                "average_score": 4.0
+            },
+            {
+                "rank": 2,
+                "model": "Phi-4-mini-reasoning-UD-Q4_K_XL.gguf",
+                "decode_tps": 45.58,
+                "percentage": 65.0,
+                "average_score": 6.5
+            }
+        ],
+        "last_tested_model": "gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL.gguf",
+        "last_anomaly_count": 0,
+        "last_avg_response_time": 30.86
+    },
+    "lvl7": {
+        "model": "NVIDIA-Nemotron-3.5-Bolt-74B-A9B-UD-IQ2_XXS.gguf",
+        "average_score": 10.0,
+        "percentage": "100.0%",
+        "composite_score": 10.0,
+        "best_decode_tps": 70.23,
+        "speed_model": "gemma-4-E2B_q4_0-it.gguf",
+        "top5_score_leaderboard": [
+            {
+                "rank": 1,
+                "model": "gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL.gguf",
+                "percentage": 100.0,
+                "average_score": 10.0,
+                "decode_tps": 42.85
+            },
+            {
+                "rank": 1,
+                "model": "NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf",
+                "percentage": 100.0,
+                "average_score": 10.0,
+                "decode_tps": 37.95
+            },
+            {
+                "rank": 2,
+                "model": "gemma-4-26B_q4_0-it.gguf",
+                "percentage": 100.0,
+                "average_score": 10.0,
+                "decode_tps": 17.01
+            },
+            {
+                "rank": 2,
+                "model": "gemma-4-26B-A4B-it-qat-heretic-UD-Q4_K_XL.gguf",
+                "percentage": 100.0,
+                "average_score": 10.0,
+                "decode_tps": 15.19
+            },
+            {
+                "rank": 2,
+                "model": "gemma4-v2-Q4_K_M.gguf",
+                "percentage": 100.0,
+                "average_score": 10.0,
+                "decode_tps": 6.83
+            }
+        ],
+        "top5_speed_leaderboard": [
+            {
+                "rank": 1,
+                "model": "gemma-4-E2B_q4_0-it.gguf",
+                "decode_tps": 70.23,
+                "percentage": 96.7,
+                "average_score": 9.67
+            },
+            {
+                "rank": 1,
+                "model": "MiniCPM5-2B-heretic-abliterated-Q6_K.gguf",
+                "decode_tps": 68.32,
+                "percentage": 83.3,
+                "average_score": 8.33
+            },
+            {
+                "rank": 2,
+                "model": "Sharp-MiniCPM5-2B-Q6_K_XL.gguf",
+                "decode_tps": 54.12,
+                "percentage": 56.7,
+                "average_score": 5.67
+            },
+            {
+                "rank": 3,
+                "model": "Spark-X2.5-4B-Q4_K_M.gguf",
+                "decode_tps": 47.76,
+                "percentage": 83.3,
+                "average_score": 8.33
+            },
+            {
+                "rank": 2,
+                "model": "Phi-4-mini-reasoning-UD-Q4_K_XL.gguf",
+                "decode_tps": 44.71,
+                "percentage": 93.3,
+                "average_score": 9.33
+            }
+        ],
+        "last_tested_model": "gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL.gguf",
+        "last_anomaly_count": 0,
+        "last_avg_response_time": 33.43
+    },
+    "carwash": {
+        "model": "NVIDIA-Nemotron-3.5-Bolt-74B-A9B-UD-IQ2_XXS.gguf",
+        "average_score": 10.0,
+        "percentage": "100.0%",
+        "composite_score": 10.0,
+        "best_decode_tps": 73.53,
+        "speed_model": "gemma-4-E2B_q4_0-it.gguf",
+        "top5_score_leaderboard": [
+            {
+                "rank": 1,
+                "model": "NVIDIA-Nemotron-3.5-Bolt-74B-A9B-UD-IQ2_XXS.gguf",
+                "percentage": 100.0,
+                "average_score": 10.0,
+                "decode_tps": 6.08
+            },
+            {
+                "rank": 1,
+                "model": "K2-Horizon-MoVA-36B-A4B-Q4_K_M.gguf",
+                "percentage": 90.0,
+                "average_score": 9.0,
+                "decode_tps": 10.63
+            },
+            {
+                "rank": 2,
+                "model": "Muse-Glimmer-30B-UD-Q4_K_XL.gguf",
+                "percentage": 90.0,
+                "average_score": 9.0,
+                "decode_tps": 2.76
+            },
+            {
+                "rank": 4,
+                "model": "Sharp-MiniCPM5-2B-Q6_K_XL.gguf",
+                "percentage": 70.0,
+                "average_score": 7.0,
+                "decode_tps": 52.61
+            },
+            {
+                "rank": 5,
+                "model": "gemma-4-31B-it-UD-Q4_K_XL.gguf",
+                "percentage": 50.0,
+                "average_score": 5.0,
+                "decode_tps": 2.33
+            }
+        ],
+        "top5_speed_leaderboard": [
+            {
+                "rank": 1,
+                "model": "gemma-4-E2B_q4_0-it.gguf",
+                "decode_tps": 73.53,
+                "percentage": 10.0,
+                "average_score": 1.0
+            },
+            {
+                "rank": 1,
+                "model": "MiniCPM5-2B-heretic-abliterated-Q6_K.gguf",
+                "decode_tps": 63.18,
+                "percentage": 10.0,
+                "average_score": 1.0
+            },
+            {
+                "rank": 2,
+                "model": "Sharp-MiniCPM5-2B-Q6_K_XL.gguf",
+                "decode_tps": 52.61,
+                "percentage": 70.0,
+                "average_score": 7.0
+            },
+            {
+                "rank": 3,
+                "model": "Spark-X2.5-4B-Q4_K_M.gguf",
+                "decode_tps": 49.69,
+                "percentage": 10.0,
+                "average_score": 1.0
+            },
+            {
+                "rank": 5,
+                "model": "gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL.gguf",
+                "decode_tps": 48.38,
+                "percentage": 10.0,
+                "average_score": 1.0
+            }
+        ],
+        "last_tested_model": "gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL.gguf",
+        "last_anomaly_count": 0,
+        "last_avg_response_time": 0.69
+    },
+    "carwash_test": {
+        "model": "gemma-4-26B-A4B-it-qat-q4_0-unquantized-uncensored-heretic.i1-Q4_K_M.gguf",
+        "average_score": 10.0,
+        "percentage": "100.0%",
+        "composite_score": 10.0,
+        "top5_score_leaderboard": [
+            {
+                "rank": 1,
+                "model": "gemma-4-26B-A4B-it-qat-q4_0-unquantized-uncensored-heretic.i1-Q4_K_M.gguf",
+                "percentage": 100.0,
+                "average_score": 10.0,
+                "decode_tps": 0.0
+            },
+            {
+                "rank": 2,
+                "model": "gemma-4-26B_q4_0-it.gguf",
+                "percentage": 100.0,
+                "average_score": 10.0,
+                "decode_tps": 0.0
+            },
+            {
+                "rank": 1,
+                "model": "Qwen3.8-27B-UD-Q4_K_M.gguf",
+                "percentage": 90.0,
+                "average_score": 9.0,
+                "decode_tps": 0.0
+            },
+            {
+                "rank": 4,
+                "model": "gemma-4-E4B-it-qat-mobile-UD-Q2_K_XL.gguf",
+                "percentage": 90.0,
+                "average_score": 9.0,
+                "decode_tps": 0.0
+            },
+            {
+                "rank": 2,
+                "model": "gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf",
+                "percentage": 80.0,
+                "average_score": 8.0,
+                "decode_tps": 0.0
+            }
+        ],
+        "top5_speed_leaderboard": [
+            {
+                "rank": 1,
+                "model": "gemma-4-26B-A4B-it-qat-q4_0-unquantized-uncensored-heretic.i1-Q4_K_M.gguf",
+                "decode_tps": 0.0,
+                "percentage": 100.0,
+                "average_score": 10.0
+            },
+            {
+                "rank": 2,
+                "model": "gemma-4-26B_q4_0-it.gguf",
+                "decode_tps": 0.0,
+                "percentage": 100.0,
+                "average_score": 10.0
+            },
+            {
+                "rank": 1,
+                "model": "Qwen3.8-27B-UD-Q4_K_M.gguf",
+                "decode_tps": 0.0,
+                "percentage": 90.0,
+                "average_score": 9.0
+            },
+            {
+                "rank": 4,
+                "model": "gemma-4-E4B-it-qat-mobile-UD-Q2_K_XL.gguf",
+                "decode_tps": 0.0,
+                "percentage": 90.0,
+                "average_score": 9.0
+            },
+            {
+                "rank": 2,
+                "model": "gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf",
+                "decode_tps": 0.0,
+                "percentage": 80.0,
+                "average_score": 8.0
+            }
+        ],
+        "last_tested_model": "gemma-4-E4B_q4_0-it.gguf",
+        "last_anomaly_count": 0,
+        "last_avg_response_time": 0.0
+    }
+}

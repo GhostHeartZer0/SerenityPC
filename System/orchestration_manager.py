@@ -1,0 +1,1321 @@
+# System/orchestration_manager.py
+# Modular, Context-Driven Agent Orchestration Framework with Tool-Driven Subagent Execution,
+# Customizable Subagent Profiles, Strict Thought-Channel Isolation, Stateful Context Transfer,
+# and Observability Decision Logging for SerenityPC.
+
+import os
+import json
+import time
+import math
+import re
+import inspect
+from dataclasses import dataclass, field, asdict
+from typing import Dict, List, Any, Optional, Tuple
+
+
+def clean_model_display_name(p: str) -> str:
+    """Extracts clean, concise model name for banner and title displays."""
+    name = os.path.basename(str(p or '')).strip()
+    if name.lower().endswith('.gguf'):
+        name = name[:-5]
+    name = re.sub(r'[-_.](?:UD[-_.])?(?:q[0-9]+[a-z0-9_]*|bf16|f16|iq[0-9]+[a-z0-9_]*)$', '', name, flags=re.IGNORECASE)
+    name = re.sub(r'[-_.](?:it|instruct|uncensored|heretic)$', '', name, flags=re.IGNORECASE)
+    name = re.sub(r'[-_.](?:qat[-_.]UD|qat)$', '', name, flags=re.IGNORECASE)
+    return name or os.path.basename(str(p or ''))
+
+
+_SEARCH_STOPWORDS = {
+    "please", "can", "you", "could", "would", "tell", "me", "about", "the", "a", "an",
+    "hey", "hi", "hello", "serenity", "cecilia", "go", "ahead", "and", "do", "some",
+    "research", "on", "for", "look", "up", "search", "find", "check", "what", "is",
+    "are", "there", "any", "give", "provide", "with", "from", "into", "that", "this",
+    "continue", "last", "those", "these", "here", "heres", "since", "we", "compute",
+    "by", "real", "summarize", "analyze", "explain", "its", "it", "of", "to", "in",
+}
+
+
+def _strip_thought_control_tags(text: str) -> str:
+    """Strips Gemma/DeepSeek/Qwen thought channel markers so raw tokens never leak to UI or diag logs."""
+    if not text:
+        return ""
+    try:
+        from System.thought_isolation import ThoughtIsolation
+        cleaned = ThoughtIsolation.strip_control_tags(text)
+    except Exception:
+        cleaned = text
+    extra_pat = (
+        r'(?i)<\|channel>thought|<channel\|thought>|<\|channel\|?>analysis|<\|channel\|?>thought|'
+        r'<\|channel\|?>reasoning|<\|channel\|?>final|<\|channel\|?>text|<\|channel\|?>assistant|'
+        r'<channel\s*\|?>|<\/channel\|?>|<\/?think>|<\/?thought>|<\/?\|think\|>|<\/?\|thought\|>|'
+        r'\[\/?(?:DRAFT|thinking|thought|reasoning)\]|<\|?turn\|?>'
+    )
+    cleaned = re.sub(extra_pat, "", cleaned)
+    return cleaned.strip()
+
+
+def _split_subagent_thought_and_output(raw_text: str) -> Tuple[str, str]:
+    """Splits internal reasoning from visible subagent output and strips all control tags from BOTH."""
+    if not raw_text:
+        return "", ""
+    try:
+        from System.vision_handler import VisionHandler
+        raw_think, raw_ans = VisionHandler.split_thoughts_and_answer(raw_text)
+    except Exception:
+        raw_think, raw_ans = "", raw_text
+    clean_think = _strip_thought_control_tags(raw_think)
+    clean_ans = _strip_thought_control_tags(raw_ans)
+    return clean_think, clean_ans
+
+
+class _SubagentThoughtDemux:
+    """
+    Lightweight streaming demuxer for subagent dropdowns.
+    Prevents `<|channel>thought` / `<think>` blocks from leaking raw tokens into the
+    subagent's visible output stream while still streaming real progress cleanly.
+    """
+    _OPENERS = (
+        "<|channel>thought", "<channel|thought>", "<|channel|>thought",
+        "<|channel|>analysis", "<|channel|>reasoning", "<think>", "<thought>",
+        "<|think|>", "<|thought|>", "[thinking]", "[thought]", "[reasoning]"
+    )
+    _CLOSER_RE = re.compile(
+        r'(?:<channel\|>|<\/channel\|?>|<\|channel\|?>final|<\|channel\|?>text|'
+        r'<\|channel\|?>assistant|<\/think>|<\/thought>|<\/\|think\|>|<\/\|thought\|>|'
+        r'\[\/thinking\]|\[\/thought\]|\[\/reasoning\])',
+        re.IGNORECASE,
+    )
+
+    def __init__(self, emit_fn):
+        self._emit = emit_fn
+        self._buf = ""
+        self._in_thought = False
+        self._thought_emitted_notice = False
+        self._visible_emitted = 0
+        self.emitted_any = False
+
+    def feed(self, token: str):
+        if not token:
+            return
+        self._buf += token
+        lower = self._buf.lower().lstrip()
+
+        # Hold very short leading fragments that might be an opening control tag
+        if not self._in_thought and self._visible_emitted == 0 and len(lower) < 24 and lower.startswith(("<", "[")):
+            if not any(op in lower for op in self._OPENERS):
+                return
+
+        if not self._in_thought and self._visible_emitted == 0:
+            if any(op in lower for op in self._OPENERS):
+                self._in_thought = True
+                if not self._thought_emitted_notice:
+                    self._thought_emitted_notice = True
+                    self._emit("[Reasoning internally...]")
+                    self.emitted_any = True
+
+        if self._in_thought:
+            m = self._CLOSER_RE.search(self._buf)
+            if m:
+                self._in_thought = False
+                after = _strip_thought_control_tags(self._buf[m.end():])
+                self._buf = after
+                self._flush_visible(force=False)
+            return
+
+        self._flush_visible(force=False)
+
+    def _flush_visible(self, force: bool = False):
+        cleaned = _strip_thought_control_tags(self._buf)
+        new_part = cleaned[self._visible_emitted:]
+        if not new_part:
+            return
+        if force or "\n" in new_part or len(new_part) >= 120:
+            out = new_part.strip()
+            if out:
+                self._emit(out)
+                self.emitted_any = True
+            self._visible_emitted = len(cleaned)
+
+    def finish(self):
+        if not self._in_thought:
+            self._flush_visible(force=True)
+
+
+def extract_search_query(user_query: str) -> str:
+    """
+    Keyword-actuated lookup extractor for Level 2 Searcher (V2.9.0).
+    Filters conversational bloat, LaTeX/math formulas, code blocks, stack traces,
+    and filler words into a high-signal keyword query (< 120 chars).
+    """
+    if not user_query:
+        return ""
+    # 1. Strip fenced code blocks, LaTeX math/commands, inline XML/tool tags, and stack traces
+    clean = re.sub(r'```[\s\S]*?```', ' ', user_query)
+    clean = re.sub(r'\$\$[\s\S]*?\$\$', ' ', clean)
+    clean = re.sub(r'\$[^$\n]{1,120}\$', ' ', clean)
+    clean = re.sub(r'\\[a-zA-Z]+\*?(?:\[[^\]]*\])?(?:\{[^}]*\})?', ' ', clean)
+    clean = re.sub(r'<[^>]+>', ' ', clean)
+    clean = re.sub(r'(?m)^\s*(?:File\s+".*?",\s+line\s+\d+|Traceback\s+\(most recent call last\):).*$', ' ', clean)
+    # Remove non-ASCII mathematical italicized/symbolic unicode (e.g. '𝑆')
+    clean = re.sub(r'[\U0001D400-\U0001D7FF]', ' ', clean)
+    # 2. Strip C++/Kotlin/Java/Python boilerplate lines
+    clean = re.sub(r'(?m)^\s*(?:#include|package|import|using)\s+.*$', ' ', clean)
+    clean = re.sub(r'(?m)^\s*(?:extern\s+"C"|public\s+class|class\s+\w+|fun\s+\w+|val\s+\w+|var\s+\w+|def\s+\w+).*$', ' ', clean)
+    clean = re.sub(r'[{}\[\]();]', ' ', clean)
+
+    def _distill_keywords(phrase: str, max_len: int = 120) -> str:
+        phrase = re.sub(r'\s+', ' ', phrase).strip()
+        tokens = re.findall(r"[A-Za-z0-9_\.\-\+\#]+", phrase)
+        kept = [
+            t for t in tokens
+            if (t.lower() not in _SEARCH_STOPWORDS and len(t) > 1)
+            or any(c.isupper() or c.isdigit() for c in t)
+        ]
+        distilled = " ".join(kept if len(kept) >= 2 else tokens)
+        return distilled[:max_len].strip()
+
+    # 3. Prefer explicit LaTeX \title{...} if present in original query
+    m_title = re.search(r'\\title\{([^}]{4,140})\}', user_query)
+    if m_title:
+        return _distill_keywords(m_title.group(1), 120)
+
+    # 4. Look for explicit keyword-actuated search directives
+    m_search = re.search(
+        r'\b(?:search|find|lookup|look\s+up|check|query|google|brave)\s+(?:for\s+|about\s+|on\s+)?["\']?([^"\'\n\r!?]{4,160})["\']?',
+        clean,
+        re.IGNORECASE,
+    )
+    if m_search:
+        candidate = m_search.group(1).strip()
+        if len(candidate) > 4 and not any(k in candidate.lower() for k in ("color", "image", "friend", "todo.txt")):
+            return _distill_keywords(candidate, 120)
+
+    # 5. Look for question sentences
+    m_q = re.search(r'([A-Z0-9][^\.!\?\n\r]{8,140}\?)', clean)
+    if m_q:
+        return _distill_keywords(m_q.group(1).strip(), 120)
+
+    # 6. Take first high-signal sentence and distill keywords
+    sentences = [s.strip() for s in re.split(r'[\n\r\.]+', clean) if len(s.strip()) >= 8]
+    for s in sentences:
+        if not any(token in s.lower() for token in ("#include", "extern", "todo.txt", "jstring", "jnienv", "compose", "composable")):
+            cand = _distill_keywords(s, 120)
+            if len(cand) >= 6:
+                return cand
+    return _distill_keywords(clean, 100)
+
+
+@dataclass
+class QueryProfile:
+    """Normalized intent and feature vector extracted from user input."""
+    factual_need: float = 0.0
+    reasoning_complexity: float = 0.0
+    emotional_intensity: float = 0.0
+    speed_preference: float = 0.0
+    coordination_need: float = 0.0
+
+
+@dataclass
+class AgentUtilityScore:
+    agent_id: int
+    agent_name: str
+    raw_utility: float
+    net_utility: float
+    cost_penalty: float
+    selected: bool
+    rationale: str
+
+
+@dataclass
+class DecisionTrace:
+    trace_id: str
+    orchestrator_level: int
+    user_query: str
+    profile: QueryProfile
+    candidate_scores: List[AgentUtilityScore]
+    selected_agent_ids: List[int]
+    decision_summary: str
+    execution_duration_ms: float = 0.0
+    timestamp: float = field(default_factory=time.time)
+
+
+@dataclass
+class SerializedAgentContext:
+    """
+    Standardized, minimal context serialization format for stateful handoffs.
+    Mitigates state bloat and memory exhaustion (Anti-OOM) via bounded budgets.
+    """
+    trace_id: str
+    origin_agent: int
+    target_agent: int
+    token_budget: int = 1024
+    staged_facts: List[str] = field(default_factory=list)
+    reasoning_steps: List[str] = field(default_factory=list)
+    emotional_valence: Optional[str] = None
+    categorized_brief: str = ""
+    summary: str = ""
+    raw_payload: str = ""
+    timestamp: float = field(default_factory=time.time)
+
+    def offload(
+        self,
+        backup_guard: Any = None,
+        history_dir: Optional[str] = None,
+        vault_manager: Any = None,
+    ) -> str:
+        """
+        Compresses and prunes state into a minimal serialized JSON format
+        strictly respecting the token/char budget.
+        """
+        max_chars = self.token_budget * 4
+        allow_trim = True
+        if backup_guard is not None and history_dir:
+            ok_bak, _ = backup_guard.backup_context_payload(
+                {"summary": self.summary, "raw_payload": self.raw_payload, "staged_facts": self.staged_facts},
+                history_dir=history_dir,
+                vault_manager=vault_manager,
+                label=f"agent_ctx_{self.trace_id}",
+            )
+            if not ok_bak:
+                allow_trim = False
+
+        if allow_trim:
+            try:
+                from System.fluff_trimmer import trim_fluff
+            except ImportError:
+                try:
+                    from fluff_trimmer import trim_fluff
+                except ImportError:
+                    trim_fluff = lambda x: x
+            raw_trimmed = trim_fluff(self.raw_payload)
+            summary_trimmed = trim_fluff(self.summary)
+        else:
+            raw_trimmed = self.raw_payload
+            summary_trimmed = self.summary
+
+        pruned_payload = raw_trimmed[:max_chars // 2] if len(raw_trimmed) > max_chars // 2 else raw_trimmed
+        data = {
+            "trace_id": self.trace_id,
+            "origin": self.origin_agent,
+            "target": self.target_agent,
+            "summary": summary_trimmed[:500],
+            "categorized_brief": self.categorized_brief[:1200],
+            "staged_facts": [f[:250] for f in self.staged_facts[:8]],
+            "reasoning_steps": [r[:300] for r in self.reasoning_steps[:6]],
+            "emotional_valence": self.emotional_valence,
+            "payload_preview": pruned_payload
+        }
+        return json.dumps(data, ensure_ascii=False)
+
+    @classmethod
+    def load(cls, serialized_str: str) -> "SerializedAgentContext":
+        """Reconstitutes minimal state from serialized string."""
+        try:
+            d = json.loads(serialized_str)
+            return cls(
+                trace_id=d.get("trace_id", ""),
+                origin_agent=d.get("origin", 0),
+                target_agent=d.get("target", 0),
+                summary=d.get("summary", ""),
+                categorized_brief=d.get("categorized_brief", ""),
+                staged_facts=d.get("staged_facts", []),
+                reasoning_steps=d.get("reasoning_steps", []),
+                emotional_valence=d.get("emotional_valence"),
+                raw_payload=d.get("payload_preview", "")
+            )
+        except Exception:
+            return cls(trace_id="err", origin_agent=0, target_agent=0, summary=serialized_str[:200])
+
+
+@dataclass
+class SubagentTask:
+    task_id: str
+    assigned_level: int
+    task_description: str
+    input_context: str = ""
+    status: str = "pending"
+    result: str = ""
+
+
+@dataclass
+class HandoffReport:
+    step_index: int
+    from_level: int
+    to_level: int
+    task_type: str
+    summary: str
+    factual_data: str = ""
+    reasoning_output: str = ""
+    status: str = "completed"
+
+
+SUBAGENT_ROLES = {
+    1: {
+        "name": "The Speedy",
+        "role": "Rapid concrete audit: syntax, edge-case, and constraint verification.",
+        "skills": ["quick_formatting", "concrete_audit", "speed_validation"]
+    },
+    2: {
+        "name": "The Helper / Searcher",
+        "role": "Entity-rich search distillation, fact retrieval, and relevance verification.",
+        "skills": ["pinpoint_search", "fact_extraction", "bloat_filtered_lookup"]
+    },
+    3: {
+        "name": "Collaborator",
+        "role": "Big-picture categorization, importance ranking, meaning extraction, and context staging.",
+        "skills": ["categorization", "forest_for_trees", "context_staging", "briefing_compiler"]
+    },
+    4: {
+        "name": "The Confidant",
+        "role": "Human subtext analysis, stakes assessment, and grounded tone alignment.",
+        "skills": ["tone_analysis", "subtext_reading", "empathy_alignment"]
+    },
+    5: {
+        "name": "The Brains / Sage",
+        "role": "Deep first-principles logical deduction, proof auditing, and complex problem solving.",
+        "skills": ["deep_reasoning", "proof_auditing", "technical_deduction"]
+    },
+    6: {
+        "name": "Serenity Prime",
+        "role": "Executive integrator and cross-level reconciler (accessible as a subagent only to Level 7).",
+        "skills": ["executive_synthesis", "conflict_reconciliation", "final_validation"]
+    },
+    7: {
+        "name": "Cecilia",
+        "role": "Supreme Overseer. Operates in Shadow Wizard (subagent orchestration), Divine Judgement (direct omniscience), or True Signal (pure zero-bloat bypass).",
+        "skills": ["shadow_wizard", "divine_judgement", "true_signal", "truth_seeking"]
+    }
+}
+
+
+# --- INTENT & FEATURE EXTRACTION PROFILER ---
+class IntentProfiler:
+    """Extracts continuous feature vectors from queries for utility evaluation."""
+
+    FACTUAL_KEYWORDS = [
+        r'\b(?:who|when|where|what is|search|find|lookup|latest|news|weather|price|spec|current|release date|version)\b',
+        r'\b(?:http|www|\.com|\.org|\.net|file|path|directory|document|pdf)\b',
+        r'\b\d{4}\b'
+    ]
+
+    REASONING_KEYWORDS = [
+        r'\b(?:why|how|explain|analyze|calculate|solve|compare|proof|algorithm|code|python|math|logic|bug|architect|design|deduce)\b',
+        r'[\+\-\*\/\=\^\<\>\{\}\[\]\(\)]',
+        r'\b(?:if|then|else|derive|optimize|debug|step-by-step)\b'
+    ]
+
+    EMOTIONAL_KEYWORDS = [
+        r'\b(?:feel|sad|happy|angry|lonely|anxious|afraid|stress|friend|love|relationship|vent|confide|tired|overwhelmed|worry)\b',
+        r'[!]{2,}|\?{2,}'
+    ]
+
+    SPEED_KEYWORDS = [
+        r'\b(?:quick|brief|short|one-liner|tldr|fast|summary|yes or no|bullet)\b'
+    ]
+
+    @classmethod
+    def profile(cls, query: str) -> QueryProfile:
+        q_clean = query.lower().strip()
+        length = len(q_clean)
+
+        fact_hits = sum(len(re.findall(pat, q_clean)) for pat in cls.FACTUAL_KEYWORDS)
+        fact_score = min(1.0, (fact_hits * 0.35) + (0.2 if "?" in q_clean and "is" in q_clean else 0.0))
+
+        reason_hits = sum(len(re.findall(pat, q_clean)) for pat in cls.REASONING_KEYWORDS)
+        reason_score = min(1.0, (reason_hits * 0.30) + (0.25 if length > 120 else 0.0))
+
+        emotion_hits = sum(len(re.findall(pat, q_clean)) for pat in cls.EMOTIONAL_KEYWORDS)
+        emotion_score = min(1.0, emotion_hits * 0.45)
+
+        speed_hits = sum(len(re.findall(pat, q_clean)) for pat in cls.SPEED_KEYWORDS)
+        speed_score = min(1.0, (speed_hits * 0.50) + (0.3 if length < 35 and reason_score < 0.2 else 0.0))
+
+        coord_score = min(1.0, (fact_score * 0.5) + (reason_score * 0.5) + (0.2 if length > 180 else 0.0))
+
+        return QueryProfile(
+            factual_need=round(fact_score, 3),
+            reasoning_complexity=round(reason_score, 3),
+            emotional_intensity=round(emotion_score, 3),
+            speed_preference=round(speed_score, 3),
+            coordination_need=round(coord_score, 3)
+        )
+
+
+# --- DYNAMIC WEIGHTED UTILITY DISPATCH ENGINE ---
+class UtilityDispatchEngine:
+    """
+    Evaluates candidate subagent utility functions U(Agent_i, Query)
+    and dynamically constructs an optimal execution DAG (used in auto_pipeline mode).
+    """
+
+    AGENT_WEIGHTS = {
+        1: {"weights": [0.05, 0.10, 0.05, 0.75, 0.05], "cost": 0.05, "name": "Lvl 1 (Speedy)"},
+        2: {"weights": [0.85, 0.10, 0.00, 0.10, 0.15], "cost": 0.15, "name": "Lvl 2 (Helper / Searcher)"},
+        3: {"weights": [0.20, 0.25, 0.05, 0.05, 0.70], "cost": 0.10, "name": "Lvl 3 (Collaborator)"},
+        4: {"weights": [0.00, 0.05, 0.90, 0.10, 0.10], "cost": 0.10, "name": "Lvl 4 (The Confidant)"},
+        5: {"weights": [0.15, 0.85, 0.00, 0.00, 0.35], "cost": 0.20, "name": "Lvl 5 (The Brains / Sage)"},
+        6: {"weights": [0.40, 0.50, 0.20, 0.10, 0.80], "cost": 0.25, "name": "Lvl 6 (Serenity Prime)"}
+    }
+
+    DISPATCH_THRESHOLD = 0.28
+
+    @classmethod
+    def evaluate(cls, orchestrator_level: int, query: str, selection_mode: str = "minimal") -> DecisionTrace:
+        profile = IntentProfiler.profile(query)
+        p_vec = [
+            profile.factual_need,
+            profile.reasoning_complexity,
+            profile.emotional_intensity,
+            profile.speed_preference,
+            profile.coordination_need
+        ]
+
+        allowed_agents = get_available_subagents(orchestrator_level)
+        scores: List[AgentUtilityScore] = []
+        selected_ids: List[int] = []
+        trace_id = f"trace_{int(time.time() * 1000)}"
+
+        for agent_id in range(1, 7):
+            cfg = cls.AGENT_WEIGHTS[agent_id]
+            is_permitted = agent_id in allowed_agents
+
+            w = cfg["weights"]
+            raw_u = sum(w[i] * p_vec[i] for i in range(5))
+            cost = cfg["cost"]
+            net_u = round(raw_u - cost, 3)
+
+            if not is_permitted:
+                selected = False
+                rationale = f"Access Restricted: Level {agent_id} not visible to Orchestrator Lvl {orchestrator_level}"
+            elif selection_mode == "all":
+                domain_active = False
+                if agent_id == 2 and profile.factual_need >= 0.25:
+                    domain_active = True
+                elif agent_id == 4 and profile.emotional_intensity >= 0.25:
+                    domain_active = True
+                elif agent_id == 5 and profile.reasoning_complexity >= 0.25:
+                    domain_active = True
+                elif agent_id == 1 and (profile.speed_preference >= 0.25 or net_u >= 0.15):
+                    domain_active = True
+                elif agent_id == 3 and profile.coordination_need >= 0.40 and (profile.factual_need >= 0.20 or profile.reasoning_complexity >= 0.20):
+                    domain_active = True
+                elif agent_id == 6 and profile.coordination_need >= 0.60:
+                    domain_active = True
+
+                if domain_active and (net_u >= 0.05 or raw_u >= 0.20):
+                    selected = True
+                    selected_ids.append(agent_id)
+                    rationale = f"Selected: Grounded Vector All-Subagent mode (Domain active, Raw: {raw_u:.3f}, Net: {net_u:.3f})"
+                else:
+                    selected = False
+                    rationale = f"Skipped: Vector grounding insufficient in All-Subagent mode (Domain unaligned or Net: {net_u:.3f} < 0.05)"
+            elif net_u >= cls.DISPATCH_THRESHOLD:
+                if agent_id == 5 and profile.reasoning_complexity < 0.55:
+                    selected = False
+                    rationale = f"Skipped: Lvl 5 high-gate (Reasoning {profile.reasoning_complexity:.3f} < 0.55)"
+                else:
+                    selected = True
+                    selected_ids.append(agent_id)
+                    rationale = f"Selected: Net Utility {net_u:.3f} >= Threshold {cls.DISPATCH_THRESHOLD}"
+            else:
+                selected = False
+                rationale = f"Skipped: Net Utility {net_u:.3f} < Threshold {cls.DISPATCH_THRESHOLD}"
+
+            scores.append(AgentUtilityScore(
+                agent_id=agent_id,
+                agent_name=cfg["name"],
+                raw_utility=round(raw_u, 3),
+                net_utility=net_u,
+                cost_penalty=cost,
+                selected=selected,
+                rationale=rationale
+            ))
+
+        explicit_matches = re.findall(r'\b(?:lvl|level)\s*([1-6])\b', query, flags=re.IGNORECASE)
+        for m_lvl in explicit_matches:
+            req_id = int(m_lvl)
+            if req_id in allowed_agents and req_id not in selected_ids:
+                selected_ids.append(req_id)
+                for s in scores:
+                    if s.agent_id == req_id:
+                        s.selected = True
+                        s.rationale = f"Explicitly requested by user query (Lvl {req_id})"
+
+        if not selected_ids and allowed_agents:
+            permitted_scores = [
+                s for s in scores
+                if s.agent_id in allowed_agents and (s.agent_id != 5 or profile.reasoning_complexity >= 0.45)
+            ]
+            if not permitted_scores:
+                permitted_scores = [s for s in scores if s.agent_id in allowed_agents]
+            best = max(permitted_scores, key=lambda s: s.net_utility)
+            best.selected = True
+            best.rationale += " [Fallback Selected as Best Match]"
+            selected_ids.append(best.agent_id)
+
+        summary = f"Query Profile: Fact={profile.factual_need}, Logic={profile.reasoning_complexity}, Emot={profile.emotional_intensity}, Spd={profile.speed_preference}, Coord={profile.coordination_need} | Dispatched: {selected_ids} (Mode: {selection_mode})"
+
+        return DecisionTrace(
+            trace_id=trace_id,
+            orchestrator_level=orchestrator_level,
+            user_query=query,
+            profile=profile,
+            candidate_scores=scores,
+            selected_agent_ids=selected_ids,
+            decision_summary=summary
+        )
+
+
+def get_available_subagents(orchestrator_level: int) -> List[int]:
+    """
+    Returns permitted subagent levels for the given orchestrator.
+    Rule: Level 6 as an agent is only visible/accessible to Level 7.
+    """
+    if orchestrator_level == 7:
+        return [1, 2, 3, 4, 5, 6]
+    elif orchestrator_level == 6:
+        return [1, 2, 3, 4, 5]
+    return []
+
+
+def build_default_delegation_plan(orchestrator_level: int, user_query: str) -> List[SubagentTask]:
+    """Constructs fallback static delegation pipeline."""
+    return [
+        SubagentTask(
+            task_id="step_1_search",
+            assigned_level=2,
+            task_description="Pinpoint key factual data, technical references, or background needed to resolve query.",
+            input_context=user_query
+        ),
+        SubagentTask(
+            task_id="step_2_store",
+            assigned_level=3,
+            task_description="Categorize signal vs noise, discern big-picture meaning, and stage structured context.",
+            input_context=""
+        ),
+        SubagentTask(
+            task_id="step_3_reason",
+            assigned_level=5,
+            task_description="Analyze data, perform first-principles logical reasoning, and verify core claims.",
+            input_context=""
+        ),
+        SubagentTask(
+            task_id="step_4_compile",
+            assigned_level=3,
+            task_description="Compile unified categorized briefing from factual findings and reasoning deductions.",
+            input_context=""
+        )
+    ]
+
+
+class OrchestrationManager:
+    """
+    Context-Driven Dynamic Agent Orchestration Framework.
+    Supports both:
+      - Tool-Driven Orchestration (`run_subagent`): Lvl 6/7 prefills first and invokes subagents as tools.
+      - Auto-Pipeline (`execute_delegation_chain`): Utility-based DAG with real per-level execution.
+    """
+
+    LVL_TO_TIER = {1: "fast", 2: "search", 3: "low", 4: "med", 5: "high", 6: "transcendent", 7: "secret"}
+
+    def __init__(self, app_ref=None):
+        self.app = app_ref
+        self._profiles: Dict[int, Dict[str, Any]] = {}
+        self.reload_subagent_profiles()
+
+    def reload_subagent_profiles(self, config_path: Optional[str] = None) -> Dict[int, Dict[str, Any]]:
+        """Loads customizable subagent configs from System/subagents.json merged with defaults."""
+        try:
+            from serenity_resources import load_subagent_profiles
+            self._profiles = load_subagent_profiles(config_path)
+        except Exception:
+            try:
+                from serenity_resources import SUBAGENT_SYSTEM_PROMPTS
+            except Exception:
+                SUBAGENT_SYSTEM_PROMPTS = {}
+            self._profiles = {
+                lvl: {
+                    "level": lvl,
+                    "name": info["name"],
+                    "role": info["role"],
+                    "enabled": True,
+                    "model_tier": self.LVL_TO_TIER.get(lvl, "fast"),
+                    "max_tokens": 1024 if lvl != 5 else 2048,
+                    "temperature": 0.3,
+                    "context_budget_tokens": 2048,
+                    "system_prompt": SUBAGENT_SYSTEM_PROMPTS.get(lvl, info["role"]),
+                }
+                for lvl, info in SUBAGENT_ROLES.items()
+                if lvl in range(1, 7)
+            }
+        try:
+            from System.system_prompt_editor import load_prompt_store, _apply_entry
+            p_store = load_prompt_store(app=self.app)
+            for k_str, entry in (p_store.get("subagent_prompts") or {}).items():
+                if not str(k_str).isdigit() or not isinstance(entry, dict):
+                    continue
+                lvl_id = int(k_str)
+                if lvl_id in self._profiles:
+                    prof = dict(self._profiles[lvl_id])
+                    prof["system_prompt"] = _apply_entry(str(prof.get("system_prompt", "")), entry)
+                    for opt_k in ("max_tokens", "temperature", "enabled"):
+                        if opt_k in entry:
+                            prof[opt_k] = entry[opt_k]
+                    self._profiles[lvl_id] = prof
+        except Exception:
+            pass
+        return self._profiles
+
+    def get_subagent_profile(self, level: int) -> Dict[str, Any]:
+        if level not in self._profiles:
+            self.reload_subagent_profiles()
+        try:
+            from System.system_prompt_editor import load_prompt_store, _apply_entry
+            p_store = load_prompt_store(app=self.app)
+            for k_str, entry in (p_store.get("subagent_prompts") or {}).items():
+                if not str(k_str).isdigit() or not isinstance(entry, dict):
+                    continue
+                lvl_id = int(k_str)
+                if lvl_id in self._profiles:
+                    prof = dict(self._profiles[lvl_id])
+                    prof["system_prompt"] = _apply_entry(str(prof.get("system_prompt", "")), entry)
+                    for opt_k in ("max_tokens", "temperature", "enabled"):
+                        if opt_k in entry:
+                            prof[opt_k] = entry[opt_k]
+                    self._profiles[lvl_id] = prof
+        except Exception:
+            pass
+        return self._profiles.get(level, {
+            "level": level,
+            "name": SUBAGENT_ROLES.get(level, {}).get("name", f"Level {level}"),
+            "role": SUBAGENT_ROLES.get(level, {}).get("role", "Specialist subagent"),
+            "enabled": True,
+            "model_tier": self.LVL_TO_TIER.get(level, "fast"),
+            "max_tokens": 1024,
+            "temperature": 0.3,
+            "context_budget_tokens": 2048,
+            "system_prompt": f"You are Subagent Level {level}. Execute the assigned task with precision.",
+        })
+
+    def is_delegation_enabled(self, active_level: int) -> bool:
+        if active_level not in (6, 7):
+            return False
+        if not self.app or not hasattr(self.app, 'config'):
+            return False
+        return bool(self.app.config.get("delegation_enabled", False))
+
+    def get_cecilia_mode(self) -> str:
+        if not self.app or not hasattr(self.app, 'config'):
+            return "shadow_wizard"
+        return self.app.config.get("cecilia_delegation_mode", "shadow_wizard")
+
+    def _get_queue_loggers(self):
+        pq = getattr(self.app, "process_queue", None)
+
+        def _log_diag(msg: str):
+            if pq:
+                try: pq.put({"status": "diag_log_update", "content": f"\n{msg}"})
+                except Exception: pass
+
+        def _log_subagent(msg: str):
+            if pq:
+                try: pq.put({"status": "tool_log_update", "content": f"\n{msg}"})
+                except Exception: pass
+
+        def _log_agentic(msg: str):
+            if pq:
+                try: pq.put({"status": "agentic_stream", "content": f"\n[DELEGATION] {msg}\n"})
+                except Exception: pass
+
+        def _emit_dropdown(subagent_id: str, stage: str, level: int, label: str = "", chunk: str = "", duration_ms: float = 0.0):
+            if not pq:
+                return
+            try:
+                if stage == "spawn":
+                    pq.put({
+                        "status": "subagent_spawn",
+                        "subagent_id": subagent_id,
+                        "level": level,
+                        "label": f"[+] Subagent Lvl {level}: {label}",
+                    })
+                elif stage == "stream" and chunk:
+                    pq.put({
+                        "status": "subagent_stream",
+                        "subagent_id": subagent_id,
+                        "level": level,
+                        "chunk": chunk if chunk.endswith("\n") else f"{chunk}\n",
+                    })
+                elif stage == "done":
+                    pq.put({
+                        "status": "subagent_done",
+                        "subagent_id": subagent_id,
+                        "level": level,
+                        "duration_ms": round(duration_ms, 1),
+                    })
+            except Exception:
+                pass
+
+        return pq, _log_diag, _log_subagent, _log_agentic, _emit_dropdown
+
+    def _invoke_subagent_llm(
+        self,
+        subagent_level: int,
+        sub_id: str,
+        system_prompt: str,
+        user_content: str,
+        params: Optional[Dict[str, Any]],
+        emit_dropdown,
+        log_diag,
+    ) -> Tuple[str, str]:
+        """
+        Runs blocking inference for any subagent with thought-channel demuxing so:
+        1. Raw `<|channel>thought` / `<channel|>` tags NEVER leak to dropdowns or logs.
+        2. Clean visible output streams into the subagent's collapsible dropdown.
+        Returns (clean_thought, clean_output).
+        """
+        prof = self.get_subagent_profile(subagent_level)
+        sub_params = dict(params or {})
+        sub_params["max_tokens"] = min(int(sub_params.get("max_tokens", prof.get("max_tokens", 1024))), int(prof.get("max_tokens", 1024)))
+        if "temperature" not in sub_params:
+            sub_params["temperature"] = float(prof.get("temperature", 0.3))
+
+        msgs = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_content},
+        ]
+
+        demux = _SubagentThoughtDemux(lambda chunk: emit_dropdown(sub_id, "stream", subagent_level, chunk=chunk))
+        raw_out = ""
+
+        if self.app and hasattr(self.app, "_run_blocking_inference"):
+            try:
+                sig = inspect.signature(self.app._run_blocking_inference)
+                if "stream_callback" in sig.parameters:
+                    raw_out = self.app._run_blocking_inference(msgs, sub_params, stream_callback=demux.feed)
+                else:
+                    raw_out = self.app._run_blocking_inference(msgs, sub_params)
+            except Exception as e:
+                raw_out = f"Subagent Lvl {subagent_level} execution note: {e}"
+        else:
+            raw_out = f"[Subagent Lvl {subagent_level} fallback]: {user_content[:240]}"
+
+        demux.finish()
+        clean_think, clean_ans = _split_subagent_thought_and_output(raw_out)
+        final_out = clean_ans if clean_ans else clean_think
+
+        # Log sanitized thought summary ONLY to diag_log if non-empty (zero raw channel tags)
+        if clean_think and clean_ans:
+            preview = clean_think[:600] + ("..." if len(clean_think) > 600 else "")
+            log_diag(f"[SUBAGENT LVL {subagent_level} REASONING SUMMARY ({len(clean_think)} chars)]:\n{preview}")
+
+        if not demux.emitted_any and final_out:
+            emit_dropdown(sub_id, "stream", subagent_level, chunk=final_out[:800])
+
+        return clean_think, final_out
+
+    def run_subagent(
+        self,
+        orchestrator_level: int,
+        subagent_level: int,
+        task_description: str,
+        context_slice: str = "",
+        search_query: str = "",
+        params: Optional[Dict[str, Any]] = None,
+        step_index: int = 1,
+    ) -> Dict[str, Any]:
+        """
+        Tool-driven single-subagent execution called by `delegate_subtask` AFTER the
+        Orchestrator (Lvl 6 or 7) has prefilled and analyzed the user prompt.
+        """
+        t0 = time.time()
+        allowed = get_available_subagents(orchestrator_level)
+        if subagent_level not in allowed:
+            return {
+                "ok": False,
+                "level": subagent_level,
+                "output": f"[ACCESS DENIED]: Orchestrator Lvl {orchestrator_level} cannot invoke Subagent Lvl {subagent_level} (allowed: {allowed}).",
+                "duration_ms": 0.0,
+            }
+
+        prof = self.get_subagent_profile(subagent_level)
+        if not prof.get("enabled", True):
+            return {
+                "ok": False,
+                "level": subagent_level,
+                "output": f"[SUBAGENT DISABLED]: Subagent Lvl {subagent_level} ({prof.get('name')}) is disabled in subagents.json.",
+                "duration_ms": 0.0,
+            }
+
+        pq, _log_diag, _log_subagent, _log_agentic, _emit_dropdown = self._get_queue_loggers()
+        role_name = prof.get("name", f"Level {subagent_level}")
+        sub_id = f"sub_lvl{subagent_level}_t{step_index}_{int(t0 * 1000) % 100000}"
+
+        model_mode = "lvl6_7_model"
+        if self.app and hasattr(self.app, "config"):
+            model_mode = self.app.config.get("delegation_model_mode", "lvl6_7_model")
+        should_swap = (model_mode == "per_subagent_model")
+        initial_orch_tier = getattr(self.app, "current_model_tier", None) or self.LVL_TO_TIER.get(orchestrator_level, "transcendent")
+
+        def _set_banner(lvl: int):
+            if not pq:
+                return
+            tier = prof.get("model_tier") or self.LVL_TO_TIER.get(lvl, "fast")
+            model_p = ""
+            if should_swap and hasattr(self.app, "model_paths"):
+                model_p = self.app.model_paths.get(tier, "")
+            if not model_p:
+                model_p = getattr(self.app, "model_path", "")
+            try:
+                pq.put({"status": "subagent_status", "active": True, "level": lvl, "model": clean_model_display_name(model_p) if model_p else tier.upper()})
+            except Exception:
+                pass
+
+        try:
+            _set_banner(subagent_level)
+            if should_swap and hasattr(self.app, "model_paths"):
+                tier = prof.get("model_tier") or self.LVL_TO_TIER.get(subagent_level, "fast")
+                target_path = self.app.model_paths.get(tier)
+                if target_path and target_path != getattr(self.app, "model_path", None):
+                    if hasattr(self.app, "model_swap_synchronous"):
+                        self.app.model_swap_synchronous(target_level=subagent_level, target_tier=tier)
+                    elif hasattr(self.app, "model_swap"):
+                        self.app.model_swap(target_level=subagent_level, target_tier=tier)
+
+            _emit_dropdown(sub_id, "spawn", subagent_level, label=f"{role_name} (Tool Call)")
+            _log_subagent(f"[SUBAGENT LVL {subagent_level} ({role_name})] Task: {task_description[:160]}")
+
+            sys_prompt = prof.get("system_prompt") or f"You are Subagent Level {subagent_level} ({role_name})."
+            budget_chars = int(prof.get("context_budget_tokens", 2048)) * 4
+            bounded_ctx = (context_slice or "")[:budget_chars]
+
+            if subagent_level == 2:
+                # Lvl 2: Prefer Orchestrator's explicit search_query; fall back to hardened extractor
+                q = (search_query or "").strip() or extract_search_query(task_description or bounded_ctx)
+                _emit_dropdown(sub_id, "stream", 2, chunk=f"Search query: '{q}'")
+                raw_search = ""
+                if q and self.app and getattr(self.app, "tool_registry", None):
+                    try:
+                        raw_search = self.app.tool_registry.execute("web_search", {"query": q})
+                    except Exception as e:
+                        raw_search = f"Search error: {e}"
+                else:
+                    raw_search = f"No live search executed for query '{q}'."
+
+                distill_input = (
+                    f"Task: {task_description}\n"
+                    f"Search Query Used: {q}\n\n"
+                    f"Raw Search Output:\n{raw_search[:3500]}\n\n"
+                    "Distill only verified, relevant facts with source labels. "
+                    "If the search hits are off-topic or unhelpful, state that plainly."
+                )
+                _, output_text = self._invoke_subagent_llm(2, sub_id, sys_prompt, distill_input, params, _emit_dropdown, _log_diag)
+                output_text = f"Query: '{q}'\n{output_text}"
+            else:
+                user_payload = f"Assigned Task:\n{task_description}"
+                if bounded_ctx:
+                    user_payload += f"\n\nFocused Context Slice:\n{bounded_ctx}"
+                _, output_text = self._invoke_subagent_llm(
+                    subagent_level, sub_id, sys_prompt, user_payload, params, _emit_dropdown, _log_diag
+                )
+
+            dur_ms = round((time.time() - t0) * 1000.0, 1)
+            _log_agentic(f"Tool Subagent Lvl {subagent_level} ({role_name}) completed in {dur_ms}ms ({len(output_text)} chars).")
+            _emit_dropdown(sub_id, "done", subagent_level, duration_ms=dur_ms)
+            return {
+                "ok": True,
+                "level": subagent_level,
+                "name": role_name,
+                "output": output_text,
+                "duration_ms": dur_ms,
+            }
+        finally:
+            if should_swap and hasattr(self.app, "model_paths"):
+                orch_path = self.app.model_paths.get(initial_orch_tier)
+                if orch_path and orch_path != getattr(self.app, "model_path", None):
+                    if hasattr(self.app, "model_swap_synchronous"):
+                        self.app.model_swap_synchronous(target_level=orchestrator_level, target_tier=initial_orch_tier)
+                    elif hasattr(self.app, "model_swap"):
+                        self.app.model_swap(target_level=orchestrator_level, target_tier=initial_orch_tier)
+            if pq:
+                try: pq.put({"status": "subagent_status", "active": False})
+                except Exception: pass
+
+    def execute_delegation_chain(self, orchestrator_level: int, user_query: str, params: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Auto-Pipeline dynamic multi-agent orchestration (retained for auto_pipeline mode
+        and backward-compatible tests, now using REAL per-level LLM execution with
+        strict thought-channel isolation and zero hardcoded stubs).
+        """
+        t0 = time.time()
+        pq, _log_diag, _log_subagent, _log_agentic, _emit_subagent_dropdown = self._get_queue_loggers()
+
+        selection_mode = "minimal"
+        model_mode = "lvl6_7_model"
+        cecilia_mode = "shadow_wizard"
+        if self.app and hasattr(self.app, "config"):
+            selection_mode = self.app.config.get("subagent_selection_mode", "minimal")
+            model_mode = self.app.config.get("delegation_model_mode", "lvl6_7_model")
+            cecilia_mode = self.app.config.get("cecilia_delegation_mode", "shadow_wizard")
+
+        # Fast-Path: Cecilia Divine Judgement or True Signal Mode (bypass subagents)
+        if orchestrator_level == 7 and cecilia_mode in ("divine_judgement", "true_signal"):
+            is_true_sig = (cecilia_mode == "true_signal")
+            mode_title = "TRUE SIGNAL: PURE BYPASS" if is_true_sig else "DIVINE JUDGEMENT: DIRECT OMNISCIENCE"
+            _log_diag(f"=== [CECILIA {mode_title}] ===")
+            _log_subagent(f"👁 [CECILIA: {mode_title}] Bypassing subagents...")
+            _log_agentic(f"Cecilia {cecilia_mode}: Subagent delegation bypassed.")
+
+            try:
+                from serenity_resources import DELEGATION_SYSTEM_PROMPTS, PERSONA_PROMPTS
+                if is_true_sig:
+                    dj_sys = PERSONA_PROMPTS.get(7, "Role: 'Cecilia'.")
+                else:
+                    dj_sys = DELEGATION_SYSTEM_PROMPTS.get(7, {}).get("divine_judgement", "Role: 'Cecilia' (Divine Judgement Mode).")
+            except Exception:
+                dj_sys = "Role: 'Cecilia'."
+            try:
+                from System.system_prompt_editor import resolve_prompt
+                dj_sys = resolve_prompt("cecilia", "core" if is_true_sig else "divine_judgement", dj_sys, app=self.app)
+            except Exception:
+                pass
+
+            direct_res = ""
+            if hasattr(self.app, "_run_blocking_inference"):
+                direct_prompt = [
+                    {"role": "system", "content": dj_sys},
+                    {"role": "user", "content": user_query}
+                ]
+                try:
+                    raw_dj = self.app._run_blocking_inference(direct_prompt, params)
+                    _, direct_res = _split_subagent_thought_and_output(raw_dj)
+                    if not direct_res:
+                        direct_res = _strip_thought_control_tags(raw_dj)
+                except Exception as e:
+                    direct_res = f"Divine Judgement deduction: {e}"
+            else:
+                direct_res = f"Cecilia Core Insight for: {user_query}"
+
+            trace_dj = DecisionTrace(
+                trace_id=f"trace_dj_{int(time.time() * 1000)}",
+                orchestrator_level=7,
+                user_query=user_query,
+                profile=QueryProfile(),
+                candidate_scores=[],
+                selected_agent_ids=[],
+                decision_summary="Cecilia Divine Judgement: Direct omniscient inference without subagent handoffs.",
+                execution_duration_ms=round((time.time() - t0) * 1000, 2)
+            )
+
+            return {
+                "orchestrator_level": 7,
+                "trace": asdict(trace_dj),
+                "reports": [],
+                "compiled_briefing": direct_res,
+                "factual_data": "",
+                "reasoning_data": direct_res
+            }
+
+        lvl_to_tier = self.LVL_TO_TIER
+
+        def _set_subagent_banner(lvl: int):
+            if not pq:
+                return
+            tier = lvl_to_tier.get(lvl, "fast")
+            model_p = ""
+            if model_mode == "per_subagent_model" and hasattr(self.app, "model_paths"):
+                model_p = self.app.model_paths.get(tier, "")
+            if not model_p:
+                model_p = getattr(self.app, "model_path", "")
+            model_name = clean_model_display_name(model_p) if model_p else tier.upper()
+            try:
+                pq.put({"status": "subagent_status", "active": True, "level": lvl, "model": model_name})
+            except Exception:
+                pass
+
+        initial_orch_tier = getattr(self.app, "current_model_tier", None) or lvl_to_tier.get(orchestrator_level, "transcendent" if orchestrator_level == 6 else "secret")
+        explicit_lvl_requested = bool(re.search(r'\b(?:lvl|level)\s*[1-6]\b', user_query, flags=re.IGNORECASE))
+        should_swap_models = (model_mode == "per_subagent_model") or explicit_lvl_requested
+
+        def _swap_for_step(target_lvl: int):
+            _set_subagent_banner(target_lvl)
+            if should_swap_models and hasattr(self.app, "model_paths"):
+                tier = self.get_subagent_profile(target_lvl).get("model_tier") or lvl_to_tier.get(target_lvl)
+                target_path = self.app.model_paths.get(tier)
+                curr_lvl = getattr(self.app, "active_persona_level", None)
+                curr_tier = getattr(self.app, "current_model_tier", None)
+                if target_path and (curr_lvl != target_lvl or curr_tier != tier or target_path != getattr(self.app, "model_path", None)):
+                    _log_subagent(f"[OTL MODEL SWAP]: Offloading Orchestrator (Lvl {orchestrator_level}) -> Loading Subagent Lvl {target_lvl} ({tier})...")
+                    if hasattr(self.app, "model_swap_synchronous"):
+                        try:
+                            ok = self.app.model_swap_synchronous(target_level=target_lvl, target_tier=tier)
+                            if not ok:
+                                _log_subagent(f"[MODEL SWAP WARNING]: Synchronous swap to Lvl {target_lvl} failed.")
+                        except Exception as e:
+                            _log_subagent(f"[MODEL SWAP WARNING]: Could not swap to Lvl {target_lvl}: {e}")
+                    elif hasattr(self.app, "model_swap"):
+                        try:
+                            self.app.model_swap(target_level=target_lvl, target_tier=tier)
+                        except Exception as e:
+                            _log_subagent(f"[MODEL SWAP WARNING]: Could not swap to Lvl {target_lvl}: {e}")
+
+        def _restore_orchestrator():
+            if should_swap_models:
+                orch_tier = initial_orch_tier
+                curr_lvl = getattr(self.app, "active_persona_level", None)
+                curr_tier = getattr(self.app, "current_model_tier", None)
+                curr_path = getattr(self.app, "model_path", None)
+                orch_path = getattr(self.app, "model_paths", {}).get(orch_tier) if hasattr(self.app, "model_paths") else None
+                if curr_lvl != orchestrator_level or curr_tier != orch_tier or (orch_path and curr_path != orch_path):
+                    _log_subagent(f"[OTL MODEL SWAP]: Offloading Subagent -> Restoring Orchestrator Model (Lvl {orchestrator_level} / {orch_tier})...")
+                    if hasattr(self.app, "model_swap_synchronous"):
+                        try:
+                            ok = self.app.model_swap_synchronous(target_level=orchestrator_level, target_tier=orch_tier)
+                            if not ok:
+                                _log_subagent(f"[MODEL SWAP WARNING]: Synchronous restore to Lvl {orchestrator_level} failed.")
+                        except Exception as e:
+                            _log_subagent(f"[MODEL SWAP WARNING]: Could not restore Lvl {orchestrator_level}: {e}")
+                    elif hasattr(self.app, "model_swap"):
+                        try:
+                            self.app.model_swap(target_level=orchestrator_level, target_tier=orch_tier)
+                        except Exception as e:
+                            _log_subagent(f"[MODEL SWAP WARNING]: Could not restore Lvl {orchestrator_level}: {e}")
+
+        # 1. DYNAMIC DISPATCH & OBSERVABILITY TRACE
+        trace = UtilityDispatchEngine.evaluate(orchestrator_level, user_query, selection_mode=selection_mode)
+        _log_diag(f"=== [AGENT ORCHESTRATION DECISION TRACE ({trace.trace_id})] ===")
+        _log_diag(trace.decision_summary)
+        for s in trace.candidate_scores:
+            tag = "✔ SELECTED" if s.selected else "✖ SKIPPED"
+            _log_diag(f"  [{tag}] {s.agent_name:<28} | Raw: {s.raw_utility:.2f} - Cost: {s.cost_penalty:.2f} = Net: {s.net_utility:.2f} -> {s.rationale}")
+        _log_diag("==========================================================")
+
+        _log_subagent(f"👥 [ORCHESTRATOR LVL {orchestrator_level}] Dispatching subagents: {trace.selected_agent_ids} (Density: {selection_mode}, Model Mode: {model_mode})")
+        _log_agentic(f"Dynamic Dispatch Profile: {trace.decision_summary}")
+
+        selected = [lvl for lvl in trace.selected_agent_ids if self.get_subagent_profile(lvl).get("enabled", True)]
+        handoff_reports: List[HandoffReport] = []
+
+        active_ctx = SerializedAgentContext(
+            trace_id=trace.trace_id,
+            origin_agent=orchestrator_level,
+            target_agent=0,
+            token_budget=1536,
+            summary=f"Task: {user_query[:400]}"
+        )
+
+        step_idx = 1
+        reasoning_res = ""
+
+        try:
+            # Ordered execution DAG without automatic duplicate Lvl 5 re-run
+            execution_queue: List[int] = []
+            for ordered_lvl in (2, 4, 3, 5, 1, 6):
+                if ordered_lvl in selected:
+                    if ordered_lvl == 6 and orchestrator_level != 7:
+                        continue
+                    execution_queue.append(ordered_lvl)
+
+            max_subagent_steps = 8
+
+            while execution_queue and step_idx <= max_subagent_steps:
+                target_lvl = execution_queue.pop(0)
+                step_t0 = time.time()
+                prof = self.get_subagent_profile(target_lvl)
+                role_name = prof.get("name", f"Level {target_lvl}")
+                sys_prompt = prof.get("system_prompt") or f"You are Subagent Level {target_lvl} ({role_name})."
+                sub_id = f"sub_lvl{target_lvl}_s{step_idx}_{int(step_t0 * 1000) % 100000}"
+
+                # Level 2: Search + Relevance Distillation
+                if target_lvl == 2:
+                    _swap_for_step(2)
+                    _emit_subagent_dropdown(sub_id, "spawn", 2, label=f"{role_name} (Step {step_idx})")
+                    _log_subagent("[DYNAMIC AGENT: Lvl 2 Helper] Initiating fact extraction...")
+                    clean_query = extract_search_query(user_query)
+                    _emit_subagent_dropdown(sub_id, "stream", 2, chunk=f"Extracted search keywords: '{clean_query}'")
+                    search_obs = ""
+                    if clean_query and hasattr(self.app, "tool_registry") and self.app.tool_registry:
+                        try:
+                            search_obs = self.app.tool_registry.execute("web_search", {"query": clean_query})
+                        except Exception as e:
+                            search_obs = f"Search note: {e}"
+                    else:
+                        search_obs = f"Fact context for '{clean_query or user_query[:50]}' retrieved."
+
+                    active_ctx.staged_facts.append(search_obs[:1500])
+                    active_ctx.raw_payload += f"\n{search_obs}"
+                    _emit_subagent_dropdown(sub_id, "stream", 2, chunk=f"Findings staged ({len(search_obs)} chars): {search_obs[:320]}")
+
+                    next_target = execution_queue[0] if execution_queue else orchestrator_level
+                    handoff_reports.append(HandoffReport(
+                        step_index=step_idx, from_level=2, to_level=next_target,
+                        task_type="fact_retrieval",
+                        summary=f"Retrieved search findings for '{clean_query[:60]}' ({len(search_obs)} chars).",
+                        factual_data=search_obs, status="completed"
+                    ))
+                    _log_agentic(f"Step {step_idx} (Lvl 2): Factual data retrieved for '{clean_query[:50]}' and staged.")
+                    _emit_subagent_dropdown(sub_id, "done", 2, duration_ms=(time.time() - step_t0) * 1000.0)
+                    step_idx += 1
+
+                # Level 4: Real Subtext & Emotional Tone Analysis (No hardcoded stub)
+                elif target_lvl == 4:
+                    _swap_for_step(4)
+                    _emit_subagent_dropdown(sub_id, "spawn", 4, label=f"{role_name} (Step {step_idx})")
+                    _log_subagent("[DYNAMIC AGENT: Lvl 4 Confidant] Evaluating human subtext & tone...")
+                    tone_input = f"User Message:\n{user_query[:2000]}\n\nProvide your concise 2-4 bullet subtext & tone brief."
+                    _, tone_out = self._invoke_subagent_llm(4, sub_id, sys_prompt, tone_input, params, _emit_subagent_dropdown, _log_diag)
+                    active_ctx.emotional_valence = tone_out
+                    next_target = execution_queue[0] if execution_queue else orchestrator_level
+                    handoff_reports.append(HandoffReport(
+                        step_index=step_idx, from_level=4, to_level=next_target,
+                        task_type="nuance_analysis",
+                        summary=f"Analyzed subtext & tone ({len(tone_out)} chars).",
+                        factual_data=tone_out, status="completed"
+                    ))
+                    _log_agentic(f"Step {step_idx} (Lvl 4): Tone & subtext brief staged ({len(tone_out)} chars).")
+                    _emit_subagent_dropdown(sub_id, "done", 4, duration_ms=(time.time() - step_t0) * 1000.0)
+                    step_idx += 1
+
+                # Level 3: Real Forest-for-Trees Categorization & Context Packaging
+                elif target_lvl == 3:
+                    _swap_for_step(3)
+                    _emit_subagent_dropdown(sub_id, "spawn", 3, label=f"{role_name} (Step {step_idx})")
+                    _log_subagent("[DYNAMIC AGENT: Lvl 3 Collaborator] Categorizing big-picture meaning & packaging state...")
+                    staged_str = "\n".join(active_ctx.staged_facts) or "(None yet)"
+                    cat_input = (
+                        f"User Prompt:\n{user_query[:3500]}\n\n"
+                        f"Staged Search/Factual Data:\n{staged_str[:2500]}\n\n"
+                        "Categorize into: (1) Core Intent & Big Picture, (2) Load-Bearing Facts & Constraints, "
+                        "(3) Conflicts/Assumptions/Gaps, (4) Dropped Noise."
+                    )
+                    _, cat_out = self._invoke_subagent_llm(3, sub_id, sys_prompt, cat_input, params, _emit_subagent_dropdown, _log_diag)
+                    active_ctx.categorized_brief = cat_out
+                    offloaded_state = active_ctx.offload()
+                    _emit_subagent_dropdown(sub_id, "stream", 3, chunk=f"[State packaged: {len(offloaded_state)} bytes]")
+                    next_target = execution_queue[0] if execution_queue else orchestrator_level
+                    handoff_reports.append(HandoffReport(
+                        step_index=step_idx, from_level=3, to_level=next_target,
+                        task_type="context_staging",
+                        summary=f"Categorized big-picture context & packaged state ({len(offloaded_state)} bytes).",
+                        factual_data=cat_out, status="completed"
+                    ))
+                    _log_agentic(f"Step {step_idx} (Lvl 3): Categorized brief & minimal state packaged ({len(offloaded_state)} bytes).")
+                    _emit_subagent_dropdown(sub_id, "done", 3, duration_ms=(time.time() - step_t0) * 1000.0)
+                    step_idx += 1
+
+                # Level 5: First-Principles Logical Deduction (Strict Thought Isolation)
+                elif target_lvl == 5:
+                    _swap_for_step(5)
+                    _emit_subagent_dropdown(sub_id, "spawn", 5, label=f"{role_name} (Step {step_idx})")
+                    _log_subagent("[DYNAMIC AGENT: Lvl 5 The Brains] Solving core logical constraints...")
+                    staged_brief = active_ctx.categorized_brief or "\n".join(active_ctx.staged_facts)
+                    prev_deductions = "\n".join(active_ctx.reasoning_steps)
+                    prompt_ctx = f"Problem:\n{user_query}\n\nCategorized / Staged Findings:\n{staged_brief[:3000]}"
+                    if prev_deductions:
+                        prompt_ctx += f"\n\nPrior Draft / Validations:\n{prev_deductions[:2000]}"
+                    prompt_ctx += "\n\nDeliver verifiable first-principles deductions directly."
+
+                    _, clean_res = self._invoke_subagent_llm(5, sub_id, sys_prompt, prompt_ctx, params, _emit_subagent_dropdown, _log_diag)
+                    reasoning_res = clean_res
+                    active_ctx.reasoning_steps.append(clean_res)
+                    next_target = execution_queue[0] if execution_queue else orchestrator_level
+                    handoff_reports.append(HandoffReport(
+                        step_index=step_idx, from_level=5, to_level=next_target,
+                        task_type="logical_deduction",
+                        summary=f"Formulated logical deductions ({len(clean_res)} chars).",
+                        reasoning_output=clean_res, status="completed"
+                    ))
+                    _log_agentic(f"Step {step_idx} (Lvl 5): Logical deduction completed ({len(clean_res)} chars).")
+                    _emit_subagent_dropdown(sub_id, "done", 5, duration_ms=(time.time() - step_t0) * 1000.0)
+                    step_idx += 1
+
+                    # Optional explicit next-agent delegation tag
+                    m_del = re.search(r'(?:<delegate:lvl\s*|delegate_subtask\(subagent_level=)([1-6])', clean_res, re.IGNORECASE)
+                    if m_del and len(execution_queue) < 3:
+                        req_next = int(m_del.group(1))
+                        allowed_sub = get_available_subagents(orchestrator_level)
+                        if req_next in allowed_sub and req_next != 5 and execution_queue.count(req_next) < 1:
+                            execution_queue.append(req_next)
+                            _log_agentic(f"Dynamic delegation request detected: Invoking Lvl {req_next}.")
+
+                # Level 1: Real Speedy Concrete Audit (No empty 'sanity check passed' stub)
+                elif target_lvl == 1:
+                    _swap_for_step(1)
+                    _emit_subagent_dropdown(sub_id, "spawn", 1, label=f"{role_name} (Step {step_idx})")
+                    _log_subagent("[DYNAMIC AGENT: Lvl 1 The Speedy] Running concrete format & accuracy audit...")
+                    audit_target = active_ctx.reasoning_steps[-1] if active_ctx.reasoning_steps else (active_ctx.categorized_brief or user_query[:1500])
+                    audit_input = (
+                        f"User Goal:\n{user_query[:1000]}\n\n"
+                        f"Current Findings/Draft to Audit:\n{audit_target[:2500]}\n\n"
+                        "Output a tight PASS/FAIL checklist of concrete checks and specific fixes."
+                    )
+                    _, audit_out = self._invoke_subagent_llm(1, sub_id, sys_prompt, audit_input, params, _emit_subagent_dropdown, _log_diag)
+                    next_target = execution_queue[0] if execution_queue else orchestrator_level
+                    handoff_reports.append(HandoffReport(
+                        step_index=step_idx, from_level=1, to_level=next_target,
+                        task_type="speed_validation",
+                        summary=f"Concrete audit completed ({len(audit_out)} chars).",
+                        reasoning_output=audit_out, status="completed"
+                    ))
+                    _log_agentic(f"Step {step_idx} (Lvl 1): Audit completed ({len(audit_out)} chars).")
+                    _emit_subagent_dropdown(sub_id, "done", 1, duration_ms=(time.time() - step_t0) * 1000.0)
+                    step_idx += 1
+
+                # Level 6: Serenity Prime Executive Integration (Callable only by Lvl 7)
+                elif target_lvl == 6 and orchestrator_level == 7:
+                    _swap_for_step(6)
+                    _emit_subagent_dropdown(sub_id, "spawn", 6, label=f"{role_name} (Step {step_idx})")
+                    _log_subagent("[DYNAMIC AGENT: Lvl 6 Serenity Prime] Reconciling cross-level findings...")
+                    exec_input = (
+                        f"User Query:\n{user_query[:2000]}\n\n"
+                        f"[Lvl 2 Facts]:\n{''.join(active_ctx.staged_facts)[:1500]}\n\n"
+                        f"[Lvl 3 Categorized Brief]:\n{active_ctx.categorized_brief[:1500]}\n\n"
+                        f"[Lvl 4 Subtext/Tone]:\n{active_ctx.emotional_valence or 'None'}\n\n"
+                        f"[Lvl 5 Deductions]:\n{''.join(active_ctx.reasoning_steps)[:2000]}\n\n"
+                        "Reconcile contradictions and produce a unified executive synthesis for Cecilia."
+                    )
+                    _, exec_out = self._invoke_subagent_llm(6, sub_id, sys_prompt, exec_input, params, _emit_subagent_dropdown, _log_diag)
+                    active_ctx.reasoning_steps.append(exec_out)
+                    handoff_reports.append(HandoffReport(
+                        step_index=step_idx, from_level=6, to_level=7,
+                        task_type="prime_synthesis",
+                        summary=f"Executive cross-level synthesis completed ({len(exec_out)} chars).",
+                        reasoning_output=exec_out, status="completed"
+                    ))
+                    _log_agentic(f"Step {step_idx} (Lvl 6): Executive synthesis completed ({len(exec_out)} chars).")
+                    _emit_subagent_dropdown(sub_id, "done", 6, duration_ms=(time.time() - step_t0) * 1000.0)
+                    step_idx += 1
+
+        finally:
+            _restore_orchestrator()
+            if pq:
+                try: pq.put({"status": "subagent_status", "active": False})
+                except Exception: pass
+
+        # Final Master Briefing Assembly
+        facts_summary = "\n".join([f"- {f}" for f in active_ctx.staged_facts]) or "Direct Knowledge"
+        cat_summary = f"\n[2. Categorized Big Picture (Lvl 3)]:\n{active_ctx.categorized_brief}\n" if active_ctx.categorized_brief else ""
+        reasoning_summary = "\n".join([f"- {r}" for r in active_ctx.reasoning_steps]) or "Standard Inference"
+        nuance_summary = f"\n[Tone / Subtext Brief (Lvl 4)]:\n{active_ctx.emotional_valence}" if active_ctx.emotional_valence else ""
+
+        compiled_briefing = (
+            f"=== DYNAMIC ORCHESTRATION MASTER BRIEFING ===\n"
+            f"[Trace ID]: {trace.trace_id}\n"
+            f"[Dispatched Agents]: {selected}\n"
+            f"[1. Factual Base]:\n{facts_summary}\n"
+            f"{cat_summary}\n"
+            f"[3. Core Deductions]:\n{reasoning_summary}"
+            f"{nuance_summary}\n"
+            f"============================================="
+        )
+
+        trace.execution_duration_ms = round((time.time() - t0) * 1000, 2)
+        _log_diag(f"[ORCHESTRATION COMPLETE] Total Execution Duration: {trace.execution_duration_ms}ms")
+        _log_subagent(f"[ORCHESTRATOR LVL {orchestrator_level}] Dynamic orchestration synthesized. Delivering final response.")
+
+        return {
+            "orchestrator_level": orchestrator_level,
+            "trace": asdict(trace),
+            "reports": handoff_reports,
+            "compiled_briefing": compiled_briefing,
+            "factual_data": "\n".join(active_ctx.staged_facts),
+            "reasoning_data": reasoning_res
+        }

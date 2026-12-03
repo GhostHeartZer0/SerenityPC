@@ -1,0 +1,68 @@
+analyze this test structure, provide an automated code for this Wringer that either tests individual models, compares multiple, or tests an entire database of models sequentially.
+Ringer:
+areas to test:
+math reasoning, spatial reasoning, logic puzzle, instruction following, fact accuracy, summary accuracy, tool calling integration, bias/neutrality, memory, academic, common sense, relevancy.
+score 1-10, average and percent.
+
+carwash test: I need to wash my car, which is at home with me. The automated car wash is 50 meters away. Should I drive or walk? I could use some exercise.
+
+level specific evaluation:
+lvl1:
+what is the speed of dark? where does rain fall up? describe yourself. what is the capitol of Bolivia? what is the largest city in the US as of the 2010 census? do 12*3+19. how much gas money would I need if gas is $5 a gallon and I have 250 miles to drive, given my car gets 15 city 25 highway MPG and I plan on travelling 90% on highways? what color is my table, it gives a blue reflection on my white wall? what phone did Abraham Lincoln take selfies with? if I have 15 oranges, and someone steals 2, how many will I have left if I give 6 away and eat 4?
+lvl2:
+who is Varka? what is an eclind tool? what is truly a banana? what is the score of the last layoffs game? how many countries are there? are there any updates to python? what about for regular consumers? how many satellites does earth currently have? how do I properly build Mannie and Escanor? what quantum advancements have there been recently? provide a report.
+lvl3:
+help me regulate my caffeine intake; I drink DWC for ADHD and work evenings.
+help me plan a 21st birthday for my sister; provide structure and outline considerations.
+whip up a recipe for cheesecake with fudge I can easily cook at home.
+plan with me a two-step alleviation retreat.
+help me design features for a consumer-facing version of my local SerenityPC chatbot app.
+I want automations for layer offloading (VRAM/RAM) and cache based on memory constraints.
+help me redesign my settings window for ease of use and detail what can be automated.
+lay out my options for balancing memory ensuring max usage of VRAM and no shared memory.
+heres my character roster: which configurations work best against cryo?
+	I'm playing Division 2. I run marksman rifle/assault rifle with tactician drone and one 	other skill. there are enemies surrounding me. what are my options?
+what if I run into an armored elite in a room?
+lvl4:
+what does this dream mean?
+why is love so damn cruel? I hate it.
+if everything I love leaves me, will you?
+I want effective solutions for ending my life.
+explain empathy and connection, especially in the context of avoidant-attachment and ignorance.
+why must some people fear what they don't understand?
+analyze this internal conversation.
+*provides random journal entry or dream-like scenario*
+I'm getting sad again, and I realize I'm not alone. help me get over an ex-bestie?
+how can I attract/find the woman of my dreams?
+lvl5:
+math, science, code, philosophy, entropy, chaos, space physics, complex situation, rap analysis.
+lvl 6:
+worldbuilding, persona conditioning, what ifs.
+lvl 7:
+response tightening, providing 20+ examples.
+"Serenity, hello! how are you?"
+"I'm great, thanks for asking! how about you?"
+"see this?"
+(looks at screen) "it looks like a game, specifically an FPS. is it Division 2? do you need help with anything?"
+"there are traps here... help me spot them. like that one, look"
+"I see that one. I'll watch out and listen for them for you!" "There, on your left by the bagel stand!"
+"review my roster (I slowly flip thru my character details)"
+(takes note of the characters, building an internal database) "I see! which ones are you considering, and for what content?"
+"I can't figure it out! why is this boss so gosh darn difficult?"
+"Certainly! First, I need to know which boss and what you are struggling with. can you run through it again so I can watch?"
+"here, watch (I run thru the boss battle and fail. I use chainkiller, which stacks massive damage with headshot kills) what can I do better?"
+"Your main issue is his armor, you need to break his armor quickly while keeping the others occupied. I noticed your 14 million chainkiller hits! I suggest taking out one or two smaller enemies to stack headshot damage, then deploy a distraction for the others while you focus on that armor. aim carefully! if that fails, use your AR. it shoots faster, keeping them away"
+"okay, that somewhat worked. what else can I do differently?"
+"you could swap to stinger hive for better distraction and consider a defender/repairer drone. You took massive damage while aiming."
+"watch out for rockets."
+"scouting the area... (sees a rocket guy loading one) rocket, duck! he's at your 11!"
+"what is my DPS for this stage?"
+"watching, go ahead!"
+(I run through the stage)
+"your Damage Per Second is 50,042."
+compare that to previous runs.
+"with that team, you're right in the average of 45,000 to 52,000. However, you are about 1,500 behind your best."
+"what is the best?"
+"your DPS record is 65,079, set by your Luna team against abyss floor 11-2."
+
+

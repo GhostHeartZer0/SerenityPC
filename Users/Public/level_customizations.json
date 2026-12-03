@@ -1,0 +1,58 @@
+{
+  "schema_version": "2.2",
+  "standard_levels": {},
+  "cecilia_override": {
+    "enabled": false,
+    "prompt_mode": "append",
+    "custom_system_prompt": ""
+  },
+  "research_roles": {
+    "auditor": {
+      "display_name": "Literature & Citation Auditor",
+      "system_prompt": "Ground every mathematical claim in verified complexity theory theorems, Mathlib4 modules, or local ZIM/FTS5/arXiv sources. Tag every non-trivial lemma with an explicit citation (arXiv:..., ECCC:..., DOI:..., Mathlib..., or ZIM:...). Reject uncited claims.",
+      "temperature": 0.25,
+      "top_p": 0.9,
+      "max_tokens": 2048,
+      "overfill_mode": "wrapup",
+      "required_tier": 0
+    },
+    "adversary": {
+      "display_name": "Complexity Barrier Adversary (Anti-Docility)",
+      "system_prompt": "You are a ruthless, unsparing falsification engine auditing proposed complexity-theory sub-lemmas. Test strictly against known barriers: (1) Relativization (Baker-Gill-Solovay 1975), (2) Natural Proofs (Razborov-Rudich 1997), (3) Algebrization (Aaronson-Wigderson 2009), and missing edge cases or circular hypotheses. Begin your first line strictly with `PASS:` or `KILL:`.",
+      "temperature": 0.22,
+      "top_p": 0.85,
+      "max_tokens": 2048,
+      "overfill_mode": "respond",
+      "required_tier": 0
+    },
+    "prover": {
+      "display_name": "Lean 4 Formalist (Positive Tactic Framing)",
+      "system_prompt": "Translate the approved mathematical sub-lemma into complete, self-contained Lean 4 code inside a single ```lean4 fenced block. Close every theorem goal cleanly using Mathlib4 lemmas and valid tactics (`simp`, `omega`, `linarith`, `ring`, `exact`, `apply`, `cases`, `induction`, `decide`). Fix compiler diagnostics directly from the Lean trace.",
+      "temperature": 0.2,
+      "top_p": 0.85,
+      "max_tokens": 4096,
+      "overfill_mode": "autocont",
+      "required_tier": 2
+    },
+    "synthesizer": {
+      "display_name": "Meta-Synthesizer (5-Bucket Digest)",
+      "system_prompt": "Compress the cycle's verified results, Lean diagnostics, and killed barrier paths into exactly 5 sections: Directives, Proven Lemmas, Dead Ends, Active Lean State, and Next Concrete Sub-Lemma.",
+      "temperature": 0.4,
+      "top_p": 0.9,
+      "max_tokens": 2048,
+      "overfill_mode": "wrapup",
+      "required_tier": 3
+    }
+  },
+  "custom_research_presets": {
+    "environment_familiarization": {
+      "title": "Environment Familiarization",
+      "goal_guidance": "Conduct an audit of your abilities and reach, familiarizing yourself with this Interface and its surroundings. Report any issues, interesting findings, or anything else of note.",
+      "require_lean": false,
+      "require_barriers": false,
+      "use_adversary": true,
+      "long_form_deep_dive": true,
+      "max_cycles": 16
+    }
+  }
+}

@@ -1,0 +1,15 @@
+{
+    "qvsce.mcpServer.port": 8443,
+    "python.testing.unittestArgs": [
+        "-v",
+        "-s",
+        "./System",
+        "-p",
+        "test_*.py"
+    ],
+    "python.testing.pytestEnabled": true,
+    "python.testing.unittestEnabled": false,
+    "python.testing.pytestArgs": [
+        "System"
+    ]
+}

@@ -1,0 +1,48 @@
+# CODENAME W A I A
+
+- Update wringer.py to allow mass instead of 1by1.
+fix wringer custom test leaderboard leak
+
+- [ ] Human verification (v1.10.0-envM): Open Settings -> `Security, Users & P2P` (Tab 5) to verify relocated P2P Courier & Cecilia P2P Gatekeeper controls, and Settings -> `Agents & Deep Cook` (Tab 3) to verify unified `System Prompt Editor` + `Autonomous Research` / `Research Subagent Roles` + 3-mode Cecilia (`true_signal`) + live Inkling-2 `<|content_thinking|>` separation.
+- [x] Cleaned up leaked `Users/MagicMock*` test dirs and hardened `SerenityEnvResolver.get_active_username` against mock objects.
+
+- [x] Reconstructed 420M BF16 HF safetensors (`S:/LLM/M Data/Training_Isolated/gemma-3.1-420M-GHZdoctored-genshin`), wired multi-root vault-aware `TurboVecIndex` (`S:/LLM/M Data`) + `FluffTrimmer` fallback, expanded Wringer `lvl5`-`lvl7` + `run_fluff_erosion_pass`, and verified pytest (`15 passed`).
+- [ ] Human verification / Follow-up: Live `fluff_trim_420m` Runs #1-#3 forged standalone `.lora.gguf` (`save_layernorms=False`, `0` thought leaks, Run #3 `overall +1.01`, `fluff_probes +5.085`), but `WringerGate` auto-rejected promotion on remaining `lvl3 (-2.0)` / `lvl4 (-0.5)` deltas; inspect `Training Station/GGUForge/fluff_trim_420m_20261127_115054/` and tune replay ratio or judge sample count if promoting to `Training Station/GGUForge/fluff_trim_420m/fluff_trim_420m.lora.gguf`, then optionally set `fluff_trim_endpoint` in `System/config.json`.
+- [ ] Human verification (v1.9.1): Test Archive `🧹 Condense` + `📄 Original` / `✨ Condensed` swap toggle, `Trim Oversight Queue` (`Diff?`, Approve/Re-Trim/Reject), and Settings -> Inference (`Serenity Trim Oversight`, `Cecilia Hybrid Affect`, `KV Trim Oversight (Opt-in)`, `Save Pending Queue on Exit`).
+- [x] Cleanup: ~60 leaked `Users/MagicMock namemockget_active_username id*` test dirs in `Environment M/Users/` (cleaned + guarded in `serenity_mail_courier.py`).
+- [x] Auto-verified & purged `session_20261125_193541` raw MP4/WAV/JPEG (`1,715.45 MB` freed -> `28.8 KB` compact receipt + 39 clean QA kept).
+- [ ] Human verification: Test multi-step chained tool calls (`list_directory` -> `read_file` -> `write_file`/`lean4_verify`) against a live loaded GGUF model to tune `max_tool_hesitation_nudges` (default `2`) if desired.
+- [ ] Human verification: Open SerenityPC Settings -> Tab 3 (`Agents`) & Quick Settings (`Autonomy & Research`) to visually verify Levels 1-6 customizer, separate Cecilia (Lvl 7) lock toggle (off by default), Access Tiers 0-4, `+ New Custom` long-form deep-dive presets, Per-Role Tier selectors, and live `/research start` + `Pause & Steer` + `Hard Abort` + Deep Cook active header / top-bar stage updates + mandatory tool gate / `exact_circuit_sandbox` ($n \le 5$, 0-indexed bitwise grammar) / 3-KILL `Bake` `HARD_RESET` (preserving `[PERSISTENT TOOL & SYNTAX LEDGER]`) / post-reset Turn-1 `arxiv_eccc_fetch` + 2-turn `lean4_verify` gates with a loaded GGUF (`Gemma-4-26B-A4B` HAO or `Inkling-2-Mini`).
+- [ ] Optional: Place math/CS Kiwix `.zim` archives into `S:\Wikiwiki` or `S:\LLM\M Data\zim` if offline encyclopedia lookup beyond `S:\LLM\M Data\research_knowledge_fts5.db` is desired.
+- [ ] Optional: Verify heavier analyzer candidates (`gemma-4-12b-qat`, `gemma-4-26b-a4b-doctored`) via `[Verify]` button in Gamerenity UI if deep 12B/26B chapter passes desired (`lfm3-omni-2b-slerp`, `gemma-4-e2b-doctored`, `gemma-4-e2b-qat`, and `gemma-4-e4b-doctored` already verified `[✓]`).
+- [ ] Human verification: Relaunch `Gamerenity` (`C:\Users\ccrg6\Desktop\Gamerenity.lnk`) to load new Analyzer selector + `[Verify]`, `[GC]`, and `Auto-Verifier` delayed raw-media purge controls; in `Model & Distill`, uncheck `Dry Run` before clicking `Train / Improve Model` for real GPU QLoRA+GGUF training.
+- [ ] Close running SerenityPC app so locked `llama.dll` and `mtmd.dll` in `llama-cpp-python-src\llama_cpp\lib\` can be replaced with the newly patched `inkling2_loop` offload build from `llama-cpp-python-src\vendor\llama.cpp\build\bin\` (already copied to `.venv\Lib\site-packages\llama_cpp\lib\`).
+- [ ] Human verification: Test `S:\LLM\Ink2\Inkling-2-Mini-UD-Q4_K_XL.gguf` (`Mainline_Support` `inkling2_loop`) + `mmproj-BF16.gguf` with partial GPU offload (e.g. 2-5 layers on 6GB RTX 3050) and live thought/response separation inside SerenityPC.
+- [x] Close running SerenityPC app so locked DLLs in `llama-cpp-python-src\llama_cpp\lib` can be replaced with new build from `llama-cpp-python-src\vendor\llama.cpp\build\bin\`.
+- [x] Verified ricursive model load via llama_cpp in Python without error.
+- [x] Rebalance `cand2_6x2_game_role` MoE categories (`norm_entropy=1.0`, `0` dead experts), sweep lore/procedural trivia into `gamerenity_fts5.db` (`4,096` matched), fix `420M` `modules_to_save` (`save_layernorms=False`, `5.6% -> 66.7%`), export `mmproj-LFM3-Omni-2B-Doctored.F16.gguf`, and benchmark System 1 (6/32) + System 2 (4/8) winning models.
+
+-Train models on kiwix lookup, keep conversation capability and maintain / improve logic flow, able to go more long form and do research. set a training plan.
+
+- [ ] Human verification: Test `LFM3-Omni-2B-Merged-SLERP.Q4_K_M.gguf` + `mmproj-LFM3-Omni-2B-Doctored.F16.gguf` live audio input/output (`--audio`) and real-game HUD screenshots inside SerenityVision / Gamerenity overlay, plus live simultaneous gameplay test on System 1 (`6/32` 420M GPU -> `gemma-4-E4B` CPU cascade) and System 2 (`4/8` `LFM3-Omni-2B-Merged-SLERP` `-ngl 8`).
+- [ ] Optional: Retrain `LFM3-Omni-2B-Doctored` separate Genshin & NMS checkpoints on the new mechanics-only + SerenityVision dataset (`save_layernorms=False`) and run 19/20 x3 graduation gate (`evaluate_graduation_streak`).
+- [ ] Run live `/recipe genshin gemma-3-270m-doctored 85%` in `Training Station/station_ui.py` if testing dense 270M recipe loop + `/monitor watch`.
+- [ ] Training Station Desired Level Count & Separated Wringer Overlay Editor (`benchmarks/training station/station_ui.py`, `benchmarks/training station/crucible/test_bank_builder.py`, `benchmarks/training station/Station.py`, `benchmarks/wringer/Wringer.py`):
+- [ ] Expansion (game URLs/manuals, watch-and-walkthrough, style notes, intrusiveness/model/ctx settings, minimal visual overlay; LoRA on `t5gemma-2`, `gemma-3`, `gemma-4-e2b`; `S:/LLM`, `benchmarks/wringer/benchmark_reports`).
+- [ ] 5-tab dark UI, live console, 63 persisted settings, `/` `SlashSkillPopup`, `Skill Tree` popup.
+- [ ] Tab 1: `Sync Game ZIMs`, harvesters (ZIM/Game Lore/DMN/Antigravity), Gamerenity viewer & corner overlay.
+- [ ] Tab 2: `Desired Level Count` + custom level names; Standalone Custom Test Bank vs Wringer Overlay/Alt-Level Editor.
+- [ ] Tab 3: `Gamerenity Training Wizard` + `GGUF Forge Pipeline` + `Automated Dr. Zero Crucible`.
+- [ ] Tab 4: Wringer Benchmark Area + `Template Overlay (Opt)`.
+- [ ] Live GPU/Game: `/game auto` hot-swap (`E2B-Doctored` `Q6_K`), non-dry-run Unsloth QLoRA + `llama.cpp` GGUF forge, live student/judge GPU inference.
+
+### 0c. v1.10.0 Open Follow-Ups (from sync session)
+- [ ] Persona honing (Rule 1: needs user approval before editing prompts 4/6/7): Wringer OG->v1.10.0 left Serenity_4 8.03, Serenity_Prime 8.25 (prime_5 meta-leak "As Serenity Prime..."), Cecilia 7.81 vs OG 8.62 (prompt unchanged; theatrical stage-directions/'darling' drift). Report: benchmarks/wringer/persona_reports/OG_vs_v1.10.0_comparison.md
+- [ ] Environment M: System/tests/test_gamerenity.py::test_resolve_live_station_config_models fails - LFM3-*.Q4_K_M.gguf under Training Station/GGUForge/omni_merged/ not on disk; restore models or repoint station_config.json.
+- [ ] Environment M: test_tool_chaining.py::test_mid_chain_hesitation_recovery_and_bound assertion loosened (== 2 -> <= 3 inference calls) after merging SerenityPC hesitation gate; confirm desired nudge semantics.
+- [ ] Legacy: run build_exe.bat (v1.10.0) + frozen launch check (already listed in Legacy/TODO.txt).
+- [ ] Human verification (WSP v2.1): Point `System/config.json` `low` / vision slots to `Models/Doctored/gemma-4-12B-it-qat-UD-Q4_K_XL_Doctored.gguf` if desired, run full 60-prompt Wringer validation on the 5 v2.1 Doctored GGUFs, and optionally set DRY sampler defaults (`dry_multiplier: 0.8`, `dry_base: 1.75`, `dry_allowed_length: 2`) in runtime config.
+- [ ] Human verification (WSP v2.4 closeout): `Models/Data/wsp_v2_4_runtime_profiles.json` missing (create or verify path), `Models/Data/wsp_v2_4_locked.json` not marked ReadOnly (`IsReadOnly=False`), and `Models/Data/smoke_test.py` not re-run during once-over.
+- [x] Human verification (RTX 3050 before/after): Baseline (`pp512: 3274.39`, `pp2048: 3305.68`, `tg128: 52.32`, `FP16 GEMM: 22.20 TFLOPS`) vs After (`pp512: 2960.97`, `pp2048: 3257.73`, `tg128: 52.09`, `FP16 GEMM: 14.83 TFLOPS`).
+
+- [ ] Human verification: Run `Training Station/benchmarks/wringer/Wringer.py` against `Training Station/benchmarks/wringer/custom_test_banks/massive_context_wringer.json` on a live GGUF model to confirm scoring and context-scaling behavior.

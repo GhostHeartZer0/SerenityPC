@@ -1,0 +1,32 @@
+{
+  "lvl1": [
+    {
+      "prompt": "Define a foundational concept in Please make a test bank for intelligence in math, science & coding. (#1) and state one practical example.",
+      "reference": "A clear definition of Please make a test bank for intelligence in math, science & coding. principle #1 paired with an accurate, verifiable example."
+    },
+    {
+      "prompt": "Define a foundational concept in Please make a test bank for intelligence in math, science & coding. (#2) and state one practical example.",
+      "reference": "A clear definition of Please make a test bank for intelligence in math, science & coding. principle #2 paired with an accurate, verifiable example."
+    }
+  ],
+  "lvl2": [
+    {
+      "prompt": "Compare two common approaches used in Please make a test bank for intelligence in math, science & coding. (#1) and explain their trade-offs.",
+      "reference": "An accurate comparison detailing strengths, limitations, and selection criteria for Please make a test bank for intelligence in math, science & coding. (#1)."
+    },
+    {
+      "prompt": "Compare two common approaches used in Please make a test bank for intelligence in math, science & coding. (#2) and explain their trade-offs.",
+      "reference": "An accurate comparison detailing strengths, limitations, and selection criteria for Please make a test bank for intelligence in math, science & coding. (#2)."
+    }
+  ],
+  "lvl3": [
+    {
+      "prompt": "Diagnose an edge-case failure mode in Please make a test bank for intelligence in math, science & coding. (#1) and propose a concrete verification check.",
+      "reference": "Identifies a realistic Please make a test bank for intelligence in math, science & coding. failure mode and specifies a reproducible verification test."
+    },
+    {
+      "prompt": "Diagnose an edge-case failure mode in Please make a test bank for intelligence in math, science & coding. (#2) and propose a concrete verification check.",
+      "reference": "Identifies a realistic Please make a test bank for intelligence in math, science & coding. failure mode and specifies a reproducible verification test."
+    }
+  ]
+}
