@@ -1,0 +1,115 @@
+{
+    "main_window": "1307x751+176+65",
+    "model_paths": {
+        "low": "C:/Users/ccrg6/SerenityPC/Models/gemma-4-E4B/gemma-4-E4B-it-UD-IQ3_XXS.gguf",
+        "mid": "C:/Users/ccrg6/SerenityPC/Models/gemma-4-E4B-it-Q4_K_M.gguf",
+        "high": "C:/Users/ccrg6/SerenityPC/Models/gemma-4-E4B/gemma-4-E4B-it-Q4_K_M.gguf",
+        "secret": "C:/Users/ccrg6/SerenityPC/Models/Gemma-3-4B-VL-it-Gemini-Pro-Heretic-Uncensored-Thinking_Q8_0.gguf",
+        "deep_cook": "C:/Users/ccrg6/SerenityPC/Models/gemma-4-26B/gemma-4-26B-A4B-it-UD-Q3_K_M.gguf",
+        "vision_video": "C:/Users/ccrg6/SerenityPC/Models/gemma-3-4b-it-qat-UD-Q4_K_XL.gguf",
+        "vision_video_projector": "C:/Users/ccrg6/SerenityPC/Models/gemma-3-4b/mmproj-BF16.gguf",
+        "vision_video_deep": "C:/Users/ccrg6/SerenityPC/Models/Q3.5/Qwen3.5-9B-UD-Q3_K_XL.gguf",
+        "vision_video_deep_projector": "C:/Users/ccrg6/SerenityPC/Models/Q3.5/mmproj-BF16.gguf",
+        "vision_image": "C:/Users/ccrg6/SerenityPC/Models/Q2.5/Qwen2.5-VL-3B-Instruct-UD-Q4_K_XL.gguf",
+        "vision_image_projector": "C:/Users/ccrg6/SerenityPC/Models/gemma-3-4b/mmproj-BF16.gguf"
+    },
+    "gpu_layer_config": {
+        "low": -1,
+        "mid": 14,
+        "high": 12,
+        "secret": -1,
+        "deep_cook": 12,
+        "vision_video": -1,
+        "vision_video_deep": 8,
+        "vision_image": 20
+    },
+    "context_size_config": {
+        "low": 4096,
+        "mid": 4096,
+        "high": 8192,
+        "secret": 8192,
+        "deep_cook": 8192,
+        "vision_video": 8192,
+        "vision_video_deep": 4096,
+        "vision_image": 2048
+    },
+    "temp_config": {
+        "low": 1.0,
+        "mid": 1.0,
+        "high": 1.0,
+        "secret": 0.5,
+        "deep_cook": 1.0,
+        "vision_video": 0.1,
+        "vision_video_deep": 0.1
+    },
+    "top_p_config": {
+        "low": 0.95,
+        "mid": 0.95,
+        "high": 0.95,
+        "secret": 0.9,
+        "deep_cook": 0.95,
+        "vision_video": 0.9,
+        "vision_video_deep": 0.9
+    },
+    "min_p_config": {
+        "low": 0.12,
+        "mid": 0.05,
+        "high": 0.05,
+        "secret": 0.05,
+        "deep_cook": 0.12,
+        "vision_video": 0.8,
+        "vision_video_deep": 0.12
+    },
+    "repeat_penalty_config": {
+        "low": 1.25,
+        "mid": 1.1,
+        "high": 1.1,
+        "secret": 1.1,
+        "deep_cook": 1.25,
+        "vision_video": 1.18,
+        "vision_video_deep": 1.18
+    },
+    "frequency_penalty_config": {
+        "low": 0.0,
+        "mid": 0.0,
+        "high": 0.0,
+        "secret": 0.05,
+        "deep_cook": 0.0,
+        "vision_video": 0.05,
+        "vision_video_deep": 0.05
+    },
+    "stop_strings_config": {
+        "low": "<end_of_turn>,<|file_separator|>,\\n\\n\\n,User:",
+        "mid": "[USER],User:,<|endoftext|>,<|im_end|>,###",
+        "high": "[USER],User:,<|endoftext|>,<|im_end|>,###",
+        "secret": "[USER],User:,<|endoftext|>,<|im_end|>,###",
+        "deep_cook": "<end_of_turn>,<|file_separator|>,\\n\\n\\n,User:",
+        "vision_video": "[USER],User:,<|endoftext|>,<|im_end|>,###",
+        "vision_video_deep": "[USER],User:,<|endoftext|>,<|im_end|>,###"
+    },
+    "n_batch_config": {
+        "low": 512,
+        "mid": 512,
+        "high": 512,
+        "secret": 512,
+        "deep_cook": 512,
+        "vision_video": 512,
+        "vision_video_deep": 512
+    },
+    "top_k_config": {
+        "low": 64,
+        "mid": 64,
+        "high": 64,
+        "secret": 40,
+        "deep_cook": 64,
+        "vision_video": 40,
+        "vision_video_deep": 30
+    },
+    "sash_pos": 893,
+    "deep_thought_behavior": "toggle",
+    "virtual_vram": 5936,
+    "active_persona_level": 2,
+    "max_persona_level": 5.0,
+    "synthesis_in_tactical_mode": true,
+    "sub_chunk_size": 16
+}

@@ -1,0 +1,15 @@
+.cache/
+.env
+.tmp/
+Logs/
+Models/
+__pycache__/
+*.pyc
+*.bak
+unsloth_compiled_cache/
+llama-cpp-python-src.zip
+*.gguf
+*.safetensors
+Misc/build/
+Training Station/GGUForge/
+Training Station/staging_datasets/

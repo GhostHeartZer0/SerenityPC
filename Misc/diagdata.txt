@@ -1,0 +1,109 @@
+[ENGINE] Target: low (Level 3) | Layers: 6 | Ctx: 49152 | Extra: {'flash_attn': True}
+[C++] llama_model_loader: - kv  46:                               general.name str              = Gemma-4 26B-A4B IT (smart Q4_0, QAT-l...
+[C++] llama_model_loader: - type  f32:  392 tensors
+[C++] llama_model_loader: - type q4_0:  266 tensors
+[C++] print_info: file type   = Q4_0
+[C++] print_info: file size   = 13.26 GiB (4.51 BPW)
+[C++] print_info: general.name          = Gemma-4 26B-A4B IT (smart Q4_0, QAT-lossless)
+[C++] load_tensors: offloading output layer to GPU
+[C++] load_tensors: offloading 5 repeating layers to GPU
+[C++] load_tensors: offloaded 6/31 layers to GPU
+[C++] load_tensors:   CPU_Mapped model buffer size = 11376.25 MiB
+[C++] load_tensors:        CUDA0 model buffer size =  2593.62 MiB
+[C++] llama_kv_cache_iswa: using full-size SWA cache (ref: https://github.com/ggml-org/llama.cpp/pull/13194#issuecomment-2868343055)
+[C++] llama_kv_cache_iswa: creating non-SWA KV cache, size = 49152 cells
+[C++] llama_kv_cache:        CPU KV buffer size =   348.00 MiB
+[C++] llama_kv_cache:      CUDA0 KV buffer size =    87.00 MiB
+[C++] llama_kv_cache: size =  435.00 MiB ( 49152 cells,   5 layers,  1/1 seqs), K (q8_0):  255.00 MiB, V (q5_1):  180.00 MiB
+[C++] llama_kv_cache_iswa: creating     SWA KV cache, size = 49152 cells
+[C++] llama_kv_cache:        CPU KV buffer size =  3654.00 MiB
+[C++] llama_kv_cache:      CUDA0 KV buffer size =   696.00 MiB
+[C++] llama_kv_cache: size = 4350.00 MiB ( 49152 cells,  25 layers,  1/1 seqs), K (q8_0): 2550.00 MiB, V (q5_1): 1800.00 MiB
+[C++] llama_perf_context_print:        load time =       0.25 ms
+[C++] llama_perf_context_print: prompt eval time =       0.08 ms /     8 tokens (    0.01 ms per token, 101265.82 tokens per second)
+[C++] llama_perf_context_print:        eval time =    6348.11 ms /    99 runs   (   64.12 ms per token,    15.60 tokens per second)
+[C++] llama_perf_context_print:       total time =    7177.32 ms /   107 tokens
+[C++] llama_perf_context_print:    graphs reused =         98
+[BENCHMARK] Baseline: 50.00MB | Active Quantized (8-bit): 25.00MB | Speed: 13.93 tok/s
+[ENGINE] Target: low (Level 3) | Layers: 6 | Ctx: 49152 | Extra: {'flash_attn': True}
+[C++] llama_model_loader: - kv  46:                               general.name str              = Gemma-4 26B-A4B IT (smart Q4_0, QAT-l...
+[C++] llama_model_loader: - type  f32:  392 tensors
+[C++] llama_model_loader: - type q4_0:  266 tensors
+[C++] print_info: file type   = Q4_0
+[C++] print_info: file size   = 13.26 GiB (4.51 BPW)
+[C++] print_info: general.name          = Gemma-4 26B-A4B IT (smart Q4_0, QAT-lossless)
+[C++] load_tensors: offloading output layer to GPU
+[C++] load_tensors: offloading 5 repeating layers to GPU
+[C++] load_tensors: offloaded 6/31 layers to GPU
+[C++] load_tensors:   CPU_Mapped model buffer size = 11376.25 MiB
+[C++] load_tensors:        CUDA0 model buffer size =  2593.62 MiB
+[C++] llama_kv_cache_iswa: using full-size SWA cache (ref: https://github.com/ggml-org/llama.cpp/pull/13194#issuecomment-2868343055)
+[C++] llama_kv_cache_iswa: creating non-SWA KV cache, size = 49152 cells
+[C++] llama_kv_cache:        CPU KV buffer size =   408.00 MiB
+[C++] llama_kv_cache:      CUDA0 KV buffer size =   102.00 MiB
+[C++] llama_kv_cache: size =  510.00 MiB ( 49152 cells,   5 layers,  1/1 seqs), K (q8_0):  255.00 MiB, V (q8_0):  255.00 MiB
+[C++] llama_kv_cache_iswa: creating     SWA KV cache, size = 49152 cells
+[C++] llama_kv_cache:        CPU KV buffer size =  4284.00 MiB
+[C++] llama_kv_cache:      CUDA0 KV buffer size =   816.00 MiB
+[C++] llama_kv_cache: size = 5100.00 MiB ( 49152 cells,  25 layers,  1/1 seqs), K (q8_0): 2550.00 MiB, V (q8_0): 2550.00 MiB
+[C++] llama_perf_context_print:        load time =       0.31 ms
+[C++] llama_perf_context_print: prompt eval time =       0.09 ms /     8 tokens (    0.01 ms per token, 86021.51 tokens per second)
+[C++] llama_perf_context_print:        eval time =    6875.84 ms /    99 runs   (   69.45 ms per token,    14.40 tokens per second)
+[C++] llama_perf_context_print:       total time =    7606.89 ms /   107 tokens
+[C++] llama_perf_context_print:    graphs reused =         98
+[BENCHMARK] Baseline: 50.00MB | Active Quantized (8-bit): 25.00MB | Speed: 13.14 tok/s
+[ENGINE] Target: low (Level 3) | Layers: 6 | Ctx: 49152 | Extra: {'flash_attn': True}
+[C++] llama_model_loader: - kv  46:                               general.name str              = Gemma-4 26B-A4B IT (smart Q4_0, QAT-l...
+[C++] llama_model_loader: - type  f32:  392 tensors
+[C++] llama_model_loader: - type q4_0:  266 tensors
+[C++] print_info: file type   = Q4_0
+[C++] print_info: file size   = 13.26 GiB (4.51 BPW)
+[C++] print_info: general.name          = Gemma-4 26B-A4B IT (smart Q4_0, QAT-lossless)
+[C++] load_tensors: offloading output layer to GPU
+[C++] load_tensors: offloading 5 repeating layers to GPU
+[C++] load_tensors: offloaded 6/31 layers to GPU
+[C++] load_tensors:   CPU_Mapped model buffer size = 11376.25 MiB
+[C++] load_tensors:        CUDA0 model buffer size =  2593.62 MiB
+[C++] llama_kv_cache_iswa: using full-size SWA cache (ref: https://github.com/ggml-org/llama.cpp/pull/13194#issuecomment-2868343055)
+[C++] llama_kv_cache_iswa: creating non-SWA KV cache, size = 49152 cells
+[C++] llama_kv_cache:        CPU KV buffer size =   768.00 MiB
+[C++] llama_kv_cache:      CUDA0 KV buffer size =   192.00 MiB
+[C++] llama_kv_cache: size =  960.00 MiB ( 49152 cells,   5 layers,  1/1 seqs), K (f16):  480.00 MiB, V (f16):  480.00 MiB
+[C++] llama_kv_cache_iswa: creating     SWA KV cache, size = 49152 cells
+[C++] llama_kv_cache:        CPU KV buffer size =  8064.00 MiB
+[C++] llama_kv_cache:      CUDA0 KV buffer size =  1536.00 MiB
+[C++] llama_kv_cache: size = 9600.00 MiB ( 49152 cells,  25 layers,  1/1 seqs), K (f16): 4800.00 MiB, V (f16): 4800.00 MiB
+[C++] llama_perf_context_print:        load time =       0.21 ms
+[C++] llama_perf_context_print: prompt eval time =       0.07 ms /     8 tokens (    0.01 ms per token, 112676.06 tokens per second)
+[C++] llama_perf_context_print:        eval time =    2669.41 ms /    42 runs   (   63.56 ms per token,    15.73 tokens per second)
+[C++] llama_perf_context_print:       total time =    3596.77 ms /    50 tokens
+[C++] llama_perf_context_print:    graphs reused =         41
+[BENCHMARK] Baseline: 21.00MB | Active Quantized (8-bit): 10.50MB | Speed: 11.68 tok/s
+[ENGINE] Target: low (Level 3) | Layers: 6 | Ctx: 49152 | Extra: {'flash_attn': True}
+[C++] llama_model_loader: - kv  46:                               general.name str              = Gemma-4 26B-A4B IT (smart Q4_0, QAT-l...
+[C++] llama_model_loader: - type  f32:  392 tensors
+[C++] llama_model_loader: - type q4_0:  266 tensors
+[C++] print_info: file type   = Q4_0
+[C++] print_info: file size   = 13.26 GiB (4.51 BPW)
+[C++] print_info: general.name          = Gemma-4 26B-A4B IT (smart Q4_0, QAT-lossless)
+[C++] load_tensors: offloading output layer to GPU
+[C++] load_tensors: offloading 5 repeating layers to GPU
+[C++] load_tensors: offloaded 6/31 layers to GPU
+[C++] load_tensors:   CPU_Mapped model buffer size = 11376.25 MiB
+[C++] load_tensors:        CUDA0 model buffer size =  2593.62 MiB
+[C++] llama_kv_cache_iswa: using full-size SWA cache (ref: https://github.com/ggml-org/llama.cpp/pull/13194#issuecomment-2868343055)
+[C++] llama_kv_cache_iswa: creating non-SWA KV cache, size = 49152 cells
+[C++] llama_kv_cache:        CPU KV buffer size =   528.00 MiB
+[C++] llama_kv_cache:      CUDA0 KV buffer size =   132.00 MiB
+[C++] llama_kv_cache: size =  660.00 MiB ( 49152 cells,   5 layers,  1/1 seqs), K (f16):  480.00 MiB, V (q5_1):  180.00 MiB
+[C++] llama_kv_cache_iswa: creating     SWA KV cache, size = 49152 cells
+[C++] llama_kv_cache:        CPU KV buffer size =  5544.00 MiB
+[C++] llama_kv_cache:      CUDA0 KV buffer size =  1056.00 MiB
+[C++] llama_kv_cache: size = 6600.00 MiB ( 49152 cells,  25 layers,  1/1 seqs), K (f16): 4800.00 MiB, V (q5_1): 1800.00 MiB
+[C++] llama_perf_context_print:        load time =       0.31 ms
+[C++] llama_perf_context_print: prompt eval time =       0.10 ms /     8 tokens (    0.01 ms per token, 84210.53 tokens per second)
+[C++] llama_perf_context_print:        eval time =    2051.21 ms /    31 runs   (   66.17 ms per token,    15.11 tokens per second)
+[C++] llama_perf_context_print:       total time =    2726.36 ms /    39 tokens
+[C++] llama_perf_context_print:    graphs reused =         30
+[BENCHMARK] Baseline: 15.50MB | Active Quantized (8-bit): 7.75MB | Speed: 11.37 tok/s
+

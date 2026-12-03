@@ -1,0 +1,146 @@
+{
+  "forge_session_id": "resonant_gamerenity_20261115_205527",
+  "created_at": "2026-11-15T20:55:27.883394",
+  "graduation_rule": {
+    "pass_score_min": 19,
+    "total_questions": 20,
+    "target_pct": 95.0,
+    "consecutive_passes_required": 3,
+    "intermediate_sft_gate": true
+  },
+  "hyperparameters": {
+    "sft_lr": 2e-05,
+    "sft_epochs": 3,
+    "strip_duplicate_bos": true,
+    "train_on_responses_only": true,
+    "grpo_max_completion_length": 512,
+    "grpo_beta": 0.02,
+    "grpo_num_generations": 8
+  },
+  "tracks": [
+    {
+      "track_id": "track_1_friend_genshin",
+      "domain": "genshin",
+      "target_hardware": "tier_friend_4vram_8ram",
+      "base_model": {
+        "name": "E2B-Doctored",
+        "path": "S:\\LLM\\Training_Isolated\\E2B-Doctored",
+        "is_dir": true,
+        "est_params_m": 1723.9,
+        "hidden_size": 1536,
+        "num_layers": 35,
+        "is_multimodal": true,
+        "is_teacher": false,
+        "resonant_band": "RESONANT_1.7B_SWEET",
+        "resonance_score": 20.0
+      },
+      "mode": "dense_or_omni_q4_0",
+      "qa_routing": {
+        "weights": [
+          "elemental_reactions",
+          "team_rotations",
+          "character_roles",
+          "walkthrough_steps"
+        ],
+        "sqlite_fts5_rag": [
+          "exact_talent_multipliers",
+          "material_counts",
+          "domain_schedules"
+        ]
+      }
+    },
+    {
+      "track_id": "track_2_friend_nms",
+      "domain": "nms",
+      "target_hardware": "tier_friend_4vram_8ram",
+      "base_model": {
+        "name": "E2B-Doctored",
+        "path": "S:\\LLM\\Training_Isolated\\E2B-Doctored",
+        "is_dir": true,
+        "est_params_m": 1723.9,
+        "hidden_size": 1536,
+        "num_layers": 35,
+        "is_multimodal": true,
+        "is_teacher": false,
+        "resonant_band": "RESONANT_1.7B_SWEET",
+        "resonance_score": 20.0
+      },
+      "mode": "dense_or_omni_q4_0",
+      "ab_test_unified_with_genshin": true,
+      "qa_routing": {
+        "weights": [
+          "star_system_classes",
+          "solar_ship_vesper_sail",
+          "awakenings_walkthrough",
+          "hazard_survival"
+        ],
+        "sqlite_fts5_rag": [
+          "exact_refiner_ratios",
+          "glyph_coordinates",
+          "trade_surge_multipliers"
+        ]
+      }
+    },
+    {
+      "track_id": "track_3_host_moe_genshin_nms",
+      "domain": "genshin_nms_moe",
+      "target_hardware": "tier_host_6vram_32ram_moe",
+      "base_model": {
+        "name": "gemma-3-270m-it-Doctored-28L",
+        "path": "S:\\LLM\\Training_Isolated\\gemma-3-270m-it-Doctored-28L",
+        "is_dir": true,
+        "est_params_m": 323.7,
+        "hidden_size": 640,
+        "num_layers": 28,
+        "is_multimodal": false,
+        "is_teacher": false,
+        "resonant_band": "RESONANT_420M_CORE",
+        "resonance_score": 20.0
+      },
+      "mode": "sparse_upcycle_8x_top2_moe",
+      "target_active_params_m": 420,
+      "target_total_params_b": 4.2,
+      "experts": [
+        "exp0_genshin_combat_rotations",
+        "exp1_genshin_builds_artifacts",
+        "exp2_genshin_world_walkthroughs",
+        "exp3_nms_starships_star_cores",
+        "exp4_nms_crafting_refining_bases",
+        "exp5_nms_quests_walkthroughs",
+        "exp6_shared_rag_tool_synthesizer",
+        "exp7_shared_vision_voice_concise_formatter"
+      ]
+    },
+    {
+      "track_id": "track_4_division2_tactical",
+      "domain": "division2",
+      "target_hardware": "tier_division2_tactical",
+      "base_model": {
+        "name": "E2B-Doctored",
+        "path": "S:\\LLM\\Training_Isolated\\E2B-Doctored",
+        "is_dir": true,
+        "est_params_m": 1723.9,
+        "hidden_size": 1536,
+        "num_layers": 35,
+        "is_multimodal": true,
+        "is_teacher": false,
+        "resonant_band": "RESONANT_1.7B_SWEET",
+        "resonance_score": 20.0
+      },
+      "mode": "fast_tactical_assistant",
+      "qa_routing": {
+        "weights": [
+          "emergency_what_do_i_do_triage",
+          "summit_multi_directive_counters",
+          "expertise_printer_filament_farming",
+          "hunter_rogue_agent_counterplay",
+          "striker_heartbreaker_skill_build_synergies"
+        ],
+        "sqlite_fts5_rag": [
+          "named_item_drop_sources",
+          "exact_brand_set_percentages"
+        ]
+      }
+    }
+  ]
+}

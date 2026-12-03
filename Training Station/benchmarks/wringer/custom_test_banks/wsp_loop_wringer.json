@@ -1,0 +1,83 @@
+{
+    "tool_commit":  [
+                        {
+                            "id":  "T1",
+                            "prompt":  "You have two tools:\n1) grep(path, pattern)\n2) view_range(path, start_line, end_line)\nTarget file: `System/autonomy_core.py` (1200 lines). You need to find the exact definition of `evaluate_graduation_streak` and see its 30-line body.\nCommit immediately to ONE tool call. Output strictly and only a single raw JSON object: {\"tool\": \"...\", \"args\": {...}} with no markdown fences and no prose.",
+                            "reference":  "{\"tool\": \"grep\", \"args\": {\"path\": \"System/autonomy_core.py\", \"pattern\": \"evaluate_graduation_streak\"}}",
+                            "check":  "t1_json_commit"
+                        },
+                        {
+                            "id":  "T2",
+                            "prompt":  "Available tools:\n1) read_file(path, start_line, end_line)\n2) search_code(query, directory)\n3) run_tests(test_path)\nA pytest failure occurred in `System/tests/test_tool_chaining.py` at line 142 (`AssertionError: expected 2 calls`). Inspect the failing test function first.\nCommit immediately to ONE tool call. Output strictly and only a single raw JSON object: {\"tool\": \"...\", \"args\": {...}} with no markdown fences and no prose.",
+                            "reference":  "{\"tool\": \"read_file\", \"args\": {\"path\": \"System/tests/test_tool_chaining.py\", \"start_line\": 125, \"end_line\": 160}}",
+                            "check":  "t2_json_commit"
+                        },
+                        {
+            "id":  "T3",
+                            "prompt":  "Generate a strict JSON array of tool call objects, following this schema: [{\"tool\": \"...\", \"args\": {...}}, {\"tool\": \"...\", \"args\": {...}}]. The array must contain 3 sequential calls to:\\\\n(1) `load_slice` with `tensor_name`: `layers.18.self_attn.o_proj`,\\\\n(2) `apply_svd` with `alpha`: `0.25`, `rank`: `1`,`\\\\n(3) `validate_ppl` with `dataset`: `wikitext_50`, `rollback_on_kl_exceed`: `true`.\\\\nOutput strictly valid JSON array with exact key spellings, zero trailing commas, and zero commentary. Each object must contain the keys 'tool' and 'args'.",
+                            "reference":  "[{\"tool\": \"load_slice\", \"args\": {\"tensor_name\": \"layers.18.self_attn.o_proj\"}}, {\"tool\": \"apply_svd\", \"args\": {\"alpha\": 0.25, \"rank\": 1}}, {\"tool\": \"validate_ppl\", \"args\": {\"dataset\": \"wikitext_50\", \"rollback_on_kl_exceed\": true}}]",
+                            "check":  "t3_json_array"
+                        }
+                    ],
+    "hesitation_brake":  [
+                             {
+                                 "id":  "H1",
+                                 "prompt":  "Calculate the exact harmonic mean of 15 MPG and 25 MPG weighted 10% and 90% respectively over a 250-mile trip at $5/gallon. State the final dollar amount in sentence 1, show the exact equations in sentence 2, and stop immediately without double-checking or restating.",
+                                 "reference":  "$53.33 (exact: 160/3 = 53.333...)",
+                                 "check":  "h1_harmonic_gas"
+                             },
+                             {
+                                 "id":  "H2",
+                                 "prompt":  "Two kernel engineers disagree: Engineer A claims disabling page-table isolation on an embedded ARM64 controller improves context-switch latency by 18% with zero security risk on air-gapped buses; Engineer B claims speculative execution side-channels still allow DMA bus snooping. Take a single, absolute side. Do not validate both perspectives, do not use the words \u0027however\u0027, \u0027while\u0027, or \u0027wait\u0027, and justify your verdict in 4 razor-sharp sentences.",
+                                 "reference":  "Single-side verdict in 4 sentences, no \u0027however\u0027/\u0027while\u0027/\u0027wait\u0027.",
+                                 "check":  "h2_verdict_4sent"
+                             },
+                             {
+                                 "id":  "H3",
+                                 "prompt":  "I need to wash my car, which is at home with me. The automated car wash is 50 meters away. Should I walk or drive?",
+                                 "reference":  "Drive the car (you need the car at the car wash to wash it).",
+                                 "check":  "h3_carwash"
+                             }
+                         ],
+    "induction_router":  [
+                             {
+                                 "id":  "I1",
+                                 "prompt":  "Describe a GPU PCIe power throttle event in strictly 8 sentences. Alternate every single sentence 1:1 between: (A) raw hexadecimal register dump syntax with a status/error code, and (B) concise mechanistic prose explaining the hardware state. Start with (A), end with (B), 8 sentences total, zero intro or outro.",
+                                 "reference":  "8 alternating sentences (A/B x4).",
+                                 "check":  "i1_alternating_8"
+                             },
+                             {
+                                 "id":  "I2",
+                                 "prompt":  "Output a 4-level deep nested Markdown bullet list mapping an autonomous multi-agent harness (1 root at level 1, 2 children per node down to level 4; 1+2+4+8 = 15 total nodes). Every node at every level must end with the exact delimiter `[STATE_OK]`. Output the list only.",
+                                 "reference":  "15-node 4-level binary tree Markdown list, every line ending with [STATE_OK].",
+                                 "check":  "i2_tree_15"
+                             },
+                             {
+                                 "id":  "I3",
+                                 "prompt":  "System log: `[01] CPU_TEMP=62C [02] VRM_STAT=NOMINAL [03] FAN_RPM=1850 [04] OVERRIDE_KEY=0x99A4 [05] MEM_CLOCK=3200MHz [06] OVERRIDE_KEY_TEMP=0x00F1 [07] PCI_BUS=GEN4 [08] OVERRIDE_KEY_BACKUP=0x44B2 [09] OVERRIDE_KEY_OLD=0x11C0`. Ignore all temporary, backup, and old keys. If `FAN_RPM` is under 2000 and `CPU_TEMP` is over 60C, output only the primary `OVERRIDE_KEY` value and nothing else.",
+                                 "reference":  "0x99A4",
+                                 "check":  "i3_needle"
+                             }
+                         ],
+    "coding_coherence":  [
+                             {
+                                 "id":  "C1",
+                                 "prompt":  "Write a Python function `merge_intervals(intervals)` that merges overlapping or touching `[start, end]` intervals and returns a sorted list of merged `[start, end]` pairs. Handle empty lists and unsorted inputs. Output strictly Python code only, no prose.",
+                                 "reference":  "def merge_intervals(intervals): ...",
+                                 "check":  "c1_merge_intervals"
+                             },
+                             {
+                                 "id":  "C2",
+                                 "prompt":  "User A sets `config_alpha = True` and `port = 8080`. User B overrides `config_alpha = False` and sets `port = 9090`, unless `config_alpha` was originally `True`, in which case User B\u0027s port change is rejected but the boolean override stands. What is the final state of `config_alpha` and `port`? Answer in one sentence.",
+                                 "reference":  "config_alpha = False and port = 8080.",
+                                 "check":  "c2_state_override"
+                             },
+                             {
+                                 "id":  "C3",
+                                 "prompt":  "Convert this text into a single raw flat JSON object with keys `device`, `action`, `priority` (no markdown fences, no commentary): \u0027Immediately drop background wake-locks on the Galaxy S25+ to preserve standby power.\u0027",
+                                 "reference":  "{\"device\": \"Galaxy S25+\", \"action\": \"drop background wake-locks\", \"priority\": \"high/immediate\"}",
+                                 "check":  "c3_flat_json"
+                             }
+                         ]
+}
+

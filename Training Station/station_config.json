@@ -1,0 +1,251 @@
+{
+  "runtimes": {
+    "serenity_venv_python": "C:/Users/ccrg6/Desktop/Hub/Serenities/Environment M/.venv/Scripts/python.exe",
+    "unsloth_python": "C:/Users/ccrg6/.unsloth/studio/unsloth_studio/Scripts/python.exe",
+    "convert_lora_to_gguf": "C:/Users/ccrg6/.unsloth/llama.cpp/convert_lora_to_gguf.py",
+    "convert_hf_to_gguf": "C:/Users/ccrg6/.unsloth/llama.cpp/convert_hf_to_gguf.py",
+    "llama_quantize": "C:/Users/ccrg6/.unsloth/llama.cpp/build/bin/Release/llama-quantize.exe",
+    "llama_server": "C:/Users/ccrg6/.unsloth/llama.cpp/build/bin/Release/llama-server.exe",
+    "litert_converter": "S:/LLM/gemma/gemma-4-convert/SafetensorsConverter.py"
+  },
+  "directories": {
+    "zim_dir": "S:/Wikiwiki",
+    "game_lore_dir": "S:/Archives/Genshin Lore",
+    "user_guides_dir": "Training Station/staging_datasets/user_guides",
+    "semantic_vault_db": "Users/Default/semantic_vault.db",
+    "rlhf_logs": "System/rlhf_logs.json",
+    "history_dir": "History",
+    "extended_archive_dir": "S:/LLM/M Data",
+    "cartridges_dir": "Training Station/cartridges",
+    "staging_datasets_dir": "Training Station/staging_datasets",
+    "test_banks_dir": "Training Station/benchmarks/wringer/custom_test_banks"
+  },
+  "models": {
+    "teacher_proposer": "C:/Users/ccrg6/Desktop/Hub/Serenities/Environment M/Models/Doctored/gemma-4-26B-A4B-it-qat-heretic-UD-Q4_K_XL_Doctored.gguf",
+    "judge_model": "C:/Users/ccrg6/Desktop/Hub/Serenities/Environment M/Models/Doctored/gemma-4-26B_q4_0-it_Doctored.gguf",
+    "students": {
+      "gemma-4-e4b": "S:/LLM/gemma/gemma-4 QAT/E4B/gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf",
+      "gemma-4-e2b": "S:/LLM/gemma/gemma-4 QAT/E2B/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
+      "nemotron-30b-a3b": "S:/LLM/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-IQ4_XS.gguf",
+      "olmo-3-7b-think": "S:/LLM/Olmo-3-7B-Think-UD-Q4_K_XL.gguf",
+      "phi-4-mini": "S:/LLM/Phi-4-mini-reasoning-UD-Q4_K_XL.gguf",
+      "gemma-3.1-420m": "Training Station/GGUForge/moe_light_cand1_4x2/gemma-3.1-420M-GHZdoctored-genshin.Q8_0.gguf"
+    },
+    "fluff_trim_base_gguf": "Training Station/GGUForge/moe_light_cand1_4x2/gemma-3.1-420M-GHZdoctored-genshin.Q8_0.gguf",
+    "fluff_trim_lora": "Training Station/GGUForge/fluff_trim_420m/fluff_trim_420m.lora.gguf",
+    "safetensors_sources": {
+      "lfm3-omni-2b": "S:/LLM/LiquidAI/LFM3-Omni-2B",
+      "lfm3-1.7b": "S:/LLM/LiquidAI/LFM3-1.7B",
+      "gemma-4-e2b-doctored": "S:/LLM/gemma/gemma-4-E2B/E2B-Doctored",
+      "gemma-3.1-420m-ghzdoctored-genshin": "S:/LLM/M Data/Training_Isolated/gemma-3.1-420M-GHZdoctored-genshin",
+      "t5gemma-2-4b": "S:/LLM/gemma/t5gemma-2/t5gemma-2-4b-4b",
+      "t5gemma-2-1b": "S:/LLM/gemma/t5gemma-2/t5gemma-2-1b-1b"
+    },
+    "gamerenity_analyzers": {
+      "gemma-4-e4b-doctored": {
+        "label": "Gemma-4 E4B Doctored (Balanced VLM + Tactical)",
+        "model": "Models/Doctored/gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL_Doctored.gguf",
+        "mmproj": "S:/LLM/gemma/gemma-4-unc/E4B/mmproj-gemma-4-E4B-it-heretic-BF16.gguf",
+        "ngl": 16,
+        "ctx": 4096,
+        "reasoning_budget": 160,
+        "family": "gemma4"
+      },
+      "gemma-4-e2b-doctored": {
+        "label": "Gemma-4 E2B Doctored (Fast Full-GPU VLM)",
+        "model": "Models/Doctored/gemma-4-E2B_q4_0-it_Doctored.gguf",
+        "mmproj": "S:/LLM/gemma/gemma-4 QAT/E2B/mmproj-F16.gguf",
+        "ngl": 99,
+        "ctx": 4096,
+        "reasoning_budget": 128,
+        "family": "gemma4"
+      },
+      "gemma-4-e2b-qat": {
+        "label": "Gemma-4 E2B QAT (Clean Full-GPU VLM)",
+        "model": "S:/LLM/gemma/gemma-4 QAT/E2B/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
+        "mmproj": "S:/LLM/gemma/gemma-4 QAT/E2B/mmproj-F16.gguf",
+        "ngl": 99,
+        "ctx": 4096,
+        "reasoning_budget": 128,
+        "family": "gemma4"
+      },
+      "lfm3-omni-2b-slerp": {
+        "label": "LFM3-Omni 2B SLERP (Ultra-Light 4GB VLM)",
+        "model": "Training Station/GGUForge/omni_merged/LFM3-Omni-2B-Merged-SLERP.Q4_K_M.gguf",
+        "mmproj": "Training Station/GGUForge/mmproj-LFM3-Omni-2B-Doctored.F16.gguf",
+        "ngl": 99,
+        "ctx": 4096,
+        "reasoning_budget": -1,
+        "family": "lfm3"
+      },
+      "gemma-4-12b-qat": {
+        "label": "Gemma-4 12B QAT (Deep Vision + Mechanics)",
+        "model": "S:/LLM/gemma/gemma-4 QAT/12B/gemma-4-12B-it-qat-UD-Q4_K_XL.gguf",
+        "mmproj": "S:/LLM/gemma/gemma-4 QAT/12B/mmproj-F16.gguf",
+        "ngl": 8,
+        "ctx": 4096,
+        "reasoning_budget": 160,
+        "family": "gemma4"
+      },
+      "gemma-4-26b-a4b-doctored": {
+        "label": "Gemma-4 26B-A4B MoE Doctored (Heavy Teacher VLM)",
+        "model": "Models/Doctored/gemma-4-26B-A4B-it-qat-heretic-UD-Q4_K_XL_Doctored.gguf",
+        "mmproj": "S:/LLM/gemma/gemma-4-unc/26B/SC117/mmproj-gemma-4-26B-A4B-it-qat-heretic-F16.gguf",
+        "ngl": 99,
+        "ot": "exps=CPU",
+        "ctx": 4096,
+        "reasoning_budget": 160,
+        "family": "gemma4"
+      }
+    },
+    "archived_non_training_sources": {
+      "gemma-4-e4b": "S:/LLM/gemma/gemma-4-convert/E4B",
+      "gemma-4-e2b-raw": "S:/LLM/gemma/gemma-4-convert/E2B",
+      "lfm3-1.7b-raw": "S:/LLM/LiquidAI/LFM3-1.7B",
+      "lfm3-omni-2b-raw": "S:/LLM/LiquidAI/LFM3-Omni-2B",
+      "gemma-3-1b": "S:/LLM/gemma/gemma-4-convert/gemma-3-1b-it-qat-int4",
+      "t5gemma-2-4b": "S:/LLM/gemma/t5gemma-2/t5gemma-2-4b-4b",
+      "t5gemma-2-1b": "S:/LLM/gemma/t5gemma-2/t5gemma-2-1b-1b",
+      "t5gemma-2-270m": "S:/LLM/gemma/t5gemma-2/t5gemma-2-270m-270m",
+      "lfm3-1": {
+        "7b-raw": "S:/LLM/LiquidAI/LFM3-1.7B"
+      }
+    },
+    "game_builds": {
+      "genshin": "S:/Wikiwiki/genshin-impact.fandom.com_en_all_maxi_2026-11.zim",
+      "nms": "S:/Wikiwiki/nomanssky.fandom.com_en_all_maxi_2026-11.zim",
+      "div2": "S:/Wikiwiki/thedivision2.fandom.com_en_all_nopic_2026-11.zim",
+      "gamerenity-all3": "S:/Wikiwiki/genshin-impact.fandom.com_en_all_maxi_2026-11.zim,S:/Wikiwiki/nomanssky.fandom.com_en_all_maxi_2026-11.zim,S:/Wikiwiki/thedivision2.fandom.com_en_all_nopic_2026-11.zim"
+    },
+    "gamerenity_active_models": {
+      "genshin": "Training Station/GGUForge/omni_merged/LFM3-Omni-2B-Merged-SLERP.Q4_K_M.gguf",
+      "nms": "Training Station/GGUForge/omni_merged/LFM3-Omni-2B-Merged-SLERP.Q4_K_M.gguf",
+      "div2": "Training Station/GGUForge/omni_merged/LFM3-1.7B-Cand2-DARE-All3.Q4_K_M.gguf"
+    },
+    "gamerenity_system_profiles": {
+      "sys1_6gb_32gb": {
+        "games": [
+          "genshin",
+          "nms",
+          "div2"
+        ],
+        "layer1_gpu": "Training Station/GGUForge/moe_light_cand1_4x2/gemma-3.1-420M-GHZdoctored-genshin.Q8_0.gguf",
+        "layer1_lora": "Training Station/GGUForge/distill_420m/distill_router.lora.gguf",
+        "layer2_cpu_winner": "Models/Doctored/gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL_Doctored.gguf",
+        "layer2_fast_multimodal": "Training Station/GGUForge/omni_merged/LFM3-Omni-2B-Merged-SLERP.Q4_K_M.gguf",
+        "layer2_fast_all3": "Training Station/GGUForge/omni_merged/LFM3-1.7B-Cand2-DARE-All3.Q4_K_M.gguf",
+        "fts5_db": "Training Station/GGUForge/gamerenity_fts5.db"
+      },
+      "sys2_4gb_8gb": {
+        "games": [
+          "genshin",
+          "nms"
+        ],
+        "primary_unified": "Training Station/GGUForge/omni_merged/LFM3-Omni-2B-Merged-SLERP.Q4_K_M.gguf",
+        "mmproj": "Training Station/GGUForge/mmproj-LFM3-Omni-2B-Doctored.F16.gguf",
+        "fallback_420m": "Training Station/GGUForge/moe_light_cand1_4x2/gemma-3.1-420M-GHZdoctored-genshin.Q8_0.gguf",
+        "fts5_db": "Training Station/GGUForge/gamerenity_fts5.db"
+      }
+    }
+  },
+  "training": {
+    "zpd_min_score": 2.0,
+    "zpd_max_score": 8.0,
+    "max_seq_length": 2048,
+    "batch_size": 1,
+    "grad_accum": 4,
+    "lora_rank": 16,
+    "lora_alpha": 32,
+    "wsp_target_modules": [
+      "attn_q",
+      "attn_k",
+      "attn_v",
+      "attn_output",
+      "ffn_gate_inp"
+    ]
+  },
+  "gamerenity": {
+    "target_game": "genshin",
+    "custom_window_match": "",
+    "output_root": "Training Station/staging_datasets/gameplay_sessions",
+    "harvest_visual": true,
+    "harvest_audio": true,
+    "harvest_gameplay": true,
+    "only_when_game_focused": true,
+    "auto_start_on_game": true,
+    "visual_keyframes": true,
+    "visual_interval_s": 2.0,
+    "visual_diff_threshold": 8.0,
+    "visual_force_keyframe_s": 30.0,
+    "visual_max_width": 1280,
+    "visual_jpeg_quality": 82,
+    "record_video": false,
+    "video_fps": 5,
+    "video_backend": "auto",
+    "crop_game_window": false,
+    "audio_system_loopback": true,
+    "audio_mic": false,
+    "mic_device_index": null,
+    "audio_chunk_s": 30.0,
+    "audio_silence_rms": 0.003,
+    "gameplay_poll_s": 1.0,
+    "gameplay_ocr": true,
+    "gameplay_perf_telemetry": false,
+    "bookmark_hotkey_enabled": false,
+    "indicator_enabled": true,
+    "indicator_corner": "bottom-right",
+    "indicator_size": 28,
+    "indicator_opacity": 0.78,
+    "indicator_clickthrough": true,
+    "selected_analyzer": "gemma-4-e4b-doctored",
+    "confirm_discard_after_distill": false,
+    "auto_verify_and_purge": true,
+    "auto_purge_delay_s": 10.0,
+    "intrusiveness_level": 2,
+    "categories": [
+      "rules",
+      "controls",
+      "combat",
+      "flight",
+      "exploration",
+      "economy_crafting",
+      "lore_quest",
+      "builds_loadouts"
+    ],
+    "supported_games": [
+      "genshin_impact",
+      "no_mans_sky",
+      "general"
+    ]
+  },
+  "ui": {
+    "theme": "dark",
+    "auto_scroll_logs": true,
+    "confirm_long_tests": true,
+    "default_prompts_per_level": 10,
+    "default_level_count": 3,
+    "default_levels": [
+      "lvl1",
+      "lvl2",
+      "lvl3"
+    ],
+    "zim_max_samples": 50,
+    "zim_min_sample_len": 150,
+    "git_max_commits": 25,
+    "vault_insight_limit": 50,
+    "rlhf_min_rating": -1,
+    "guide_rate_limit_s": 0.05,
+    "guide_max_files": 100,
+    "moe_surgery_mode": "wsp_svd",
+    "litert_quant": "int8"
+  },
+  "wringer": {
+    "active_test_bank": "C:\\Users\\ccrg6\\Desktop\\Hub\\Serenities\\Environment M\\Training Station\\benchmarks\\wringer\\custom_test_banks\\semantics test 01.json",
+    "active_overlay": "",
+    "weight_speed": false,
+    "auto_open_charts": false,
+    "manual_grading": false,
+    "selected_levels": [],
+    "target_persona": ""
+  }
+}

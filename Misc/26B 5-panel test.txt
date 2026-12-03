@@ -1,0 +1,163 @@
+		26B 5-panel test + large text analysis for context
+which is more complex, language or emotions?
+What is boredom? What does it mean? And what does it lead to?
+Help me figure out the 5 best things for us and the 5 worst, and for you.
+(7*53*719)+((2*53*719)*22227)) where 22227 is x in that it can be swapped with different numbers. The quotient is then divisible by 719, in all cases I believe, and by 53 in most. Usually has a small 2 digit prime beyond that, and the remaining number can be factored to find a prime, semiprime, or composite, either way, excluding 719 and 53, the resulting number, doubled, and added to 7, often is a prime. What is the analysis here?
+explain the overall significance and prominence of the number 420
+
+	Q3_K_XL
+good responses: 5
+GB RAM, GPU Layers:
+avg t/s 283.33, 8.46:
+GB RAM, GPU Layers:
+GB VRAM, t/s:
+Response Quality:
+
+	MXFP4-MOE
+good responses: 5
+avg t/s: 233.9, 7.04
+GB RAM, GPU Layers: 30, 5
+GB VRAM, t/s: 5.5, 223, 4
+Response Quality: 9/10 no thoughts, good prompt. well structured. makes for easier reading.
+ 
+	Q4_K_XL
+good responses: 4
+avg t/s: 226.91, 8.24
+GB RAM, GPU Layers: 31.9, 5
+GB VRAM, t/s: 5.2, 273, 7.3
+Response quality: 8.5/10. didn't think or need to, prompt was spot on and good,
+but could be a bit more detailed and explanatory.
+insight: <|channel>thought followed a successful tool call (web search) and separated the thoughts/response early. was present. <|thought|> signaled end of thought/start of response, was also present.
+	Q5_K_XL
+good responses 5
+GB RAM, GPU Layers:
+avg t/s: 166.29, 8.08
+GB RAM, GPU Layers: 30, 5
+GB VRAM, t/s: 5.5, 223, 4
+Response Quality:
+insight: thoughts from the big one leaked into diag log.
+	Q6_K_XL
+good responses 4
+GB RAM, GPU Layers:
+avg t/s: 167.08, 7.88
+GB RAM, GPU Layers:
+GB VRAM, t/s:
+Response Quality:
+insight: didn't think that hard on big one, nailed it.
+
+	Q8_K_XL
+good responses 4
+GB RAM, GPU layers: 39, 4
+t/s: big run 7.78, 8.57, 188.31, 5.67
+avg t/s: 56.86, 6.82
+GB RAM GPU Layers:
+GB VRAM, t/s:
+Response Quality:
+
+	RAM TEST
+large prompt: analyze this rap song for patterns, rhyme scheme, and flow. what's the best verse and why? break it down.
+Sinner's Lament (K.O. Love)
+Get it out now, release the boom
+Mind is taking roll call, just me and you
+*Updated*
+*creative crazy musing mode*
+K.O. can I block out block out
+K.O. can not lock out love
+K.O. K.O. knockout knockout
+K.O. K.O. knock out love
+K.O. can I block out block out
+K.O. can not lock out love
+K.O. K.O. knockout knockout
+K.O. K.O. knock out love
+You're tricky like a wizard got me giving you my heart,
+I miss the way talked together now all these years apart
+Have got me thinking of the start of heartbreak windy drifts afar
+I tore myself apart but missed the biggest bleeding scar
+I wanted a miracle i got real lyrical
+Poetic heart when it flows i make art
+I caught an eclipse and rocked the ship,
+blocked a bit but it still flood
+rocked by the wind but he still run
+wishing not sinning to die like fin to a sharks hide
+Its obvious, but im still entropic inside
+K.O. can I block out block out
+K.O. can not lock out love
+K.O. K.O. knockout knockout
+K.O. K.O knock out love
+K.O. can I block out block out
+K.O. can not lock out love
+K.O. K.O. knockout knockout
+K.O. K.O. knock out love
+I love you
+When i say it i mean it
+I can not shake the feeling
+It renews every time
+The one line that hacks my being
+No i dont be believing unless i know
+But even then a girl hurts when she dont glow
+Didnt you know? I dripped the the flow
+Hopped on too great nodded off to fate blocked my game just not my lane
+But where to aim, no direction
+Roaming the same, wherever messin
+Never lost again, i get the message
+If i were to test it quantum vexing
+Recollecting all the best scenes
+Its messy and chaotic
+Im blessed but cured erotic
+Im glad it hurts to laugh
+When i feel sad its time for happy
+Time is snapping get the last beat
+Always bouncing back to learn in all ways
+Growing right back we pattern habits out of anger lose control lets throw a rave
+Oh every raver with a razor cut
+Who's looking for anyway up
+Start the climb yourself
+Its for your health
+Maybe the only way out
+Who wants to shout
+Scream at the rooftops like its they fault, blow it off laying under stars all the layers taking faults finding solutions in the vault, creative like a cult but we good, got this love tree trunk solid stronger than a stick, never stoned to click a perfect roll that fits wont go nowhere, marbles on a bridge roll over there
+To the other side
+Im in the other ride
+looking for a mother sign
+hope is what im seeking
+but as evil appears in her eyes
+((Seeking Evil, Inner Eye))
+I hold my soul
+For dear life
+I dont want to go
+Dear knife,
+We had a good ride,many nights we fight no fuss just right to cut an feel release, adrenal beast is tamed thanks to crazy while sane is my only saving grace
+I'm ticking time away like pedals on a lake
+She loves me, she'd sell my soul to satan if she ever catch me hating so I'm making my life a cake worth baking creating energy changing meditating checking da basic range displayed against the main page a candle for the mantle casts a shadow let my dreams go get a handle what does it mean?
+We gon land, no forgetting the vision
+The answer's always no, don't get it twisted
+I'm not in this for the sex, dont expect my soul to glow you already know gratitude for answers rule out the blue negative spaces power losses in races all the bad stuff becoming one under the moon
+What the sun never knew
+When the moon came to shoot
+I was busy with these games
+Trying not to lose my way
+Am i insane i never try
+Anymore, why ask why
+I dont need anyone
+Send me a miracle
+Here Lies hope
+There i go
+Every sign i see tells me its alright
+When your sitting next to me why do i feel so bright
+It feels a little more than love but when above whats down below is never known
+Perspective is blown, no shift to aim
+Just a mix and a make suddenly everyone break thats all it takes is just a little shake
+I dont want a miracle, feels weird to hope
+Im scared to cope, prepared to blow
+Im there on a rope if i drop i go
+Thru the black ice, fooled the mass
+Thru the past the future clear as glass
+K.O. can I block out block out
+K.O. can not lock out love
+K.O. K.O. knockout knockout
+K.O. K.O. knock out love
+K.O. can I block out block out
+K.O. can not lock out love
+K.O. K.O. knockout knockout
+K.O. K.O. knock out love
+Yo, being real quick, she didnt hurt me, i did. I did a multiverse worth of damage, and the only way things improve is thru relentless work on it. Never change, levitate to my own game while fitting space for living sane sharing eternal chakra grace but keeping safe great memories. Ill never sleep on unconditional love for my bestie. And thats a promise. Peace.

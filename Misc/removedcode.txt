@@ -1,0 +1,45 @@
+2388 Once your final response is ready, you MUST close the block with '</think>' and then provide ONLY your direct answer to the user."
+                    "DO NOT mention the </think> tag or any other closing tags until thoughts are 100% complete. 
+
+ 4179      AHA!!!! GOCHU BATCH!
+# Drop the rest of the text into the chat
+        if not self.state.get("response_started", False):
+            self._display_ai_message(final_answer)
+        else:
+            if final_answer:
+                self._append_to_chat(final_answer, "ai")
+        
+        # Try to enforce separation if they exactly match
+    
+4192
+        final_answer = final_answer.replace("<|file_separator|>", "").strip()
+        self.messages.extend([{"role": "user", "content": user_msg}, {"role": "assistant", "content": final_answer}])
+
+4021
+        if start_idx:
+
+2803
+            disp = self.prompt_display
+            hist = self.chat_history
+            if disp is None or hist is None: return
+        disp.pack(side=tk.TOP, before=hist, fill="x")
+        disp.config(state='normal')
+        disp.delete("1.0", tk.END)
+        disp.insert("1.0", f"You: {msg}")
+        disp.config(state='disabled')
+        
+        # Chronological Log
+        self._append_to_chat(f"You: {msg}\n\n", "user")
+
+        4137:        
+        # Try to enforce separation if they exactly match (Gemma-4 Fallback)
+        if final_answer and final_answer == think_log:
+            m = re.split(r'(?i)\n(?:Final Output|Final Polish|Grandmaster Verdict|Final Verdict)[\s:]+', final_answer)
+            if len(m) > 1:
+                think_log = m[0]
+                final_answer = m[-1]
+            else:
+                m = re.split(r'\n\n', final_answer)
+                if len(m) > 1:
+                    think_log = "\n\n".join(m[:-1])
+                    final_answer = m[-1]

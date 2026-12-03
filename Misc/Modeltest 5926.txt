@@ -1,0 +1,6 @@
+qwen3.6-27B: What do you think is beyond the edge of space? (lvl 5)
+	gemma-4-E4B-it-UD-Q4_K_XL: explain butt (lvl 1)
+
+	gemma-4-26B-A4B-it-UD-Q5_K_XL: Can I manipulate my dreams with feelings thruout the day? 
+
+	Qwen3.6-35B-A3B "Can I manipulate my dreams with feelings thruout the day?" (lvl 5)

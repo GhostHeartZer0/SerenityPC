@@ -1,0 +1,9 @@
+  Split deep cook this way, going for Iterative Processing and CoT, utilizing Markovian Process:
+Cycles, as many as needed until the core logic is resolved.
+in each cycle, 3 steps. 
+First, cycle planning. Ingest prompt (or previous cycle summary of progress, making sure to remember the initial direction and points)
+drafting can be combined with steps.
+make sure the 3 step logic is solid and continuous, carrying out the plan from the cycle output, following Markov Process.
+each step should continue where the last one left off, making steady progress towards total resolution.
+between cycles should be a context assesment, to sumarize progress and determine next steps, if necessary.
+passes to next cycle, or if the core logic is already resolved, goes to the final critique and synthesis for a concise resolution.

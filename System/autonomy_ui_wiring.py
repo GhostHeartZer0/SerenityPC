@@ -1,0 +1,602 @@
+# System/autonomy_ui_wiring.py
+"""
+Idempotent UI & Settings Wiring for Environment M:
+- Tab 3 (Agents): Presets, Shared vs Per-Role Routing, Autonomy Mode, Access Tiers 0-4, Token Caps
+- Standard Level Customizer strictly for Levels 1-6 (main persona slider remains at 6 / 7)
+- Separate Research Subagent Role Customizer (auditor, adversary, prover, synthesizer, custom)
+- Separate Cecilia (Level 7) System Prompt Lock (strictly OFF by default via `allow_cecilia_prompt_override`)
+- Quick Settings Autonomy & Research Controls (Mode, Tier, Preset, Launch, Pause & Steer [Wrapup], Hard Abort)
+"""
+
+from __future__ import annotations
+
+import threading
+import tkinter as tk
+from tkinter import messagebox, simpledialog, scrolledtext, ttk
+from typing import Any, Callable, Dict, Optional
+
+from serenity_resources import THEME, PERSONA_PROMPTS
+
+try:
+    from System.serenity_utils import ToolTip, bind_entry_limit
+    from System.autonomy_core import (
+        DEFAULT_AUTONOMY_CONFIG,
+        LevelProfileManager,
+        estimate_tokens,
+        get_role_cook_stage,
+    )
+    from System.autonomous_research_loop import (
+        AutonomousResearchOrchestrator,
+        BUILTIN_CORE_PRESETS,
+        RESEARCH_PRESETS,
+        delete_custom_research_preset,
+        get_all_research_presets,
+        save_custom_research_preset,
+    )
+except ImportError:
+    from serenity_utils import ToolTip, bind_entry_limit
+    from autonomy_core import (
+        DEFAULT_AUTONOMY_CONFIG,
+        LevelProfileManager,
+        estimate_tokens,
+        get_role_cook_stage,
+    )
+    from autonomous_research_loop import (
+        AutonomousResearchOrchestrator,
+        BUILTIN_CORE_PRESETS,
+        RESEARCH_PRESETS,
+        delete_custom_research_preset,
+        get_all_research_presets,
+        save_custom_research_preset,
+    )
+
+
+def init_autonomy_settings_vars(app: Any, vars_dict: Dict[str, Any]) -> None:
+    cfg = getattr(app, "config", {}) or {}
+    vars_dict["autonomy_mode_var"] = tk.StringVar(value=str(cfg.get("autonomy_mode", DEFAULT_AUTONOMY_CONFIG["autonomy_mode"])))
+    vars_dict["max_access_tier_var"] = tk.StringVar(value=str(cfg.get("max_subagent_access_tier", DEFAULT_AUTONOMY_CONFIG["max_subagent_access_tier"])))
+    vars_dict["research_preset_var"] = tk.StringVar(value=str(cfg.get("research_preset", DEFAULT_AUTONOMY_CONFIG["research_preset"])))
+    vars_dict["research_routing_var"] = tk.StringVar(value=str(cfg.get("research_model_routing", DEFAULT_AUTONOMY_CONFIG["research_model_routing"])))
+    role_tiers = cfg.get("research_role_tiers") if isinstance(cfg.get("research_role_tiers"), dict) else {}
+    for rk in ("auditor", "adversary", "prover", "synthesizer"):
+        vars_dict[f"role_tier_{rk}_var"] = tk.StringVar(value=str(role_tiers.get(rk, "") or ""))
+    vars_dict["max_step_tok_var"] = tk.StringVar(value=str(cfg.get("max_tokens_per_step", DEFAULT_AUTONOMY_CONFIG["max_tokens_per_step"])))
+    vars_dict["max_cycle_tok_var"] = tk.StringVar(value=str(cfg.get("max_tokens_per_cycle", DEFAULT_AUTONOMY_CONFIG["max_tokens_per_cycle"])))
+    vars_dict["max_session_tok_var"] = tk.StringVar(value=str(cfg.get("max_session_tokens", DEFAULT_AUTONOMY_CONFIG["max_session_tokens"])))
+    vars_dict["tool_cap_tok_var"] = tk.StringVar(value=str(cfg.get("tool_output_token_cap", DEFAULT_AUTONOMY_CONFIG["tool_output_token_cap"])))
+    vars_dict["compact_pct_var"] = tk.StringVar(value=str(cfg.get("compact_trigger_pct", DEFAULT_AUTONOMY_CONFIG["compact_trigger_pct"])))
+    vars_dict["allow_cecilia_override_var"] = tk.BooleanVar(value=bool(cfg.get("allow_cecilia_prompt_override", False)))
+
+
+def save_autonomy_settings_vars(app: Any, vars_dict: Dict[str, Any]) -> None:
+    cfg = getattr(app, "config", None)
+    if not isinstance(cfg, dict):
+        return
+
+    def _safe_int(key: str, default: int, lo: int, hi: int) -> int:
+        v = vars_dict.get(key)
+        try:
+            return max(lo, min(hi, int(str(v.get()).strip())))
+        except Exception:
+            return default
+
+    if "autonomy_mode_var" in vars_dict:
+        cfg["autonomy_mode"] = str(vars_dict["autonomy_mode_var"].get() or "semi_auto")
+    if "research_preset_var" in vars_dict:
+        val = str(vars_dict["research_preset_var"].get() or "generic")
+        all_presets = get_all_research_presets(app)
+        cfg["research_preset"] = val if val in all_presets else "generic"
+    if "research_routing_var" in vars_dict:
+        cfg["research_model_routing"] = str(vars_dict["research_routing_var"].get() or "shared_active")
+    role_tiers = dict(cfg.get("research_role_tiers") or {}) if isinstance(cfg.get("research_role_tiers"), dict) else {}
+    for rk in ("auditor", "adversary", "prover", "synthesizer"):
+        vk = f"role_tier_{rk}_var"
+        if vk in vars_dict:
+            t_val = str(vars_dict[vk].get() or "").strip()
+            if t_val:
+                role_tiers[rk] = t_val
+            else:
+                role_tiers.pop(rk, None)
+    cfg["research_role_tiers"] = role_tiers
+    if "allow_cecilia_override_var" in vars_dict:
+        cfg["allow_cecilia_prompt_override"] = bool(vars_dict["allow_cecilia_override_var"].get())
+
+    cfg["max_subagent_access_tier"] = _safe_int("max_access_tier_var", 2, 0, 4)
+    cfg["max_tokens_per_step"] = _safe_int("max_step_tok_var", 4096, 256, 32768)
+    cfg["max_tokens_per_cycle"] = _safe_int("max_cycle_tok_var", 32000, 1024, 256000)
+    cfg["max_session_tokens"] = _safe_int("max_session_tok_var", 250000, 4096, 5000000)
+    cfg["tool_output_token_cap"] = _safe_int("tool_cap_tok_var", 3072, 256, 16384)
+    cfg["compact_trigger_pct"] = _safe_int("compact_pct_var", 80, 50, 95)
+
+
+def ensure_research_orchestrator(app: Any) -> AutonomousResearchOrchestrator:
+    orch = getattr(app, "research_orchestrator", None)
+    if orch is None:
+        orch = AutonomousResearchOrchestrator(app=app)
+        setattr(app, "research_orchestrator", orch)
+    else:
+        cfg = getattr(app, "config", {}) or {}
+        orch.autonomy_mode = str(cfg.get("autonomy_mode", orch.autonomy_mode))
+        orch.max_access_tier = type(orch.max_access_tier)(int(cfg.get("max_subagent_access_tier", int(orch.max_access_tier))))
+        orch.preset = str(cfg.get("research_preset", orch.preset))
+        orch.model_routing = str(cfg.get("research_model_routing", orch.model_routing))
+    qh = getattr(app, "queue_handlers", None)
+    if isinstance(qh, dict) and "research_lifecycle" not in qh and hasattr(app, "_handle_research_lifecycle"):
+        qh["research_lifecycle"] = lambda msg: app._handle_research_lifecycle(msg)
+    return orch
+
+
+def launch_research_campaign_dialog(app: Any, parent: Optional[tk.Widget] = None) -> None:
+    """Starts or resumes an autonomous research campaign in a daemon thread."""
+    orch = ensure_research_orchestrator(app)
+    if orch.is_running:
+        messagebox.showinfo("Research Loop", "An autonomous research session is already running.", parent=parent)
+        return
+    cfg = getattr(app, "config", {}) or {}
+    preset = str(cfg.get("research_preset", "generic"))
+    all_presets = get_all_research_presets(app)
+    p_info = all_presets.get(preset, RESEARCH_PRESETS["generic"])
+    default_title = "P vs NP Micro-Frontier" if preset in ("complexity_frontier", "p_vs_np_barriers") else p_info.get("title", "Autonomous Research Task")
+    goal = simpledialog.askstring(
+        "Launch Autonomous Research",
+        f"Preset: {p_info.get('title', preset)}\nEnter research goal, topic, or theorem to investigate:",
+        initialvalue=getattr(app, "active_research_goal", default_title),
+        parent=parent,
+    )
+    if not goal or not goal.strip():
+        return
+    setattr(app, "active_research_goal", goal.strip())
+    sess_id = getattr(app, "active_research_session_id", f"res_{preset}")
+    setattr(app, "active_research_session_id", sess_id)
+
+    def _worker():
+        try:
+            res = orch.run_research_loop(
+                session_id=sess_id,
+                problem_title=goal.strip()[:120],
+                initial_goal=goal.strip(),
+                preset=preset,
+            )
+            pq = getattr(app, "process_queue", None)
+            if pq is not None:
+                pq.put({"status": "log_update", "content": f"\n[RESEARCH] Session '{sess_id}' finished: {res}\n"})
+        except Exception as exc:
+            pq = getattr(app, "process_queue", None)
+            if pq is not None:
+                pq.put({"status": "log_update", "content": f"\n[RESEARCH ERROR] {exc}\n"})
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
+def inject_agents_tab_autonomy_controls(
+    frame: tk.Frame,
+    app: Any,
+    win: tk.Toplevel,
+    vars_dict: Dict[str, Any],
+    bind_radio_contrast_fn: Optional[Callable] = None,
+) -> None:
+    """Injects Autonomy Policy, Presets, Levels 1-6 Customizer, Research Roles, and Separate Cecilia Lock into Tab 3."""
+    if "autonomy_mode_var" not in vars_dict:
+        init_autonomy_settings_vars(app, vars_dict)
+
+    bg = THEME["bg_color"]
+    fg = THEME["fg_color"]
+    w_bg = THEME["widget_bg_color"]
+    accent = THEME["electric_blue"]
+    hl = THEME.get("accent_highlight", "#00ffcc")
+
+    # --- A. Autonomous Research, Presets, Routing, Access Tiers & Token Guardrails ---
+    auto_lf = tk.LabelFrame(
+        frame, text="Autonomous Research, Access Tiers & Token Guardrails",
+        bg=bg, fg=accent, font=app.fonts["bold"], padx=8, pady=6,
+    )
+    auto_lf.pack(fill=tk.X, pady=(12, 8))
+
+    # Campaign Preset + Model Routing
+    top_cfg = tk.Frame(auto_lf, bg=bg)
+    top_cfg.pack(fill=tk.X, pady=(2, 4))
+    tk.Label(top_cfg, text="Campaign Preset:", bg=bg, fg=accent, font=app.fonts["ui_small"]).pack(side=tk.LEFT, padx=(0, 4))
+    preset_keys_fn = lambda: list(get_all_research_presets(app).keys())
+    preset_cb = ttk.Combobox(
+        top_cfg, textvariable=vars_dict["research_preset_var"],
+        values=preset_keys_fn(), state="readonly", width=20,
+    )
+    preset_cb.pack(side=tk.LEFT, padx=(0, 4))
+    ToolTip(preset_cb, "Includes built-in presets, 'custom', and your '+ New Custom' long-form deep-dive presets.", app=app)
+
+    def _new_custom_preset():
+        raw_name = simpledialog.askstring("New Custom Research Preset", "Enter preset name (e.g. ml_systems_deep_dive):", parent=win)
+        if not raw_name:
+            return
+        slug = LevelProfileManager.sanitize_preset_slug(raw_name)
+        if not slug:
+            return
+        base_custom = dict(RESEARCH_PRESETS["custom"])
+        base_custom["title"] = raw_name.strip()
+        saved_slug, _ = save_custom_research_preset(slug, base_custom, app=app)
+        preset_cb["values"] = preset_keys_fn()
+        vars_dict["research_preset_var"].set(saved_slug)
+        _load_preset_editor()
+
+    def _del_custom_preset():
+        cur_p = str(vars_dict["research_preset_var"].get() or "")
+        if cur_p in BUILTIN_CORE_PRESETS:
+            return
+        if delete_custom_research_preset(cur_p, app=app):
+            preset_cb["values"] = preset_keys_fn()
+            if cur_p != "custom":
+                vars_dict["research_preset_var"].set("custom")
+            _load_preset_editor()
+
+    tk.Button(top_cfg, text="+ New Custom", command=_new_custom_preset, bg=w_bg, fg=hl, font=app.fonts["ui_small"], padx=5).pack(side=tk.LEFT, padx=(0, 2))
+    del_preset_btn = tk.Button(top_cfg, text="Del", command=_del_custom_preset, bg=w_bg, fg="#ff8888", font=app.fonts["ui_small"], padx=4)
+    del_preset_btn.pack(side=tk.LEFT, padx=(0, 8))
+
+    tk.Label(top_cfg, text="Routing:", bg=bg, fg=accent, font=app.fonts["ui_small"]).pack(side=tk.LEFT, padx=(4, 4))
+    rt_rbs = []
+    for r_val, r_txt in [("shared_active", "Active Model (Shared)"), ("per_role", "Per-Role Override")]:
+        rb = tk.Radiobutton(
+            top_cfg, text=r_txt, variable=vars_dict["research_routing_var"], value=r_val,
+            indicatoron=False, bg=w_bg, fg=fg, selectcolor=accent,
+            activebackground=accent, activeforeground="#000000", font=app.fonts["ui_small"], padx=6,
+        )
+        rb.pack(side=tk.LEFT, padx=2)
+        rt_rbs.append((rb, r_val))
+    if bind_radio_contrast_fn:
+        bind_radio_contrast_fn(vars_dict["research_routing_var"], rt_rbs)
+
+    # Custom / Long-Form Preset Editor
+    ced_lf = tk.LabelFrame(
+        auto_lf, text="Preset & Long-Form Deep-Dive Configuration",
+        bg=bg, fg=hl, font=app.fonts["ui_small"], padx=6, pady=4,
+    )
+    ced_lf.pack(fill=tk.X, pady=(2, 6))
+
+    ced_r1 = tk.Frame(ced_lf, bg=bg)
+    ced_r1.pack(fill=tk.X, pady=(0, 3))
+    p_title_var = tk.StringVar(value="")
+    p_cycles_var = tk.StringVar(value="8")
+    p_longform_var = tk.BooleanVar(value=True)
+    p_adv_var = tk.BooleanVar(value=True)
+    p_barriers_var = tk.BooleanVar(value=False)
+    p_lean_var = tk.BooleanVar(value=False)
+
+    tk.Label(ced_r1, text="Title:", bg=bg, fg=fg, font=app.fonts["ui_small"]).pack(side=tk.LEFT, padx=(0, 3))
+    tk.Entry(ced_r1, textvariable=p_title_var, width=28, bg=w_bg, fg=fg, insertbackground=accent).pack(side=tk.LEFT, padx=(0, 8))
+    tk.Label(ced_r1, text="Max Cycles:", bg=bg, fg=fg, font=app.fonts["ui_small"]).pack(side=tk.LEFT, padx=(0, 3))
+    tk.Entry(ced_r1, textvariable=p_cycles_var, width=4, bg=w_bg, fg=fg, insertbackground=accent).pack(side=tk.LEFT, padx=(0, 8))
+
+    def _save_preset_edits():
+        cur_p = str(vars_dict["research_preset_var"].get() or "custom")
+        target_slug = "custom" if cur_p in BUILTIN_CORE_PRESETS else cur_p
+        try:
+            mc = max(1, min(50, int(str(p_cycles_var.get()).strip())))
+        except Exception:
+            mc = 8
+        payload = {
+            "title": p_title_var.get().strip() or target_slug.replace("_", " ").title(),
+            "goal_guidance": p_guid_txt.get("1.0", tk.END).strip(),
+            "long_form_deep_dive": bool(p_longform_var.get()),
+            "use_adversary": bool(p_adv_var.get()),
+            "require_barriers": bool(p_barriers_var.get()),
+            "require_lean": bool(p_lean_var.get()),
+            "max_cycles": mc,
+        }
+        saved_slug, saved_p = save_custom_research_preset(target_slug, payload, app=app)
+        preset_cb["values"] = preset_keys_fn()
+        vars_dict["research_preset_var"].set(saved_slug)
+        _load_preset_editor()
+        messagebox.showinfo("Custom Preset", f"Saved preset '{saved_slug}' to:\n{saved_p}", parent=win)
+
+    tk.Button(ced_r1, text="Save Preset", command=_save_preset_edits, bg=THEME["button_active_color"], fg=hl, font=app.fonts["ui_small"], padx=6).pack(side=tk.RIGHT)
+
+    ced_r2 = tk.Frame(ced_lf, bg=bg)
+    ced_r2.pack(fill=tk.X, pady=(0, 3))
+    for cb_lbl, cb_var in [
+        ("Long-Form Deep Dive", p_longform_var),
+        ("Adversary Audit", p_adv_var),
+        ("Complexity Barriers", p_barriers_var),
+        ("Require Lean 4", p_lean_var),
+    ]:
+        tk.Checkbutton(ced_r2, text=cb_lbl, variable=cb_var, bg=bg, fg=fg, selectcolor=w_bg, font=app.fonts["ui_small"]).pack(side=tk.LEFT, padx=(0, 8))
+
+    p_guid_txt = scrolledtext.ScrolledText(ced_lf, height=3, wrap=tk.WORD, bg=w_bg, fg=fg, insertbackground=accent, font=app.fonts["ui_small"])
+    p_guid_txt.pack(fill=tk.X, pady=(0, 2))
+
+    def _load_preset_editor(*_args):
+        all_p = get_all_research_presets(app)
+        cur_p = str(vars_dict["research_preset_var"].get() or "generic")
+        entry = all_p.get(cur_p, RESEARCH_PRESETS["generic"])
+        p_title_var.set(str(entry.get("title", cur_p)))
+        p_cycles_var.set(str(entry.get("max_cycles", 8)))
+        p_longform_var.set(bool(entry.get("long_form_deep_dive", False)))
+        p_adv_var.set(bool(entry.get("use_adversary", True)))
+        p_barriers_var.set(bool(entry.get("require_barriers", False)))
+        p_lean_var.set(bool(entry.get("require_lean", False)))
+        p_guid_txt.delete("1.0", tk.END)
+        p_guid_txt.insert("1.0", str(entry.get("goal_guidance", "")))
+        del_preset_btn.config(state="disabled" if cur_p in BUILTIN_CORE_PRESETS else "normal")
+
+    preset_cb.bind("<<ComboboxSelected>>", _load_preset_editor)
+    _load_preset_editor()
+
+    # Per-Role Model Tier Overrides (active when Per-Role Override selected)
+    rt_row = tk.Frame(auto_lf, bg=bg)
+    rt_row.pack(fill=tk.X, pady=(0, 6))
+    tk.Label(rt_row, text="Per-Role Tiers:", bg=bg, fg=accent, font=app.fonts["ui_small"]).pack(side=tk.LEFT, padx=(0, 4))
+    tier_choices = ["", "fast", "search", "low", "med", "high", "secret", "deep_cook"]
+    role_tier_cbs = []
+    for rk, r_short in [("auditor", "Simmer"), ("adversary", "SlowCooker"), ("prover", "Furnace"), ("synthesizer", "Bake")]:
+        tk.Label(rt_row, text=f"{r_short}:", bg=bg, fg=fg, font=app.fonts["ui_small"]).pack(side=tk.LEFT, padx=(2, 2))
+        rcb = ttk.Combobox(rt_row, textvariable=vars_dict[f"role_tier_{rk}_var"], values=tier_choices, state="readonly", width=9)
+        rcb.pack(side=tk.LEFT, padx=(0, 4))
+        role_tier_cbs.append(rcb)
+
+    def _sync_role_tier_state(*_args):
+        st = "readonly" if vars_dict["research_routing_var"].get() == "per_role" else "disabled"
+        for rcb in role_tier_cbs:
+            rcb.config(state=st)
+
+    vars_dict["research_routing_var"].trace_add("write", _sync_role_tier_state)
+    _sync_role_tier_state()
+
+    # Autonomy Mode push-radios
+    tk.Label(auto_lf, text="Autonomy Execution Mode:", bg=bg, fg=accent, font=app.fonts["ui_label"]).pack(anchor="w")
+    mode_row = tk.Frame(auto_lf, bg=bg)
+    mode_row.pack(anchor="w", pady=(2, 6))
+    mode_rbs = []
+    for val, txt, tip in [
+        ("manual", "Manual (1 Step)", "Pauses after every cycle for inspection."),
+        ("semi_auto", "Semi-Auto (Verified Gate)", "Runs continuously; pauses when Lean 4 verifies a novel lemma."),
+        ("full_auto", "Full Auto (Bounded)", "Runs autonomously until session token cap or human interrupt."),
+    ]:
+        rb = tk.Radiobutton(
+            mode_row, text=txt, variable=vars_dict["autonomy_mode_var"], value=val,
+            indicatoron=False, bg=w_bg, fg=fg, selectcolor=accent,
+            activebackground=accent, activeforeground="#000000", font=app.fonts["ui_small"], padx=6,
+        )
+        rb.pack(side=tk.LEFT, padx=2)
+        ToolTip(rb, tip, app=app)
+        mode_rbs.append((rb, val))
+    if bind_radio_contrast_fn:
+        bind_radio_contrast_fn(vars_dict["autonomy_mode_var"], mode_rbs)
+
+    # Max Subagent Access Tier push-radios (0..4)
+    tk.Label(auto_lf, text="Max Subagent Access Tier:", bg=bg, fg=accent, font=app.fonts["ui_label"]).pack(anchor="w")
+    tier_row = tk.Frame(auto_lf, bg=bg)
+    tier_row.pack(anchor="w", pady=(2, 4))
+    tier_rbs = []
+    for val, txt, tip in [
+        ("0", "T0 Read-Only", "Inference + Kiwix ZIM + local FTS5 KB only."),
+        ("1", "T1 Research Net", "T0 + live arXiv/ECCC/web lookups (when not offline)."),
+        ("2", "T2 Lean Compute", "T1 + sandboxed Lean 4 CLI verifier + SQLite ledger writes."),
+        ("3", "T3 MCP / DAG", "T2 + SemanticVault compaction + SerenityDev MCP (72h Vault gate)."),
+        ("4", "T4 Sys / Shell", "T3 + terminal commands (requires Approve/Deny popup)."),
+    ]:
+        rb = tk.Radiobutton(
+            tier_row, text=txt, variable=vars_dict["max_access_tier_var"], value=val,
+            indicatoron=False, bg=w_bg, fg="#ff6666" if val == "4" else fg,
+            selectcolor="#cc2222" if val == "4" else accent,
+            activebackground=accent, activeforeground="#000000", font=app.fonts["ui_small"], padx=5,
+        )
+        rb.pack(side=tk.LEFT, padx=2)
+        ToolTip(rb, tip, app=app)
+        tier_rbs.append((rb, val))
+    if bind_radio_contrast_fn:
+        bind_radio_contrast_fn(vars_dict["max_access_tier_var"], tier_rbs)
+
+    tier_warn_lbl = tk.Label(auto_lf, text="", bg=bg, fg="#ff5555", font=app.fonts["ui_small"])
+    tier_warn_lbl.pack(anchor="w", pady=(0, 4))
+
+    def _sync_tier_warning(*_args):
+        t = str(vars_dict["max_access_tier_var"].get())
+        if t == "4":
+            tier_warn_lbl.config(text="WARNING: Tier 4 permits shell/PC automation. Keep Approve/Deny popups active.", fg="#ff5555")
+        elif t == "3":
+            vm = getattr(app, "vault_manager", None)
+            vet = bool(vm and hasattr(vm, "has_full_repo_read_access") and vm.has_full_repo_read_access(72.0))
+            tier_warn_lbl.config(
+                text="Tier 3 Verified (72h Veteran Vault Active)." if vet else "Note: Tier 3 repo/MCP scope requires an unlocked 72h+ Vault profile.",
+                fg="#00ff88" if vet else "#ffaa44",
+            )
+        else:
+            tier_warn_lbl.config(text="Sandboxed execution active.", fg="#888888")
+
+    vars_dict["max_access_tier_var"].trace_add("write", _sync_tier_warning)
+    _sync_tier_warning()
+
+    # Token Circuit Breakers Row
+    tok_grid = tk.Frame(auto_lf, bg=bg)
+    tok_grid.pack(fill=tk.X, pady=(4, 2))
+    for lbl_txt, v_key, width, tip in [
+        ("Step Max:", "max_step_tok_var", 7, "Output cap per subagent call."),
+        ("Cycle Cap:", "max_cycle_tok_var", 7, "Total tokens per research cycle."),
+        ("Session Cap:", "max_session_tok_var", 8, "Global circuit breaker before auto-pausing."),
+        ("Tool Cap:", "tool_cap_tok_var", 6, "Hard ceiling on injected ZIM/arXiv/Lean logs."),
+        ("Compact %:", "compact_pct_var", 4, "Context occupancy % triggering compaction."),
+    ]:
+        tk.Label(tok_grid, text=lbl_txt, bg=bg, fg=fg, font=app.fonts["ui_small"]).pack(side=tk.LEFT, padx=(4, 2))
+        e = tk.Entry(tok_grid, textvariable=vars_dict[v_key], width=width, bg=w_bg, fg=fg, insertbackground=accent)
+        bind_entry_limit(e, max_len=8)
+        e.pack(side=tk.LEFT, padx=(0, 6))
+        ToolTip(e, tip, app=app)
+
+    store = LevelProfileManager.load(app=app)
+
+    # --- B. Separate Research Subagent Role Profiles (Decoupled from Persona Slider) ---
+    role_lf = tk.LabelFrame(
+        frame, text="Research Subagent Roles (Auditor / Adversary / Prover / Synthesizer)",
+        bg=bg, fg=accent, font=app.fonts["bold"], padx=8, pady=6,
+    )
+    role_lf.pack(fill=tk.X, pady=(4, 8))
+
+    role_top = tk.Frame(role_lf, bg=bg)
+    role_top.pack(fill=tk.X, pady=(2, 4))
+    sel_role_var = tk.StringVar(value=str(getattr(app, "config", {}).get("active_research_role", "prover")))
+    role_keys = lambda: sorted(list((store.get("research_roles") or {}).keys()))
+    if sel_role_var.get() not in role_keys():
+        sel_role_var.set("prover")
+    role_cb = ttk.Combobox(role_top, textvariable=sel_role_var, values=role_keys(), state="readonly", width=16)
+    tk.Label(role_top, text="Research Role:", bg=bg, fg=fg, font=app.fonts["ui_small"]).pack(side=tk.LEFT, padx=(0, 4))
+    role_cb.pack(side=tk.LEFT, padx=(0, 6))
+    role_cook_lbl = tk.Label(role_top, text="", bg=bg, fg=hl, font=app.fonts["ui_small"])
+    role_cook_lbl.pack(side=tk.LEFT, padx=(0, 8))
+
+    r_temp_var = tk.StringVar(value="0.2")
+    r_overfill_var = tk.StringVar(value="autocont")
+    tk.Label(role_top, text="Temp:", bg=bg, fg=fg, font=app.fonts["ui_small"]).pack(side=tk.LEFT, padx=(4, 2))
+    tk.Entry(role_top, textvariable=r_temp_var, width=5, bg=w_bg, fg=fg, insertbackground=accent).pack(side=tk.LEFT)
+    tk.Label(role_top, text="Overfill:", bg=bg, fg=fg, font=app.fonts["ui_small"]).pack(side=tk.LEFT, padx=(6, 2))
+    ttk.Combobox(role_top, textvariable=r_overfill_var, values=["off", "respond", "wrapup", "autocont"], state="readonly", width=9).pack(side=tk.LEFT)
+
+    def _add_research_role():
+        new_id = simpledialog.askstring("New Research Role", "Enter new role slug (e.g. conjecturer):", parent=win)
+        if not new_id:
+            return
+        clean = "".join(c for c in new_id.strip().lower() if c.isalnum() or c in ("_", "-"))
+        if not clean:
+            return
+        fresh = LevelProfileManager.load(app=app)
+        store.update(fresh)
+        store.setdefault("research_roles", {}).setdefault(clean, {
+            "display_name": clean.title(),
+            "system_prompt": "",
+            "temperature": 0.3,
+            "overfill_mode": "autocont",
+            "max_tokens": 4096,
+            "required_tier": 2,
+        })
+        role_cb["values"] = role_keys()
+        sel_role_var.set(clean)
+        _load_role()
+
+    tk.Button(role_top, text="+ New Role", command=_add_research_role, bg=w_bg, fg=hl, font=app.fonts["ui_small"], padx=6).pack(side=tk.RIGHT)
+
+    role_txt = scrolledtext.ScrolledText(role_lf, height=4, wrap=tk.WORD, bg=w_bg, fg=fg, insertbackground=accent, font=app.fonts["ui_small"])
+    role_txt.pack(fill=tk.X, pady=(2, 4))
+
+    def _load_role(*_args):
+        rk = sel_role_var.get()
+        entry = (store.get("research_roles") or {}).get(rk, {})
+        st_name, st_lvl, _st_desc = get_role_cook_stage(rk, entry.get("display_name", rk.title()))
+        role_cook_lbl.config(text=f"[{st_name} • Lvl {st_lvl}]")
+        r_temp_var.set(str(entry.get("temperature", 0.25)))
+        r_overfill_var.set(str(entry.get("overfill_mode", "autocont")))
+        role_txt.delete("1.0", tk.END)
+        role_txt.insert("1.0", entry.get("custom_system_prompt") or entry.get("system_prompt") or "")
+
+    def _save_role():
+        rk = sel_role_var.get()
+        try:
+            tf = float(r_temp_var.get())
+        except Exception:
+            tf = 0.25
+        fresh = LevelProfileManager.load(app=app)
+        fresh.setdefault("research_roles", {}).update(store.get("research_roles") or {})
+        entry = fresh.setdefault("research_roles", {}).setdefault(rk, {})
+        entry["system_prompt"] = role_txt.get("1.0", tk.END).strip()
+        entry["custom_system_prompt"] = entry["system_prompt"]
+        entry["temperature"] = tf
+        entry["overfill_mode"] = r_overfill_var.get()
+        store.update(fresh)
+        saved_p = LevelProfileManager.save(fresh, app=app)
+        if hasattr(app, "config") and isinstance(app.config, dict):
+            app.config["active_research_role"] = rk
+        messagebox.showinfo("Research Role", f"Saved research role '{rk}' to:\n{saved_p}", parent=win)
+
+    role_cb.bind("<<ComboboxSelected>>", _load_role)
+    tk.Button(role_lf, text="Save Research Role", command=_save_role, bg=THEME["button_active_color"], fg=hl, font=app.fonts["ui_small"], padx=8).pack(anchor="w")
+    _load_role()
+
+
+def build_quick_settings_autonomy_col(
+    col: tk.Frame,
+    app: Any,
+    save_hooks: list,
+    close_popup_fn: Optional[Callable[[], None]] = None,
+) -> None:
+    """Renders compact Autonomy & Research controls inside SerenityPC's Quick Settings popup."""
+    bg = THEME["bg_color"]
+    fg = THEME["fg_color"]
+    w_bg = THEME["widget_bg_color"]
+    accent = THEME.get("electric_blue", "#00d4ff")
+    hl = THEME.get("accent_highlight", "#00ffcc")
+
+    cfg = getattr(app, "config", {}) or {}
+    q_mode_var = tk.StringVar(value=str(cfg.get("autonomy_mode", "semi_auto")))
+    q_tier_var = tk.StringVar(value=str(cfg.get("max_subagent_access_tier", 2)))
+    q_preset_var = tk.StringVar(value=str(cfg.get("research_preset", "generic")))
+
+    r_top = tk.Frame(col, bg=bg)
+    r_top.pack(fill=tk.X, pady=(4, 2))
+    mode_cb = ttk.Combobox(r_top, textvariable=q_mode_var, values=["manual", "semi_auto", "full_auto"], state="readonly", width=10)
+    mode_cb.pack(side=tk.LEFT, padx=(0, 3))
+    tier_cb = ttk.Combobox(r_top, textvariable=q_tier_var, values=["0", "1", "2", "3", "4"], state="readonly", width=3)
+    tier_cb.pack(side=tk.LEFT, padx=(0, 3))
+    preset_cb = ttk.Combobox(r_top, textvariable=q_preset_var, values=list(get_all_research_presets(app).keys()), state="readonly", width=13)
+    preset_cb.pack(side=tk.LEFT)
+
+    def _quick_new_custom():
+        raw_name = simpledialog.askstring("New Custom Preset", "Enter preset name:", parent=col)
+        if not raw_name:
+            return
+        slug = LevelProfileManager.sanitize_preset_slug(raw_name)
+        if not slug:
+            return
+        base_custom = dict(RESEARCH_PRESETS["custom"])
+        base_custom["title"] = raw_name.strip()
+        saved_slug, _ = save_custom_research_preset(slug, base_custom, app=app)
+        preset_cb["values"] = list(get_all_research_presets(app).keys())
+        q_preset_var.set(saved_slug)
+        _sync_q()
+
+    tk.Button(r_top, text="+", command=_quick_new_custom, bg=w_bg, fg=hl, font=app.fonts["ui_small"], padx=4).pack(side=tk.LEFT, padx=(2, 0))
+
+    def _sync_q(*_e):
+        if isinstance(getattr(app, "config", None), dict):
+            app.config["autonomy_mode"] = q_mode_var.get()
+            app.config["max_subagent_access_tier"] = int(q_tier_var.get() or 2)
+            app.config["research_preset"] = q_preset_var.get()
+            if hasattr(app, "save_config"):
+                app.save_config()
+        orch = getattr(app, "research_orchestrator", None)
+        if orch is not None:
+            orch.autonomy_mode = q_mode_var.get()
+            orch.preset = q_preset_var.get()
+
+    for cb in (mode_cb, tier_cb, preset_cb):
+        cb.bind("<<ComboboxSelected>>", _sync_q)
+
+    def _save_hook():
+        _sync_q()
+        return False
+
+    save_hooks.append(_save_hook)
+
+    orch = getattr(app, "research_orchestrator", None)
+    cap = int(cfg.get("max_session_tokens", 250000) or 250000)
+    tok_lbl = tk.Label(col, text=f"Cap: {cap // 1000}k tok | {'RUNNING' if (orch and orch.is_running) else 'IDLE'}", bg=bg, fg=hl, font=app.fonts["ui_small"])
+    tok_lbl.pack(anchor="center", pady=(2, 2))
+
+    r_btn = tk.Frame(col, bg=bg)
+    r_btn.pack(anchor="center", pady=(2, 0))
+
+    def _start_or_resume():
+        if close_popup_fn:
+            close_popup_fn()
+        launch_research_campaign_dialog(app, parent=getattr(app, "root", None))
+
+    def _pause_steer():
+        orch_i = ensure_research_orchestrator(app)
+        note = simpledialog.askstring("Pause & Steer (Wrapup)", "Optional steering directive before wrapup pause:", parent=col)
+        orch_i.request_pause_and_steer(steering_note=note, session_id=getattr(app, "active_research_session_id", "res_generic"))
+        tok_lbl.config(text="WRAPUP PAUSE REQUESTED", fg="#ffaa44")
+
+    def _hard_abort():
+        orch_i = ensure_research_orchestrator(app)
+        orch_i.request_hard_abort()
+        tok_lbl.config(text="ABORTED (Ledger Safe)", fg="#ff5555")
+
+    tk.Button(r_btn, text="Run", command=_start_or_resume, bg=w_bg, fg=hl, font=app.fonts["ui_small"], padx=5).pack(side=tk.LEFT, padx=1)
+    tk.Button(r_btn, text="Pause", command=_pause_steer, bg=w_bg, fg="#ffaa44", font=app.fonts["ui_small"], padx=5).pack(side=tk.LEFT, padx=1)
+    tk.Button(r_btn, text="Abort", command=_hard_abort, bg="#330000", fg="#ff6666", font=app.fonts["ui_small"], padx=5).pack(side=tk.LEFT, padx=1)
