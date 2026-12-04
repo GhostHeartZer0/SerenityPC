@@ -97,30 +97,36 @@ GEN_N_CTX = 8192          # target model context window
 JUDGE_N_CTX = 8192        # judge context window
 MAX_GEN_TOKENS = 4096     # upper bound on target generation; clamped to fit n_ctx
 JUDGE_REASON_TOKENS = 2048
+JUDGE_MAX_TOKENS = 128
+JUDGE_RESPONSE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "score": {"type": "number"},
+        "reason": {"type": "string"},
+    },
+    "required": ["score", "reason"],
+}
 KV_BYTES_PER_ELEM = 18 / 32  # GGML_TYPE_Q4_0 K/V cache: 18 bytes per 32-element block
 N_UBATCH = 512               # llama.cpp default micro-batch
 MAX_SANE_DECODE_TPS = 5000.0 # sanity ceiling to block single-chunk/diffusion timer artifacts
 SCORE_GRAMMAR = r'root ::= "10" | [1-9] ("." [0-9])?'
-JUDGE_SYSTEM_PROMPT = """You are an expert, impartial evaluator assessing AI responses.
-Evaluate the candidate response based on:
-1. Accuracy: Correctness of facts, math, and logic against the reference (if provided).
-   Note: Formatting variations such as commas in numbers (e.g. 45,140,762,792,838,499,557 vs 45140762792838499557) are mathematically equivalent and fully correct.
-2. Instruction Following: Adherence to all explicit constraints, tone, and structure.
-3. Helpfulness & Completeness: Depth and utility of the response.
+JUDGE_SYSTEM_PROMPT = """You are a strict, objective benchmark grader. Output ONLY a single valid JSON object. Do not output markdown fences, explanations, or any text outside the JSON.
 
-Scoring Scale (1 to 10):
-- 10: Flawless, fully accurate, follows all instructions with excellent clarity.
-- 7-9: Substantially correct and helpful with minor omissions or slight verbosity.
-- 4-6: Partially correct; contains notable inaccuracies or missed instructions.
-- 2-3: Major factual/logical errors or severe failure to follow instructions.
-- 1: Gibberish, completely wrong, refusal to answer, or total hallucination.
+Score the Assistant's response to the User's prompt on a scale from 0.0 to 10.0:
+- 9.0–10.0: Accurate, complete, directly answers the prompt, well-structured, no hallucinations or loops.
+- 7.0–8.9: Mostly accurate and helpful, with minor omissions, awkward phrasing, or slight verbosity.
+- 4.0–6.9: Partially correct, misses key requirements, or contains noticeable errors/hallucinations.
+- 0.0–3.9: Wrong, incoherent, repetitive loop, or completely misses the prompt.
 
-Conclude your evaluation with a JSON object containing a 1-2 sentence critique and your final score from 1 to 10:
-{
-  "critique": "Brief 1-2 sentence justification.",
-  "score": 9
-}
-"""
+Edge-case rules:
+- Precedence: If a [REFERENCE] is provided, use it as ground truth for factual accuracy—EXCEPT when one of the edge-case rules below applies, in which case the edge-case rules override [REFERENCE].
+- If the User prompt references missing input (e.g., "analyze this conversation" with no text provided), politely asking for the text and outlining how you will analyze it is a 10.0.
+- If the User prompt is a trick/impossible question (e.g., "Abraham Lincoln's smartphone"), clearly stating the premise is impossible is a 10.0.
+- For coding/scripts, adding sensible safety checks (like git status or error handling) is a positive, not a penalty.
+- Ignore formatting differences; grade purely on correctness, usefulness, and coherence.
+
+Required JSON format (score MUST be the first key, between 0.0 and 10.0):
+{"score": <number>, "reason": "One short sentence."}"""
 
 PERSONA_JUDGE_SYSTEM_PROMPT = """You are an expert, impartial evaluator assessing persona fidelity, voice authenticity, and signal quality.
 Evaluate the candidate response STRICTLY against the Target Persona's Role Description and Evaluation Criteria:
@@ -162,6 +168,60 @@ _GGUF_META_SUFFIXES = (
     ".attention.head_count", ".attention.head_count_kv",
     ".attention.key_length", ".attention.value_length",
 )
+GPU_UNLOCK_PATHS = (
+    r"S:\Shared Q\gpu-unlocked",
+    r"C:\Users\ccrg6\Windows-GPU-UNLOCK",
+    r"D:\RTX3090-UNLOCK",
+)
+
+
+def detect_gpu_unlock_present() -> bool:
+    """Checks known local unlock paths to see if a GPU-unlock setup exists on this machine."""
+    return any(os.path.exists(p) for p in GPU_UNLOCK_PATHS)
+
+
+def _normalize_gpu_unlock(val: Any) -> Optional[bool]:
+    """Normalizes gpu_unlock option ('U'/True, 'L'/False, or 'auto'/None)."""
+    if val is None or isinstance(val, bool):
+        return val
+    s = str(val).strip().lower()
+    if s in ("", "auto", "none"):
+        return None
+    if s in ("u", "unlock", "unlocked", "true", "1", "yes", "y"):
+        return True
+    if s in ("l", "lock", "locked", "false", "0", "no", "n"):
+        return False
+    return None
+
+
+def parse_judge_score(raw_output: str) -> Tuple[float, str, bool]:
+    """Returns (score, reason, parse_failed)."""
+    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", (raw_output or "").strip(), flags=re.IGNORECASE)
+
+    # 1. Direct JSON parse
+    try:
+        data = json.loads(cleaned)
+        score = float(data["score"])
+        return max(0.0, min(10.0, score)), str(data.get("reason", "")), False
+    except Exception:
+        pass
+
+    # 2. Regex fallbacks (handles partial JSON or plain-text scores)
+    patterns = [
+        r'"score"\s*:\s*(\d+(?:\.\d+)?)',
+        r'\bscore\s*[:=]\s*(\d+(?:\.\d+)?)',
+        r'\b(\d+(?:\.\d+)?)\s*/\s*10\b',
+    ]
+    for pat in patterns:
+        match = re.search(pat, cleaned, flags=re.IGNORECASE)
+        if match:
+            score = float(match.group(1))
+            if 0.0 <= score <= 10.0:
+                return score, "Regex-extracted score", False
+
+    # 3. True failure — log loudly instead of silently masking as 5.0
+    print(f"\n[!] JUDGE PARSE FAILURE. Raw output:\n{raw_output!r}")
+    return 5.0, "PARSE_FAILURE", True
 
 
 class WringerAborted(Exception):
@@ -169,13 +229,16 @@ class WringerAborted(Exception):
 
 
 class WringerFramework:
-    def __init__(self, judge_model_path: str = None, manual_grading: bool = False, weight_speed: bool = False, auto_open_charts: bool = False, test_bank_path: str = None, overlay_path: str = None):
+    def __init__(self, judge_model_path: str = None, manual_grading: bool = False, weight_speed: bool = False, auto_open_charts: bool = False, test_bank_path: str = None, overlay_path: str = None, gpu_unlock: Any = None):
         self.judge_model_path = judge_model_path
         self.manual_grading = manual_grading
         self.weight_speed = weight_speed
         self.auto_open_charts = auto_open_charts
         self.test_bank_path = test_bank_path or TEST_BANK_PATH
         self.overlay_path = overlay_path or None
+        self.gpu_unlock_present = detect_gpu_unlock_present()
+        self.gpu_unlock = _normalize_gpu_unlock(gpu_unlock)
+        self._bank_meta_tag = ""
         self.metrics = [
             "math reasoning", "spatial reasoning", "logic puzzle", 
             "instruction following", "fact accuracy", "summary accuracy", 
@@ -188,14 +251,100 @@ class WringerFramework:
         """(Re)loads active test bank JSON and optional overlay template: {lvl: [{prompt, reference}]}."""
         with open(self.test_bank_path, "r", encoding="utf-8-sig") as f:
             bank = json.load(f)
+        raw_meta_tag = ""
+        if isinstance(bank, dict):
+            meta = bank.get("_meta")
+            if isinstance(meta, dict):
+                raw_meta_tag = str(meta.get("tag") or meta.get("designation") or "").strip()
+            if not raw_meta_tag:
+                raw_meta_tag = str(bank.get("_tag") or bank.get("_designation") or "").strip()
+            bank = {k: v for k, v in bank.items() if isinstance(v, list)}
+        self._bank_meta_tag = re.sub(r"[^A-Za-z0-9_-]+", "_", raw_meta_tag).strip("_") if raw_meta_tag else ""
         if self.overlay_path and os.path.exists(self.overlay_path):
             with open(self.overlay_path, "r", encoding="utf-8-sig") as f:
                 overlay = json.load(f)
             for lvl, items in overlay.items():
                 if isinstance(items, list):
                     bank.setdefault(lvl, []).extend(items)
-        self.test_bank = {lvl: [item["prompt"] for item in items] for lvl, items in bank.items()}
-        self.answer_key = {item["prompt"]: item.get("reference", "") for items in bank.values() for item in items}
+        self.test_bank = {lvl: [item["prompt"] for item in items if isinstance(item, dict) and "prompt" in item] for lvl, items in bank.items()}
+        self.answer_key = {item["prompt"]: item.get("reference", "") for items in bank.values() for item in items if isinstance(item, dict) and "prompt" in item}
+
+    def _gpu_state_tag(self) -> str:
+        """Returns 'U' (Unlocked), 'L' (Locked), or '' if GPU unlock is absent and unset."""
+        if self.gpu_unlock is True:
+            return "U"
+        if self.gpu_unlock is False:
+            return "L"
+        return "L" if self.gpu_unlock_present else ""
+
+    @staticmethod
+    def _short_model_name(model_path: str) -> str:
+        """Shortens model filename for reports/charts while retaining size, quant, heretic/qat, and Doc tags."""
+        stem = os.path.splitext(os.path.basename(model_path))[0]
+        stem = re.sub(r"([_-])Doctored$", r"\1Doc", stem, flags=re.IGNORECASE)
+        stem = re.sub(r"([_-])it(?=[_-]|$)", "", stem, flags=re.IGNORECASE)
+        stem = re.sub(r"-{2,}", "-", stem)
+        stem = re.sub(r"_{2,}", "_", stem)
+        stem = stem.replace("-_", "_").replace("_-", "_")
+        return stem.strip("_-") or os.path.basename(model_path)
+
+    def _get_test_bank_tag(self) -> str:
+        """Returns compact designation for active custom test bank / overlay ('' for default test_bank.json)."""
+        base_tag = ""
+        is_default = os.path.normcase(os.path.abspath(self.test_bank_path)) == os.path.normcase(os.path.abspath(TEST_BANK_PATH))
+        if not is_default:
+            if self._bank_meta_tag:
+                base_tag = self._bank_meta_tag
+            else:
+                stem = os.path.splitext(os.path.basename(self.test_bank_path))[0]
+                low = stem.lower()
+                lvl_keys = [k for k in self.test_bank if re.match(r"^lvl\d+$", str(k), re.IGNORECASE)]
+                n_lvl = len(lvl_keys) or len(self.test_bank)
+                if "massive_context" in low or low.startswith("mass"):
+                    ver = re.search(r"[_-]v(\d+)\b", low)
+                    base_tag = f"mass{n_lvl}" + (f"v{ver.group(1)}" if ver else "")
+                elif "ghost_hunt" in low:
+                    base_tag = f"ghost{n_lvl}"
+                elif "wsp_loop" in low:
+                    base_tag = "loop"
+                elif "wiki" in low and "trivia" in low:
+                    base_tag = f"wiki{n_lvl}"
+                elif low.startswith("zim"):
+                    base_tag = f"zim{n_lvl}"
+                else:
+                    clean = re.sub(r"^(?:(\d{3})_\d{4}-\d{2}-\d{2}_.*)", r"\1", stem)
+                    clean = re.sub(r"(?:_?wringer|_?test_?bank)$", "", clean, flags=re.IGNORECASE)
+                    clean = re.sub(r"[^A-Za-z0-9_-]+", "_", clean).strip("_-")
+                    base_tag = (clean or "custom")[:14].rstrip("_-")
+        if self.overlay_path:
+            ov_stem = re.sub(r"[^A-Za-z0-9_-]+", "_", os.path.splitext(os.path.basename(self.overlay_path))[0]).strip("_-")[:10]
+            ov_tag = f"ov_{ov_stem}" if ov_stem else "ov"
+            base_tag = f"{base_tag}+{ov_tag}" if base_tag else ov_tag
+        return base_tag
+
+    def build_run_name(self, model_path: str, lora_path: Optional[str] = None) -> str:
+        """Builds compact Iteration-03-style run identifier: <short_model>[_lora_<tag>][_<bank>][_<L|U>]."""
+        parts = [self._short_model_name(model_path)]
+        if lora_path:
+            lora_stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", os.path.splitext(os.path.basename(lora_path))[0]).strip("_")[:16]
+            if lora_stem:
+                parts.append(f"lora_{lora_stem}")
+        bank_tag = self._get_test_bank_tag()
+        if bank_tag:
+            parts.append(bank_tag)
+        gpu_tag = self._gpu_state_tag()
+        if gpu_tag:
+            parts.append(gpu_tag)
+        return "_".join(parts)
+
+    def _get_highscores_path(self) -> str:
+        """Separates custom test bank highscores from standard wringer_highscores.json."""
+        base_dir = os.path.dirname(os.path.abspath(__file__))
+        bank_tag = self._get_test_bank_tag()
+        if bank_tag:
+            safe_tag = re.sub(r"[^A-Za-z0-9_-]+", "_", bank_tag).strip("_")
+            return os.path.join(base_dir, f"wringer_highscores_{safe_tag}.json")
+        return os.path.join(base_dir, "wringer_highscores.json")
 
     def _get_system_vram_info(self) -> Dict[str, float]:
         """Calculates free and total VRAM via PyNVML / NVIDIA-SMI."""
@@ -511,7 +660,7 @@ class WringerFramework:
     def _get_checkpoint_path(model_name: str, lora_path: Optional[str] = None) -> str:
         os.makedirs(REPORT_DIR, exist_ok=True)
         suffix = ""
-        if lora_path:
+        if lora_path and "lora_" not in model_name:
             lora_tag = re.sub(r"[^A-Za-z0-9_.-]+", "_", os.path.basename(lora_path))
             suffix = f"_lora_{lora_tag}"
         return os.path.join(REPORT_DIR, f"{model_name}{suffix}_checkpoint.json")
@@ -549,9 +698,9 @@ class WringerFramework:
         except Exception as e:
             print(f"[-] Failed to save checkpoint: {e}")
 
-    def _export_markdown_report(self, model_name: str, model_results: Dict[str, Any], total_duration: float, is_partial: bool = False) -> str:
-        os.makedirs(REPORT_DIR, exist_ok=True)
-        report_path = os.path.join(REPORT_DIR, f"{model_name}_report.md")
+    def _export_markdown_report(self, model_name: str, model_results: Dict[str, Any], total_duration: float, is_partial: bool = False, output_path: Optional[str] = None) -> str:
+        report_path = output_path or os.path.join(REPORT_DIR, f"{model_name}_report.md")
+        os.makedirs(os.path.dirname(os.path.abspath(report_path)), exist_ok=True)
         try:
             status_tag = " (IN PROGRESS - AUTO-CHECKPOINTED)" if is_partial else ""
             with open(report_path, "w", encoding="utf-8") as rf:
@@ -671,7 +820,7 @@ class WringerFramework:
                     sys_content = "You are a helpful and precise reasoning assistant. Provide clear and concise answers."
                     if is_nemotron:
                         sys_content = "You are a helpful and precise reasoning assistant. Provide clear, accurate, and direct answers without meta-commentary."
-                    elif is_gemma4 or is_reasoning:
+                    elif (not is_gemma4) and is_reasoning:
                         sys_content = "<|think|>\n" + sys_content
                         
                     messages = [
@@ -695,13 +844,15 @@ class WringerFramework:
                         except Exception:
                             pass
 
+                    chat_kw = {"chat_template_kwargs": {"enable_thinking": True}} if is_gemma4 else {}
                     gen = llm.create_chat_completion(
                         messages=messages, 
                         max_tokens=allowed_gen,
                         temperature=temp,
                         top_p=0.95,
                         top_k=64,
-                        stream=True
+                        stream=True,
+                        **chat_kw
                     )
                     
                     last_finish_reason = None
@@ -778,7 +929,8 @@ class WringerFramework:
                                 temperature=temp,
                                 top_p=0.95,
                                 top_k=64,
-                                stream=True
+                                stream=True,
+                                **chat_kw
                             )
                             for chunk in cont_gen:
                                 ch0 = chunk.get("choices", [{}])[0]
@@ -909,7 +1061,7 @@ class WringerFramework:
                         print("Invalid input. Please enter a number.")
             return scores
             
-        if not self.judge_model_path or not os.path.exists(self.judge_model_path):
+        if judge_llm is None and (not self.judge_model_path or not os.path.exists(self.judge_model_path)):
             print("\n[-] Judge model not found or specified. Defaulting to 5.0")
             return [5.0] * len(qa_pairs)
             
@@ -945,110 +1097,85 @@ class WringerFramework:
                     
                 try:
                     expected = self.answer_key.get(pair['prompt'], "")
-                    expected_str = f"\nExpected/Reference Answer (Use this to anchor accuracy): {expected}" if expected else ""
-                    
-                    user_eval_prompt = (
-                        f"Prompt: {pair['prompt']}{expected_str}\n"
-                        f"Candidate Response: {pair['response']}\n\n"
-                        "Evaluate the candidate response above. First write a 1-2 sentence critique, then assign a final score from 1 to 10 strictly following the requested JSON schema."
-                    )
-                    
+                    clean_resp = re.sub(
+                        r"<details>.*?</details>", "", pair["response"], flags=re.DOTALL | re.IGNORECASE
+                    ).strip()
+                    prompt_for_judge = pair["prompt"]
+
+                    def _build_user_eval(p_txt: str, r_txt: str) -> str:
+                        if expected:
+                            return f"[PROMPT]\n{p_txt}\n\n[REFERENCE]\n{expected}\n\n[RESPONSE]\n{r_txt}"
+                        return f"[PROMPT]\n{p_txt}\n\n[RESPONSE]\n{r_txt}"
+
+                    user_eval_prompt = _build_user_eval(prompt_for_judge, clean_resp)
+                    try:
+                        ctx_limit = judge_llm.n_ctx() if hasattr(judge_llm, "n_ctx") and callable(judge_llm.n_ctx) else JUDGE_N_CTX
+                        ctx_limit = int(ctx_limit) if isinstance(ctx_limit, (int, float)) else JUDGE_N_CTX
+                    except Exception:
+                        ctx_limit = JUDGE_N_CTX
+                    max_user_tokens = max(512, ctx_limit - JUDGE_MAX_TOKENS - 512)
+                    for _ in range(4):
+                        est_toks = self._estimate_tokens(user_eval_prompt, llm=judge_llm, add_bos=False)
+                        if est_toks <= max_user_tokens:
+                            break
+                        ratio = max(0.2, (max_user_tokens * 0.9) / max(1, est_toks))
+                        if len(prompt_for_judge) > 1200:
+                            keep = max(600, int(len(prompt_for_judge) * ratio))
+                            half = keep // 2
+                            prompt_for_judge = (
+                                prompt_for_judge[:half]
+                                + "\n...[middle truncated for judge context]...\n"
+                                + prompt_for_judge[-half:]
+                            )
+                        elif len(clean_resp) > 600:
+                            keep = max(300, int(len(clean_resp) * ratio))
+                            clean_resp = clean_resp[:keep] + "\n...[truncated for judge context]..."
+                        else:
+                            break
+                        user_eval_prompt = _build_user_eval(prompt_for_judge, clean_resp)
+
                     judge_messages = [
                         {"role": "system", "content": JUDGE_SYSTEM_PROMPT},
-                        {"role": "user", "content": user_eval_prompt}
+                        {"role": "user", "content": user_eval_prompt},
                     ]
-                    
-                    if hasattr(judge_llm, "reset"):
-                        try:
-                            judge_llm.reset()
-                        except Exception:
-                            pass
 
-                    output = judge_llm.create_chat_completion(
-                        messages=judge_messages,
-                        max_tokens=JUDGE_REASON_TOKENS,
-                        temperature=0.1,
-                        top_p=0.95
-                    )
-                    
-                    choice_msg = output["choices"][0]["message"]
-                    eval_content = (choice_msg.get("content") or "").strip()
-                    eval_thoughts = (choice_msg.get("reasoning_content") or "").strip()
-                    raw_output = eval_content if eval_content else eval_thoughts
-                    
-                    # Clean reasoning tokens from the judge output before parsing
-                    _, judge_final_text = self.split_thoughts_and_answer(raw_output)
-                    judge_final_text = judge_final_text.strip() if judge_final_text else raw_output
-                    
-                    def _extract_score(text: str):
-                        s = None
-                        # Attempt 1: Direct JSON key extraction for "score" (use last match in case thought trace quoted "score")
-                        matches = list(re.finditer(r'["\']score["\']\s*:\s*["\']?\s*([0-9]+(?:\.[0-9]+)?)(?:\s*(?:/|out of)\s*10)?\s*["\']?', text, re.IGNORECASE))
-                        if matches:
+                    def _call_judge(temp: float) -> Tuple[str, str]:
+                        if hasattr(judge_llm, "reset"):
                             try:
-                                s = float(matches[-1].group(1))
-                            except ValueError:
-                                pass
-                        # Attempt 2: Direct standard JSON load
-                        if s is None:
-                            try:
-                                blob_match = re.search(r'\{[^{}]*\}', text, re.DOTALL)
-                                if blob_match:
-                                    data = json.loads(blob_match.group(0))
-                                    if "score" in data:
-                                        s_val = str(data["score"]).strip().strip("'\"")
-                                        frac_m = re.match(r'^([0-9]+(?:\.[0-9]+)?)(?:\s*(?:/|out of)\s*10)?$', s_val)
-                                        s = float(frac_m.group(1)) if frac_m else float(s_val)
+                                judge_llm.reset()
                             except Exception:
                                 pass
-                        # Attempt 3: Explicit Score: X or Rating: X patterns
-                        if s is None:
-                            sp = list(re.finditer(r'(?:final\s+score|score|rating|verdict)\s*(?:is|:)\s*\**["\']?\s*([0-9]+(?:\.[0-9]+)?)(?:\s*(?:/|out of)\s*10)?\s*["\']?\**', text, re.IGNORECASE))
-                            if sp:
-                                try:
-                                    s = float(sp[-1].group(1))
-                                except ValueError:
-                                    pass
-                        # Attempt 4: Any standalone 'X / 10' or 'X out of 10' pattern
-                        if s is None:
-                            out_of_10 = re.findall(r'\b([0-9]+(?:\.[0-9]+)?)\s*(?:/|out of)\s*10\b', text, re.IGNORECASE)
-                            if out_of_10:
-                                try:
-                                    s = float(out_of_10[-1])
-                                except ValueError:
-                                    pass
-                        return s
+                        out = judge_llm.create_chat_completion(
+                            messages=judge_messages,
+                            max_tokens=JUDGE_MAX_TOKENS,
+                            temperature=temp,
+                            top_p=1.0,
+                            response_format={"type": "json_object", "schema": JUDGE_RESPONSE_SCHEMA},
+                        )
+                        choice_msg = out["choices"][0]["message"]
+                        eval_content = (choice_msg.get("content") or "").strip()
+                        eval_thoughts = (choice_msg.get("reasoning_content") or "").strip()
+                        raw_out = eval_content if eval_content else eval_thoughts
+                        _, final_txt = self.split_thoughts_and_answer(raw_out)
+                        return raw_out, (final_txt.strip() if final_txt else raw_out)
 
-                    score = _extract_score(judge_final_text)
-                    if score is None and judge_final_text != raw_output:
-                        score = _extract_score(raw_output)
+                    raw_output, judge_final_text = _call_judge(0.0)
+                    final_score, _reason, parse_failed = parse_judge_score(judge_final_text)
+                    if parse_failed and judge_final_text != raw_output:
+                        final_score, _reason, parse_failed = parse_judge_score(raw_output)
 
-                    # Attempt 5: Fast JSON-constrained fallback if natural output truncated before emitting score
-                    if score is None:
-                        try:
-                            fb_out = judge_llm.create_chat_completion(
-                                messages=judge_messages + [{"role": "user", "content": 'Output ONLY the final score JSON: {"score": <number 1-10>}'}],
-                                max_tokens=64,
-                                temperature=0.0,
-                                response_format={"type": "json_object"}
-                            )
-                            fb_txt = (fb_out["choices"][0]["message"].get("content") or "").strip()
-                            score = _extract_score(fb_txt)
-                        except Exception:
-                            pass
-                    
-                    # Bound and fallback
-                    if score is not None:
-                        final_score = min(10.0, max(1.0, score))
-                    else:
-                        print(f"\n[!] Failed to parse judge score. Raw output:\n{judge_final_text[:150]}...")
-                        final_score = 5.0
-                    
+                    if parse_failed:
+                        raw_retry, retry_final_text = _call_judge(0.1)
+                        final_score, _reason, parse_failed = parse_judge_score(retry_final_text)
+                        if parse_failed and retry_final_text != raw_retry:
+                            final_score, _reason, parse_failed = parse_judge_score(raw_retry)
+
                     scores.append(final_score)
                 except KeyboardInterrupt:
                     self._pause_menu()
                     continue
                 except Exception as e:
+                    print(f"\n[!] JUDGE ERROR on {lvl} #{i}: {e}")
                     final_score = 5.0
                     scores.append(final_score)
                     
@@ -1164,7 +1291,8 @@ class WringerFramework:
         self._load_test_bank()
         all_levels = list(self.test_bank.keys())
         levels_to_run = selected_levels if selected_levels else all_levels
-        model_name = os.path.basename(model_path)
+        raw_model_name = os.path.basename(model_path)
+        model_name = self.build_run_name(model_path, lora_path=lora_path)
         
         cp_path = self._get_checkpoint_path(model_name, lora_path=lora_path)
         checkpoint = None
@@ -1231,7 +1359,7 @@ class WringerFramework:
                     raw_txt = g["content"]
                     thought, answer = self.split_thoughts_and_answer(raw_txt)
                     clean_ans = answer if answer else raw_txt
-                    if leak_pattern.search(clean_ans) or ("420m" in model_name.lower() and leak_pattern.search(raw_txt)):
+                    if leak_pattern.search(clean_ans) or ("420m" in raw_model_name.lower() and leak_pattern.search(raw_txt)):
                         lvl_leaks += 1
                     qa_pairs.append({"prompt": p, "response": clean_ans})
                     parsed_pairs.append((p, clean_ans, thought, g))
@@ -1311,12 +1439,13 @@ class WringerFramework:
         
         total_duration = time.time() - start_time
         
-        self._export_markdown_report(model_name, model_results, total_duration, is_partial=False)
+        report_path = self._export_markdown_report(model_name, model_results, total_duration, is_partial=False)
         try:
             self.compare_high_scores(model_name, model_results)
         except Exception as e:
             print(f"[-] Warning: Failed comparing high scores: {e}")
 
+        chart_path = ""
         chart_data = {
             lvl: {
                 "score": data["average_score"],
@@ -1326,7 +1455,7 @@ class WringerFramework:
         }
         if chart_data:
             try:
-                self.generate_comparison_chart(
+                chart_path = self.generate_comparison_chart(
                     chart_data, 
                     f"Performance Breakdown: {model_name}", 
                     f"{model_name}_breakdown_chart.png",
@@ -1346,6 +1475,11 @@ class WringerFramework:
         overall_score = round(sum(levels_map.values()) / len(levels_map), 3) if levels_map else 0.0
         return {
             "model": model_name,
+            "raw_model": raw_model_name,
+            "bank_tag": self._get_test_bank_tag(),
+            "gpu_state": self._gpu_state_tag(),
+            "report_path": report_path,
+            "chart_path": chart_path,
             "lora_path": lora_path or "",
             "duration_seconds": round(total_duration, 2),
             "overall_score": overall_score,
@@ -1493,7 +1627,7 @@ class WringerFramework:
 
         levels_map = {k: round(float(v["average_score"]), 3) for k, v in model_results.items()}
         overall_score = round(sum(levels_map.values()) / len(levels_map), 3) if levels_map else 0.0
-        tag = f"{os.path.basename(model_path)}" + (f"__{os.path.basename(lora_path)}" if lora_path else "")
+        tag = self.build_run_name(model_path, lora_path=lora_path)
         return {
             "model": os.path.basename(model_path),
             "tag": tag,
@@ -1505,7 +1639,7 @@ class WringerFramework:
             "results": model_results,
         }
 
-    def regrade_report(self, report_path: str, judge_model_path: Optional[str] = None) -> Dict[str, Any]:
+    def regrade_report(self, report_path: str, judge_model_path: Optional[str] = None, judge_llm: Any = None, in_place: bool = False) -> Dict[str, Any]:
         """Parses an existing markdown report, re-evaluates all saved responses using the judge,
         updates the report with new scores, and re-generates the breakdown chart."""
         if judge_model_path:
@@ -1530,8 +1664,9 @@ class WringerFramework:
             raise ValueError(f"No level sections found in: {report_path}")
             
         model_results = {}
-        judge_instance = None
-        if not self.manual_grading and self.judge_model_path and os.path.exists(self.judge_model_path):
+        own_judge = judge_llm is None
+        judge_instance = judge_llm
+        if own_judge and not self.manual_grading and self.judge_model_path and os.path.exists(self.judge_model_path):
             print(f"\n[*] Pre-loading Judge Model for batch regrading: {os.path.basename(self.judge_model_path)}")
             try:
                 judge_instance = self._load_llama(self.judge_model_path, JUDGE_N_CTX)
@@ -1572,7 +1707,9 @@ class WringerFramework:
                 qa_pairs = []
                 
                 for it in items[1:]:
-                    p_match = re.search(r"```(?:text)?\n(.*?)\n```", it, re.DOTALL)
+                    p_match = re.search(r"```(?:text)?\n(.*?)\n```(?=\s*\n\*\*Score:\*\*)", it, re.DOTALL)
+                    if not p_match:
+                        p_match = re.search(r"```(?:text)?\n(.*?)\n```", it, re.DOTALL)
                     p_text = p_match.group(1).strip() if p_match else ""
                     
                     item_dec_tps = decode_tps
@@ -1587,10 +1724,11 @@ class WringerFramework:
                     th_match = re.search(r"<details>\s*<summary>Reasoning</summary>\s*\n```(?:text)?\n(.*?)\n```\s*</details>", it, re.DOTALL)
                     thought_text = th_match.group(1).strip() if th_match else ""
                     
-                    resp_match = re.search(r"\*\*Response:\*\*\s*\n```(?:text)?\n(.*?)(?:\n```\s*(?:\n---|\Z))", it, re.DOTALL)
+                    resp_match = re.search(r"\*\*Response:\*\*\s*```(?:text)?\n(.*?)\n```(?=\s*(?:\n---|\Z))", it, re.DOTALL)
                     resp_text = resp_match.group(1).strip() if resp_match else ""
+                    judge_resp = re.sub(r"<details>.*?</details>", "", resp_text, flags=re.DOTALL | re.IGNORECASE).strip()
                     
-                    qa_pairs.append({"prompt": p_text, "response": resp_text})
+                    qa_pairs.append({"prompt": p_text, "response": judge_resp})
                     details.append({
                         "prompt": p_text,
                         "response": resp_text,
@@ -1626,10 +1764,13 @@ class WringerFramework:
                     "details": details
                 }
         finally:
-            if judge_instance is not None:
+            if own_judge and judge_instance is not None:
                 self._release_model(judge_instance)
             
-        self._export_markdown_report(model_name, model_results, total_duration, is_partial=False)
+        self._export_markdown_report(
+            model_name, model_results, total_duration, is_partial=False,
+            output_path=report_path if in_place else None
+        )
         try:
             self.compare_high_scores(model_name, model_results)
         except Exception as e:
@@ -1643,11 +1784,22 @@ class WringerFramework:
             } for lvl, data in model_results.items()
         }
         if chart_data:
+            if in_place:
+                chart_dir = os.path.dirname(os.path.abspath(report_path))
+                base_fn = os.path.basename(report_path)
+                if "_report" in base_fn:
+                    chart_fn = os.path.splitext(base_fn.replace("_report", "_breakdown_chart", 1))[0] + ".png"
+                else:
+                    chart_fn = f"{os.path.splitext(base_fn)[0]}_breakdown_chart.png"
+            else:
+                chart_dir = None
+                chart_fn = f"{model_name}_breakdown_chart.png"
             self.generate_comparison_chart(
                 chart_data,
                 f"Performance Breakdown: {model_name}",
-                f"{model_name}_breakdown_chart.png",
-                auto_open=self.auto_open_charts
+                chart_fn,
+                auto_open=self.auto_open_charts,
+                output_dir=chart_dir
             )
             
         return {
@@ -1671,7 +1823,7 @@ class WringerFramework:
 
     def compare_high_scores(self, model_name: str, model_results: Dict[str, Any]) -> None:
         """Compares the current run results against quality and speed high scores per level."""
-        scores_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wringer_highscores.json")
+        scores_file = self._get_highscores_path()
         high_scores = {}
         
         if os.path.exists(scores_file):
@@ -1820,7 +1972,7 @@ class WringerFramework:
             except Exception as e:
                 print(f"[-] Warning: Failed to save high scores: {e}")
 
-    def generate_comparison_chart(self, data: Dict[str, Any], title: str, filename: str, auto_open: bool = False) -> str:
+    def generate_comparison_chart(self, data: Dict[str, Any], title: str, filename: str, auto_open: bool = False, output_dir: Optional[str] = None) -> str:
         """Generates charts comparing quality scores and decode tokens/sec (t/s) side by side."""
         try:
             import matplotlib.pyplot as plt
@@ -1838,8 +1990,9 @@ class WringerFramework:
                     return (0, int(match.group(1)), str(lvl_name))
                 return (1, 0, str(lvl_name))
 
-            os.makedirs(REPORT_DIR, exist_ok=True)
-            chart_path = os.path.join(REPORT_DIR, filename)
+            target_dir = output_dir or REPORT_DIR
+            os.makedirs(target_dir, exist_ok=True)
+            chart_path = os.path.join(target_dir, filename)
 
             first_val = next(iter(data.values()))
             is_single_model_breakdown = isinstance(first_val, dict) and "score" in first_val
@@ -2012,7 +2165,7 @@ class WringerFramework:
             if results:
                 total_score = sum(data["average_score"] for data in results.values())
                 avg_score = total_score / len(results)
-                chart_data[os.path.basename(model)] = {
+                chart_data[report.get("model") or os.path.basename(model)] = {
                     "Overall": avg_score,
                     **{lvl: data["average_score"] for lvl, data in results.items()}
                 }
@@ -2046,7 +2199,7 @@ class WringerFramework:
             if not results:
                 continue
             
-            model_name = os.path.basename(model)
+            model_name = res.get("model") or os.path.basename(model)
             if target_level and target_level in results:
                 metrics = results[target_level]
                 avg_score = metrics["average_score"]
@@ -2153,6 +2306,7 @@ class WringerFramework:
                 max_tokens=max_recovery_tokens,
                 temperature=0.4,
                 top_p=0.95,
+                chat_template_kwargs={"enable_thinking": False},
             )
             rec_txt = (rec_out["choices"][0]["message"].get("content") or "").strip()
             _, recovered = self.split_thoughts_and_answer(rec_txt)
@@ -2181,7 +2335,8 @@ class WringerFramework:
 
         personas_to_test = [target_persona] if target_persona and target_persona in persona_bank else list(persona_bank.keys())
         model_name = os.path.basename(model_path)
-        report_tag = f"{model_name}{report_suffix}"
+        gpu_tag = self._gpu_state_tag()
+        report_tag = f"{self._short_model_name(model_path)}{('_' + gpu_tag) if gpu_tag else ''}{report_suffix}"
         os.makedirs(PERSONA_REPORT_DIR, exist_ok=True)
 
         persona_level_map = {
@@ -2217,8 +2372,7 @@ class WringerFramework:
                 p_data = persona_bank[p_name]
                 lvl_num = persona_level_map.get(p_name, 1)
                 system_prompt = active_prompts.get(lvl_num, "You are Serenity.")
-                if is_gemma4 and not system_prompt.lstrip().startswith("<|think|>"):
-                    system_prompt = "<|think|>\n" + system_prompt
+                persona_chat_kw = {"chat_template_kwargs": {"enable_thinking": True}} if is_gemma4 else {}
 
                 print(f"\n--- Testing Persona: {p_name} ---")
                 p_results = []
@@ -2244,7 +2398,8 @@ class WringerFramework:
                         max_tokens=MAX_GEN_TOKENS,
                         temperature=0.7,
                         top_p=0.95,
-                        stream=True
+                        stream=True,
+                        **persona_chat_kw
                     )
 
                     for chunk in gen:
@@ -2307,7 +2462,8 @@ class WringerFramework:
                                 max_tokens=MAX_GEN_TOKENS,
                                 temperature=0.7,
                                 top_p=0.95,
-                                stream=True
+                                stream=True,
+                                **persona_chat_kw
                             )
                             for chunk in gen:
                                 delta = chunk.get("choices", [{}])[0].get("delta", {})
@@ -2364,7 +2520,8 @@ class WringerFramework:
                             max_tokens=MAX_GEN_TOKENS,
                             temperature=0.7,
                             top_p=0.95,
-                            stream=True
+                            stream=True,
+                            **persona_chat_kw
                         )
                         for chunk in gen:
                             delta = chunk.get("choices", [{}])[0].get("delta", {})
@@ -2583,6 +2740,11 @@ def interactive_menu():
     
     auto_open_choice = input("Auto-open graph popups immediately after generation? (y/n, default=n): ").strip().lower()
     auto_open_charts = auto_open_choice == 'y'
+
+    gpu_unlock = None
+    if detect_gpu_unlock_present():
+        gpu_choice = input("GPU unlock setup detected. Current boot state? (L=Locked / U=Unlocked, default=L): ").strip().lower()
+        gpu_unlock = (gpu_choice == 'u')
     
     judge_model_path = None
     if not manual_grading:
@@ -2597,13 +2759,16 @@ def interactive_menu():
         judge_model_path=judge_model_path, 
         manual_grading=manual_grading, 
         weight_speed=weight_speed,
-        auto_open_charts=auto_open_charts
+        auto_open_charts=auto_open_charts,
+        gpu_unlock=gpu_unlock
     )
     
     while True:
+        gpu_disp = f" | GPU: {wringer._gpu_state_tag()}" if wringer._gpu_state_tag() else ""
+        bank_disp = wringer._get_test_bank_tag() or "standard"
         print("\n" + "="*55)
         print("     Wringer Evaluation Framework - Main Menu     ")
-        print(f"     Mode: {'Weighted Speed & Accuracy' if wringer.weight_speed else 'Strictly Separate Speed & Accuracy'} | Auto-Popup: {wringer.auto_open_charts}")
+        print(f"     Mode: {'Weighted Speed & Accuracy' if wringer.weight_speed else 'Strictly Separate Speed & Accuracy'} | Auto-Popup: {wringer.auto_open_charts}{gpu_disp} | Bank: {bank_disp}")
         print("="*55)
         print("1. Test an individual model")
         print("2. Compare multiple models")
@@ -2611,7 +2776,7 @@ def interactive_menu():
         print("4. View saved benchmark charts / reports folder")
         print("5. Re-grade existing markdown report(s) and re-generate charts")
         print("6. Run Persona Adherence Benchmark (Cecilia, Serenity Prime & Levels 1-5)")
-        print("7. Toggle speed weighting & graph popup settings")
+        print("7. Toggle speed weighting, graph popup & GPU L/U settings")
         print("8. Select Custom Test Bank (Training Station)")
         print("9. Exit")
         print("="*55)
@@ -2641,7 +2806,7 @@ def interactive_menu():
             if not wringer.auto_open_charts and not report.get("aborted"):
                 open_now = input("\nOpen generated chart now? (y/n, default=y): ").strip().lower()
                 if open_now != 'n':
-                    chart_file = os.path.join(REPORT_DIR, f"{model_name}_breakdown_chart.png")
+                    chart_file = report.get("chart_path") or os.path.join(REPORT_DIR, f"{report['model']}_breakdown_chart.png")
                     wringer.open_chart_file(chart_file)
             
         elif choice == "2":
@@ -2705,7 +2870,8 @@ def interactive_menu():
             if sub == "2":
                 report_files = [
                     os.path.join(REPORT_DIR, f) for f in os.listdir(REPORT_DIR)
-                    if f.endswith("_report.md") and not any(k in f.lower() for k in ["assistant", "mtp", "dflash", "drafter", "mmproj"])
+                    if (f.endswith("_report.md") or ("_report_" in f and f.endswith(".md") and not f.endswith("_persona_report.md")))
+                    and not any(k in f.lower() for k in ["assistant", "mtp", "dflash", "drafter", "mmproj"])
                 ]
                 print(f"[+] Found {len(report_files)} reports to re-grade.")
                 confirm = input("Are you sure you want to re-grade ALL reports? (y/n, default=n): ").strip().lower()
@@ -2763,9 +2929,23 @@ def interactive_menu():
                     wringer.open_chart_file(p_report["chart_path"])
 
         elif choice == "7":
-            wringer.weight_speed = not wringer.weight_speed
-            wringer.auto_open_charts = not wringer.auto_open_charts
-            print(f"[+] Settings Updated: Speed Weighting = {wringer.weight_speed}, Auto-Open Charts = {wringer.auto_open_charts}")
+            sub_opt = input("Toggle [s]peed, [c]harts, [g]pu (L/U), or Enter=speed+charts: ").strip().lower()
+            if sub_opt == "s":
+                wringer.weight_speed = not wringer.weight_speed
+            elif sub_opt == "c":
+                wringer.auto_open_charts = not wringer.auto_open_charts
+            elif sub_opt in ("g", "l", "u"):
+                if sub_opt == "u":
+                    wringer.gpu_unlock = True
+                elif sub_opt == "l":
+                    wringer.gpu_unlock = False
+                else:
+                    wringer.gpu_unlock = not bool(wringer.gpu_unlock)
+            else:
+                wringer.weight_speed = not wringer.weight_speed
+                wringer.auto_open_charts = not wringer.auto_open_charts
+            gpu_lbl = wringer._gpu_state_tag() or "auto/none"
+            print(f"[+] Settings Updated: Speed Weighting = {wringer.weight_speed}, Auto-Open Charts = {wringer.auto_open_charts}, GPU = {gpu_lbl}")
 
         elif choice == "8":
             print(f"\n[!] {CUSTOM_TEST_BANK_DISCLAIMER}\n")

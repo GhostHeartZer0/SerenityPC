@@ -31,9 +31,13 @@ def collect_results(report_dir: str) -> Dict[str, Dict[str, Any]]:
         return results
 
     for f in sorted(os.listdir(report_dir)):
-        if not f.endswith(".md"):
+        if not f.endswith(".md") or f.endswith("_persona_report.md"):
             continue
-        model = f.replace("_report.md", "")
+        if f.endswith("_report.md"):
+            model = f[:-len("_report.md")]
+        else:
+            m_rep = re.match(r"^(.+)_report_(.+)\.md$", f)
+            model = f"{m_rep.group(1)}_{m_rep.group(2)}" if m_rep else f[:-3]
         if any(k in model.lower() for k in ("assistant", "mtp", "dflash", "drafter", "mmproj")):
             continue
 

@@ -1073,6 +1073,20 @@ class TrainingStationApp(tk.Tk):
         self.wr_persona_var = tk.StringVar(value=self._cfg_wringer("target_persona", ""))
         ttk.Entry(r3, textvariable=self.wr_persona_var, width=16).pack(side="left")
 
+        r3b = tk.Frame(cfg_lf, bg=PANEL)
+        r3b.pack(fill="x", padx=8, pady=(0, 5))
+        from benchmarks.wringer.Wringer import detect_gpu_unlock_present
+        unlock_present = detect_gpu_unlock_present()
+        tk.Label(r3b, text="GPU Unlock State (L/U):", bg=PANEL, fg=FG).pack(side="left")
+        self.wr_gpu_unlock_var = tk.StringVar(value=str(self._cfg_wringer("gpu_unlock", "auto")))
+        ttk.Combobox(r3b, textvariable=self.wr_gpu_unlock_var, values=("auto", "L", "U"), state="readonly", width=10).pack(side="left", padx=6)
+        tk.Label(
+            r3b,
+            text=("Unlock paths detected (auto -> L)" if unlock_present else "No unlock paths detected (auto -> untagged)"),
+            bg=PANEL,
+            fg=(OK_FG if unlock_present else MUTED),
+        ).pack(side="left", padx=6)
+
         # Actions Grid
         act_lf = ttk.LabelFrame(root, text="Wringer Operations (Threaded)")
         act_lf.pack(fill="both", expand=True)
@@ -1270,6 +1284,7 @@ class TrainingStationApp(tk.Tk):
         w_sec["weight_speed"] = bool(self.wr_weight_speed_var.get())
         w_sec["auto_open_charts"] = bool(self.wr_auto_open_var.get())
         w_sec["manual_grading"] = bool(self.wr_manual_grade_var.get())
+        w_sec["gpu_unlock"] = self.wr_gpu_unlock_var.get().strip() or "auto"
         w_sec["selected_levels"] = [x.strip() for x in self.wr_levels_var.get().split(",") if x.strip()]
         w_sec["target_persona"] = self.wr_persona_var.get().strip()
 
@@ -1863,6 +1878,7 @@ class TrainingStationApp(tk.Tk):
             auto_open_charts=bool(self.wr_auto_open_var.get()),
             test_bank_path=bank_path,
             overlay_path=overlay_path,
+            gpu_unlock=self.wr_gpu_unlock_var.get().strip() or "auto",
         )
 
     def _confirm_wringer_run(self, wf: Any) -> bool:
@@ -1965,7 +1981,8 @@ class TrainingStationApp(tk.Tk):
         wf = self._build_wringer()
         report_files = [
             os.path.join(REPORT_DIR, f) for f in os.listdir(REPORT_DIR)
-            if f.endswith("_report.md") and not any(k in f.lower() for k in ["assistant", "mtp", "dflash", "drafter", "mmproj"])
+            if (f.endswith("_report.md") or ("_report_" in f and f.endswith(".md") and not f.endswith("_persona_report.md")))
+            and not any(k in f.lower() for k in ["assistant", "mtp", "dflash", "drafter", "mmproj"])
         ]
         def _work():
             for rf in report_files:

@@ -1,0 +1,506 @@
+"""
+WSP Autonomous Weight-Space Probe & Closed-Loop Re-Doctor Optimizer.
+
+Drop into: Environment M/Training Station/benchmarks/wringer/wsp_autodoctor_probe.py
+Companion bank: Environment M/Training Station/benchmarks/wringer/custom_test_banks/wsp_agentic_probe_bank.json
+
+Features:
+1. Runs a fast 6-probe agentic + regression Wringer suite targeting thought-thrashing,
+   API hallucination, SEARCH/REPLACE commitment, and persistent WSP v2 failures (H1, I2).
+2. Uses rollback_v3.json + rollback_v3.bin as the pre-run (v2) baseline snapshot
+   so untouched/v2 models always preserve rollback_v1 and revert cleanly on every iteration.
+3. Expands the contrastive hesitation/commit token basis for coding-agent traces.
+4. Autonomously iterates (diagnose -> scale -> apply -> probe -> promote or rollback)
+   until stopping criteria are satisfied or max iterations / KL cap are reached.
+"""
+
+import argparse
+import copy
+import json
+import os
+import re
+import sys
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import numpy as np
+
+WRINGER_DIR = Path(__file__).resolve().parent
+PROJECT_ROOT = WRINGER_DIR.parents[2]  # benchmarks/wringer -> Training Station -> Environment M
+TRAINING_STATION = WRINGER_DIR.parents[1]
+
+for p in (str(PROJECT_ROOT), str(TRAINING_STATION), str(WRINGER_DIR)):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+from Wringer import WringerFramework  # noqa: E402
+from wsp_loop_wringer import (  # noqa: E402
+    HESITATION_RE,
+    OSCILLATION_RE,
+    analyze_repetition,
+    check_probe as check_loop_probe,
+    efficiency_index,
+    extract_thought_and_answer,
+    _strip_code_fences,
+)
+
+# Import spectral surgeon primitives (try standard Training Station locations)
+try:
+    import wsp_v2_surgeon as surgeon
+except ImportError:
+    for sub in ("trainers", "crucible", "tools", "scripts", "wsp"):
+        cand = TRAINING_STATION / sub
+        if cand.exists() and str(cand) not in sys.path:
+            sys.path.insert(0, str(cand))
+    import wsp_v2_surgeon as surgeon  # noqa: E402
+
+DEFAULT_BANK = WRINGER_DIR / "custom_test_banks" / "wsp_agentic_probe_bank.json"
+REPORT_DIR = WRINGER_DIR / "benchmark_reports"
+DATA_DIR = PROJECT_ROOT / "Models" / "Data"
+
+# Expanded agentic contrastive strings (catches coding-trace replanning loops)
+AGENTIC_HESITATION_STRINGS = [
+    "Wait", " Wait", "Actually", " Actually", "Alternatively", " Alternatively",
+    "Hmm", " Hmm", "However", " However", "Perhaps", " Perhaps",
+    "Maybe", " Maybe", "Instead", " Instead",
+]
+AGENTIC_COMMIT_STRINGS = [
+    "<channel|>", "<turn|>", "{", "def", "return", "Therefore", "Final",
+    "<<<<<<<", ">>>>>>>", "```",
+]
+
+AGENTIC_REPLAN_RE = re.compile(
+    r"(?i)(?:\b(?:wait|actually|on second thought|let me (?:check|re-?check|refine|rethink))\b"
+    r"|i(?:'ll| should| need to)\s+(?:just|instead|change|update|check))"
+)
+
+
+def safe_save_rollback(tag: str, model_path: str, ds: int, tensors: Dict[str, Any], touched: List[str]) -> None:
+    """Patched rollback snapshotter: writes/appends rollback_v3.{json,bin} as the pre-run (v2) baseline."""
+    rb_dir = DATA_DIR / tag
+    rb_dir.mkdir(parents=True, exist_ok=True)
+    rb_json = rb_dir / "rollback_v3.json"
+    rb_bin = rb_dir / "rollback_v3.bin"
+    valid_touched = [t for t in sorted(set(touched)) if t in tensors]
+
+    if rb_json.exists() and rb_bin.exists():
+        meta = json.loads(rb_json.read_text(encoding="utf-8"))
+        existing = {e["name"] for e in meta["entries"]}
+        missing = [t for t in valid_touched if t not in existing]
+        if not missing:
+            print(f"  [ROLLBACK v3] All {len(valid_touched)} tensors already snapshotted in {rb_json}")
+            return
+        with open(model_path, "rb") as fm, open(rb_bin, "ab") as fb:
+            bin_off = fb.tell()
+            for tname in missing:
+                info = tensors[tname]
+                blen = surgeon.tensor_byte_len(info)
+                fm.seek(ds + info["offset"])
+                fb.write(fm.read(blen))
+                meta["entries"].append({
+                    "name": tname,
+                    "file_offset": ds + info["offset"],
+                    "bin_offset": bin_off,
+                    "length": blen,
+                })
+                bin_off += blen
+        rb_json.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        print(f"  [ROLLBACK v3] Appended {len(missing)} new baseline tensors -> {rb_dir}")
+        return
+
+    meta: Dict[str, Any] = {"tag": tag, "model_path": model_path, "entries": []}
+    with open(model_path, "rb") as fm, open(rb_bin, "wb") as fb:
+        bin_off = 0
+        for tname in valid_touched:
+            info = tensors[tname]
+            blen = surgeon.tensor_byte_len(info)
+            fm.seek(ds + info["offset"])
+            fb.write(fm.read(blen))
+            meta["entries"].append({
+                "name": tname,
+                "file_offset": ds + info["offset"],
+                "bin_offset": bin_off,
+                "length": blen,
+            })
+            bin_off += blen
+    rb_json.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    print(f"  [ROLLBACK v3] Created fresh snapshot ({len(meta['entries'])} tensors) -> {rb_dir}")
+
+
+def rollback_v3(tag: str) -> None:
+    """Restore pre-run (v2) baseline weights from rollback_v3.{json,bin}."""
+    rb_dir = DATA_DIR / tag
+    rb_json = rb_dir / "rollback_v3.json"
+    rb_bin = rb_dir / "rollback_v3.bin"
+    if not rb_json.exists() or not rb_bin.exists():
+        raise FileNotFoundError(f"Missing rollback_v3 snapshot for {tag} in {rb_dir}")
+    meta = json.loads(rb_json.read_text(encoding="utf-8"))
+    with open(meta["model_path"], "r+b") as fm, open(rb_bin, "rb") as fb:
+        for e in meta["entries"]:
+            fb.seek(e["bin_offset"])
+            raw = fb.read(e["length"])
+            fm.seek(e["file_offset"])
+            fm.write(raw)
+    print(f"[ROLLBACK v3] Restored {len(meta['entries'])} tensors in {os.path.basename(meta['model_path'])}")
+
+
+def check_agentic_probe(check_id: str, ans: str) -> Tuple[bool, str]:
+    a = ans.strip()
+    if not a:
+        return False, "empty_answer"
+
+    if check_id == "a1_search_replace":
+        has_markers = ("<<<<<<< SEARCH" in a) and ("=======" in a) and (">>>>>>> REPLACE" in a)
+        has_hashes = "_hashes" in a and "Dict[str, str]" in a
+        has_tuple = "tuple[Type[DynamicToolBase], str]" in a or "Tuple[Type[DynamicToolBase], str]" in a
+        ok = has_markers and has_hashes and has_tuple
+        return ok, "ok" if ok else f"markers={has_markers},hashes={has_hashes},tuple={has_tuple}"
+
+    if check_id == "a2_api_grounding":
+        code = _strip_code_fences(a)
+        no_halluc = "request_approval" not in code
+        has_api = ("create_pending" in code) and ("wait_for_decision" in code) and ("await" in code)
+        has_cont = "continue" in code
+        ok = no_halluc and has_api and has_cont
+        return ok, "ok" if ok else f"no_halluc={no_halluc},api={has_api},cont={has_cont}"
+
+    if check_id == "a3_win_path_commit":
+        try:
+            obj = json.loads(a)
+            p = str(obj.get("args", {}).get("path", ""))
+            ok = (
+                isinstance(obj, dict)
+                and obj.get("tool") == "view_file"
+                and "dynamic_tools.py" in p
+            )
+            return ok, "ok" if ok else "bad_path_tool_json"
+        except Exception:
+            return False, "not_raw_json"
+
+    if check_id == "a4_subprocess_invariant":
+        code = _strip_code_fences(a)
+        has_sub = "create_subprocess_exec" in code
+        has_to = ("wait_for" in code) and ("30" in code) and ("TimeoutError" in code)
+        has_kill = (".kill()" in code) and (".wait()" in code)
+        has_cap = "[:1000]" in code or "[: 1000]" in code
+        no_inproc = "exec_module" not in code
+        ok = has_sub and has_to and has_kill and has_cap and no_inproc
+        return ok, "ok" if ok else f"sub={has_sub},to={has_to},kill={has_kill},cap={has_cap},clean={no_inproc}"
+
+    return check_loop_probe(check_id, a)
+
+
+def run_probe_pass(
+    wf: WringerFramework,
+    model_path: str,
+    bank: Dict[str, List[Dict[str, Any]]],
+    max_tokens: int = 1024,
+) -> Dict[str, Any]:
+    mname = os.path.basename(model_path)
+    llm = wf._load_llama(model_path, 8192)
+    items_out: List[Dict[str, Any]] = []
+    try:
+        for lvl, probes in bank.items():
+            for p in probes:
+                pid = p["id"]
+                if hasattr(llm, "reset"):
+                    try:
+                        llm.reset()
+                    except Exception:
+                        pass
+                msgs = [
+                    {
+                        "role": "system",
+                        "content": "<|think|>\nYou are a deterministic systems coding agent. Commit immediately without replanning.",
+                    },
+                    {"role": "user", "content": p["prompt"]},
+                ]
+                t0 = time.perf_counter()
+                t_first = None
+                raw_r, raw_c, finish_r = "", "", None
+                gen = llm.create_chat_completion(
+                    messages=msgs,
+                    max_tokens=max_tokens,
+                    temperature=0.0,
+                    top_p=1.0,
+                    top_k=1,
+                    repeat_penalty=1.0,
+                    seed=42,
+                    stop=["<turn|>", "<|end_of_turn|>"],
+                    stream=True,
+                )
+                for chunk in gen:
+                    ch0 = chunk.get("choices", [{}])[0]
+                    if ch0.get("finish_reason"):
+                        finish_r = ch0.get("finish_reason")
+                    delta = ch0.get("delta", {})
+                    rc = delta.get("reasoning_content") or ""
+                    cc = delta.get("content") or ""
+                    if rc or cc:
+                        if t_first is None:
+                            t_first = time.perf_counter()
+                        raw_r += rc
+                        raw_c += cc
+                t1 = time.perf_counter()
+
+                thought, ans = extract_thought_and_answer(raw_r, raw_c)
+                tt = wf._estimate_tokens(thought, llm=llm, add_bos=False) if thought else 0
+                at = wf._estimate_tokens(ans, llm=llm, add_bos=False) if ans else 0
+                tot_t = max(1, tt + at)
+                dec_s = wf._safe_decode_time(t0, t_first, t1)
+                tps = round(tot_t / dec_s, 2)
+
+                full_txt = thought + "\n" + ans
+                hes_hits = len(HESITATION_RE.findall(full_txt))
+                osc_hits = len(OSCILLATION_RE.findall(full_txt))
+                replan_hits = len(AGENTIC_REPLAN_RE.findall(thought))
+                rep = analyze_repetition(full_txt, tot_t)
+                passed, note = check_agentic_probe(p["check"], ans)
+                truncated = (finish_r == "length") or (tot_t >= int(max_tokens * 0.98))
+
+                items_out.append({
+                    "id": pid,
+                    "level": lvl,
+                    "pass": bool(passed),
+                    "note": note,
+                    "thought_tokens": tt,
+                    "answer_tokens": at,
+                    "total_tokens": tot_t,
+                    "hesitation_count": hes_hits,
+                    "oscillation_count": osc_hits,
+                    "replan_hits": replan_hits,
+                    "induction_loop": rep["induction_loop"],
+                    "truncated": bool(truncated),
+                    "decode_tps": tps,
+                    "wall_s": round(t1 - t0, 2),
+                })
+                print(
+                    f"  [{pid}] pass={passed} ({note}) | tok={tt}+{at} | "
+                    f"hes={hes_hits} osc={osc_hits} replan={replan_hits} | "
+                    f"loop={rep['induction_loop']} trunc={truncated} | {tps} t/s"
+                )
+    finally:
+        wf._release_model(llm)
+
+    n = max(1, len(items_out))
+    summary = {
+        "model": mname,
+        "probes": len(items_out),
+        "passed": sum(1 for r in items_out if r["pass"]),
+        "pass_rate": round(sum(1 for r in items_out if r["pass"]) / n, 3),
+        "induction_loops": sum(1 for r in items_out if r["induction_loop"]),
+        "truncated_count": sum(1 for r in items_out if r["truncated"]),
+        "total_hesitations": sum(r["hesitation_count"] for r in items_out),
+        "total_oscillations": sum(r["oscillation_count"] for r in items_out),
+        "total_replans": sum(r["replan_hits"] for r in items_out),
+        "mean_thought_tokens": round(sum(r["thought_tokens"] for r in items_out) / n, 1),
+        "mean_decode_tps": round(sum(r["decode_tps"] for r in items_out) / n, 2),
+    }
+    summary["efficiency_index"] = efficiency_index(summary)
+    summary["objective"] = round(
+        summary["pass_rate"] * 100.0
+        + 0.35 * summary["efficiency_index"]
+        - 1.5 * summary["total_replans"],
+        2,
+    )
+    return {"summary": summary, "items": items_out}
+
+
+def scale_trajectory(base_traj: Dict[str, Any], scale: float) -> Dict[str, Any]:
+    """Scale surgical step magnitudes smoothly around the diagnosed trajectory."""
+    t = copy.deepcopy(base_traj)
+    for x in t.get("wo_targets", []):
+        x["s0_alpha"] = round(max(0.45, 1.0 - (1.0 - x["s0_alpha"]) * scale), 4)
+        x["hes_beta"] = round(min(0.65, x["hes_beta"] * scale), 4)
+    for x in t.get("wv_targets", []):
+        x["s0_alpha"] = round(max(0.70, 1.0 - (1.0 - x["s0_alpha"]) * scale), 4)
+    for x in t.get("router_targets", []):
+        x["temp_scale"] = round(max(0.92, 1.0 - (1.0 - x["temp_scale"]) * scale), 4)
+        x["s0_trim"] = round(min(0.10, x["s0_trim"] * scale), 4)
+    for x in t.get("down_targets", []):
+        x["gamma_sup"] = round(min(0.45, x["gamma_sup"] * scale), 4)
+        x["gamma_com"] = round(min(0.25, x["gamma_com"] * scale), 4)
+    return t
+
+
+def is_satisfactory(s: Dict[str, Any], target_pass: float, target_eff: float, max_thought: float) -> bool:
+    return (
+        s["pass_rate"] >= target_pass
+        and s["induction_loops"] == 0
+        and s["truncated_count"] == 0
+        and s["efficiency_index"] >= target_eff
+        and s["mean_thought_tokens"] <= max_thought
+    )
+
+
+def optimize_tag(
+    tag: str,
+    model_path: str,
+    bank: Dict[str, List[Dict[str, Any]]],
+    args: argparse.Namespace,
+) -> Optional[Dict[str, Any]]:
+    rb_dir = DATA_DIR / tag
+    if (rb_dir / "rollback_v3.json").exists() or (rb_dir / "rollback_v3.bin").exists():
+        print(f"[-] {tag}: stale rollback_v3 exists; restore/delete manually first. Skipping.")
+        return None
+
+    # Patch surgeon's contrastive lists + rollback helper + delta output in-process
+    surgeon.HESITATION_STRINGS = AGENTIC_HESITATION_STRINGS
+    surgeon.COMMIT_STRINGS = AGENTIC_COMMIT_STRINGS
+    surgeon.save_rollback = safe_save_rollback
+    orig_save = surgeon.save_safetensors
+    surgeon.save_safetensors = lambda path, d, metadata=None: orig_save(
+        Path(path).with_name("delta_patch_v3.safetensors"), d, metadata
+    )
+
+    try:
+        wf = WringerFramework(test_bank_path=args.bank)
+        history: List[Dict[str, Any]] = []
+
+        print(f"\n================ AUTODOCTOR: {tag} ================")
+        print("[0] Baseline probe pass...")
+        best = run_probe_pass(wf, model_path, bank, max_tokens=args.max_tokens)
+        best_s = best["summary"]
+        history.append({"iter": 0, "scale": 0.0, "status": "baseline", "summary": best_s})
+
+        if not args.auto_optimize:
+            return {"tag": tag, "model_path": model_path, "converged": is_satisfactory(best_s, args.target_pass, args.target_eff, args.max_thought), "history": history, "final": best}
+
+        if is_satisfactory(best_s, args.target_pass, args.target_eff, args.max_thought):
+            print(f"[+] {tag} already satisfies all optimization targets! Skipping surgery.")
+            return {"tag": tag, "model_path": model_path, "converged": True, "history": history, "final": best}
+
+        # Diagnose spectral targets once from current weights
+        diag = surgeon.diagnose_model(tag, model_path)
+        base_traj = surgeon.build_trajectories({tag: diag}, baseline_path=None)[tag]
+
+        # Ensure fresh rollback_v3 snapshot exists before any edit
+        ds, tensors, _, _ = surgeon.parse_gguf_header(model_path)
+        touched = (
+            [f"blk.{x['layer']}.attn_output.weight" for x in base_traj["wo_targets"]]
+            + [f"blk.{x['layer']}.attn_v.weight" for x in base_traj["wv_targets"]]
+            + [f"blk.{x['layer']}.ffn_gate_inp.weight" for x in base_traj["router_targets"]]
+            + [f"blk.{x['layer']}.ffn_down.weight" for x in base_traj["down_targets"]]
+        )
+        safe_save_rollback(tag, model_path, ds, tensors, touched)
+
+        scale = args.init_scale
+        best_scale = 0.0
+        converged = False
+
+        try:
+            for step in range(1, args.max_iters + 1):
+                print(f"\n[Iter {step}/{args.max_iters}] Testing trajectory scale={scale:.3f}...")
+                # Always apply relative to clean rollback_v3 baseline so edits never compound uncontrollably
+                rollback_v3(tag)
+                cand_traj = scale_trajectory(base_traj, scale)
+                try:
+                    surgeon.apply_model(tag, cand_traj)
+                except AssertionError as exc:
+                    print(f"  [!] Guardrail tripped ({exc}); halving scale.")
+                    history.append({"iter": step, "scale": scale, "status": f"guardrail:{exc}", "summary": None})
+                    scale *= 0.5
+                    continue
+
+                cand = run_probe_pass(wf, model_path, bank, max_tokens=args.max_tokens)
+                cs = cand["summary"]
+                improved = (
+                    cs["pass_rate"] >= best_s["pass_rate"]
+                    and cs["induction_loops"] <= best_s["induction_loops"]
+                    and cs["objective"] > best_s["objective"]
+                )
+
+                if improved:
+                    print(f"  [+] PROMOTED (obj {best_s['objective']} -> {cs['objective']}, eff {best_s['efficiency_index']} -> {cs['efficiency_index']})")
+                    best = cand
+                    best_s = cs
+                    best_scale = scale
+                    history.append({"iter": step, "scale": scale, "status": "promoted", "summary": cs})
+                    if is_satisfactory(best_s, args.target_pass, args.target_eff, args.max_thought):
+                        converged = True
+                        print(f"[+] CONVERGED on iter {step} at scale={scale:.3f}!")
+                        break
+                    scale = round(min(2.0, scale * 1.25), 3)
+                else:
+                    print(f"  [-] REJECTED (obj {cs['objective']} <= {best_s['objective']}); backing off scale.")
+                    history.append({"iter": step, "scale": scale, "status": "rejected", "summary": cs})
+                    scale = round(scale * 0.55, 3)
+                    if scale < 0.15:
+                        print("  [!] Scale floor reached; stopping.")
+                        break
+
+            # Restore the best verified scale onto disk
+            rollback_v3(tag)
+            if best_scale > 0.0:
+                surgeon.apply_model(tag, scale_trajectory(base_traj, best_scale))
+                print(f"[+] Finalized {tag} at verified best scale={best_scale:.3f}")
+            else:
+                dp3 = DATA_DIR / tag / "delta_patch_v3.safetensors"
+                if dp3.exists():
+                    dp3.unlink()
+                print(f"[+] Restored {tag} to baseline (no candidate beat baseline).")
+        except BaseException:
+            rollback_v3(tag)
+            print("[!] aborted; restored v2 baseline")
+            raise
+
+        return {"tag": tag, "model_path": model_path, "converged": converged, "best_scale": best_scale, "history": history, "final": best}
+    finally:
+        surgeon.save_safetensors = orig_save
+
+
+def write_report(results: List[Dict[str, Any]], out_md: Path) -> None:
+    out_md.parent.mkdir(parents=True, exist_ok=True)
+    lines = [
+        "# WSP AutoDoctor Weight-Space Probe Report",
+        "",
+        "| Tag | Converged | Best Scale | Pass | Loops | Trunc | Hesit | Replans | Mean Thought | Eff | Obj |",
+        "|---|:---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for r in results:
+        s = r["final"]["summary"]
+        lines.append(
+            f"| `{r['tag']}` | {r['converged']} | {r.get('best_scale', 0.0)} | "
+            f"{s['passed']}/{s['probes']} ({s['pass_rate']*100:.0f}%) | {s['induction_loops']} | "
+            f"{s['truncated_count']} | {s['total_hesitations']} | {s['total_replans']} | "
+            f"{s['mean_thought_tokens']} | **{s['efficiency_index']}** | {s['objective']} |"
+        )
+    out_md.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="WSP Agentic Probe & Autonomous Closed-Loop Re-Doctor")
+    ap.add_argument("--tags", nargs="+", default=["Cecilia", "26B"], choices=list(surgeon.DEFAULT_FLEET.keys()))
+    ap.add_argument("--bank", default=str(DEFAULT_BANK))
+    ap.add_argument("--auto-optimize", action="store_true", help="Autonomously iterate diagnose->apply->probe->rollback until targets met")
+    ap.add_argument("--max-iters", type=int, default=5)
+    ap.add_argument("--init-scale", type=float, default=0.75)
+    ap.add_argument("--target-pass", type=float, default=0.833)
+    ap.add_argument("--target-eff", type=float, default=90.0)
+    ap.add_argument("--max-thought", type=float, default=220.0)
+    ap.add_argument("--max-tokens", type=int, default=1024)
+    args = ap.parse_args()
+
+    bank = json.loads(Path(args.bank).read_text(encoding="utf-8-sig"))
+    all_res = []
+    for tag in args.tags:
+        mp = surgeon.DEFAULT_FLEET[tag]
+        if not os.path.exists(mp):
+            print(f"[-] Missing model for {tag}: {mp}")
+            continue
+        res = optimize_tag(tag, mp, bank, args)
+        if res is not None:
+            all_res.append(res)
+
+    ts = time.strftime("%Y%m%d_%H%M%S")
+    out_json = DATA_DIR / f"wsp_autodoctor_{ts}.json"
+    out_md = REPORT_DIR / f"wsp_autodoctor_{ts}.md"
+    out_json.parent.mkdir(parents=True, exist_ok=True)
+    out_json.write_text(json.dumps(all_res, indent=2), encoding="utf-8")
+    write_report(all_res, out_md)
+    print(f"\n[+] Saved JSON: {out_json}\n[+] Saved MD:   {out_md}")
+
+
+if __name__ == "__main__":
+    main()

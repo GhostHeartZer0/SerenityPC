@@ -4,16 +4,9 @@
         "average_score": 10.0,
         "percentage": "100.0%",
         "composite_score": 10.0,
-        "best_decode_tps": 74.57,
-        "speed_model": "gemma-4-E2B_q4_0-it.gguf",
+        "best_decode_tps": 84.48,
+        "speed_model": "gemma-4-E2B_q4_0_Doc_U",
         "top5_score_leaderboard": [
-            {
-                "rank": 1,
-                "model": "gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL_Doctored.gguf",
-                "percentage": 100.0,
-                "average_score": 10.0,
-                "decode_tps": 41.51
-            },
             {
                 "rank": 1,
                 "model": "gemma-4-26B_q4_0-it.gguf",
@@ -41,22 +34,36 @@
                 "percentage": 95.5,
                 "average_score": 9.55,
                 "decode_tps": 10.29
+            },
+            {
+                "rank": 5,
+                "model": "gemma-4-12B-qat-UD-Q4_K_XL_Doc_L",
+                "percentage": 90.8,
+                "average_score": 9.08,
+                "decode_tps": 10.46
             }
         ],
         "top5_speed_leaderboard": [
+            {
+                "rank": 1,
+                "model": "gemma-4-E2B_q4_0_Doc_U",
+                "decode_tps": 84.48,
+                "percentage": 89.8,
+                "average_score": 8.98
+            },
+            {
+                "rank": 2,
+                "model": "gemma-4-E2B_q4_0-it_Doctored.gguf",
+                "decode_tps": 79.51,
+                "percentage": 90.9,
+                "average_score": 9.09
+            },
             {
                 "rank": 1,
                 "model": "gemma-4-E2B_q4_0-it.gguf",
                 "decode_tps": 74.57,
                 "percentage": 84.0,
                 "average_score": 8.4
-            },
-            {
-                "rank": 2,
-                "model": "gemma-4-E2B_q4_0-it_Doctored.gguf",
-                "decode_tps": 72.47,
-                "percentage": 95.0,
-                "average_score": 9.5
             },
             {
                 "rank": 1,
@@ -71,26 +78,19 @@
                 "decode_tps": 63.81,
                 "percentage": 86.0,
                 "average_score": 8.6
-            },
-            {
-                "rank": 3,
-                "model": "Spark-X2.5-4B-Q4_K_M.gguf",
-                "decode_tps": 49.61,
-                "percentage": 85.0,
-                "average_score": 8.5
             }
         ],
-        "last_tested_model": "gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL_Doctored.gguf",
-        "last_anomaly_count": 3,
-        "last_avg_response_time": 9.09
+        "last_tested_model": "gemma-4-12B-qat-UD-Q4_K_XL_Doc_L",
+        "last_anomaly_count": 1,
+        "last_avg_response_time": 13.5
     },
     "lvl2": {
         "model": "gemma-4-26B_q4_0-it.gguf",
         "average_score": 9.75,
         "percentage": "97.5%",
         "composite_score": 9.75,
-        "best_decode_tps": 71.91,
-        "speed_model": "gemma-4-E2B_q4_0-it.gguf",
+        "best_decode_tps": 82.83,
+        "speed_model": "gemma-4-E2B_q4_0_Doc_U",
         "top5_score_leaderboard": [
             {
                 "rank": 1,
@@ -107,6 +107,13 @@
                 "decode_tps": 15.17
             },
             {
+                "rank": 4,
+                "model": "gemma-4-E2B_q4_0-it_Doctored.gguf",
+                "percentage": 90.7,
+                "average_score": 9.07,
+                "decode_tps": 81.59
+            },
+            {
                 "rank": 2,
                 "model": "gemma-4-26B-A4B-it-qat-heretic-UD-Q4_K_XL.gguf",
                 "percentage": 89.6,
@@ -114,34 +121,34 @@
                 "decode_tps": 16.69
             },
             {
-                "rank": 2,
-                "model": "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MXFP4_MOE.gguf",
-                "percentage": 85.4,
-                "average_score": 8.54,
-                "decode_tps": 0.0
-            },
-            {
                 "rank": 5,
-                "model": "gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL_Doctored.gguf",
-                "percentage": 76.2,
-                "average_score": 7.62,
-                "decode_tps": 39.8
+                "model": "gemma-4-12B-qat-UD-Q4_K_XL_Doc_L",
+                "percentage": 83.4,
+                "average_score": 8.34,
+                "decode_tps": 9.84
             }
         ],
         "top5_speed_leaderboard": [
+            {
+                "rank": 1,
+                "model": "gemma-4-E2B_q4_0_Doc_U",
+                "decode_tps": 82.83,
+                "percentage": 81.2,
+                "average_score": 8.12
+            },
+            {
+                "rank": 2,
+                "model": "gemma-4-E2B_q4_0-it_Doctored.gguf",
+                "decode_tps": 81.59,
+                "percentage": 90.7,
+                "average_score": 9.07
+            },
             {
                 "rank": 1,
                 "model": "gemma-4-E2B_q4_0-it.gguf",
                 "decode_tps": 71.91,
                 "percentage": 73.3,
                 "average_score": 7.33
-            },
-            {
-                "rank": 2,
-                "model": "gemma-4-E2B_q4_0-it_Doctored.gguf",
-                "decode_tps": 69.48,
-                "percentage": 60.0,
-                "average_score": 6.0
             },
             {
                 "rank": 1,
@@ -156,26 +163,19 @@
                 "decode_tps": 59.27,
                 "percentage": 47.5,
                 "average_score": 4.75
-            },
-            {
-                "rank": 5,
-                "model": "gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL_Doctored.gguf",
-                "decode_tps": 39.8,
-                "percentage": 76.2,
-                "average_score": 7.62
             }
         ],
-        "last_tested_model": "gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL_Doctored.gguf",
-        "last_anomaly_count": 0,
-        "last_avg_response_time": 12.57
+        "last_tested_model": "gemma-4-12B-qat-UD-Q4_K_XL_Doc_L",
+        "last_anomaly_count": 1,
+        "last_avg_response_time": 46.64
     },
     "lvl3": {
         "model": "gemma-4-26B_q4_0-it.gguf",
         "average_score": 9.83,
         "percentage": "98.3%",
         "composite_score": 9.83,
-        "best_decode_tps": 69.82,
-        "speed_model": "gemma-4-E2B_q4_0-it.gguf",
+        "best_decode_tps": 80.18,
+        "speed_model": "gemma-4-E2B_q4_0-it_Doctored.gguf",
         "top5_score_leaderboard": [
             {
                 "rank": 1,
@@ -199,34 +199,41 @@
                 "decode_tps": 15.28
             },
             {
-                "rank": 4,
-                "model": "gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL_Doctored.gguf",
-                "percentage": 73.8,
-                "average_score": 7.38,
-                "decode_tps": 37.93
+                "rank": 5,
+                "model": "gemma-4-26B-A4B-qat-heretic-UD-Q4_K_XL_Doc_U",
+                "percentage": 90.3,
+                "average_score": 9.03,
+                "decode_tps": 15.01
             },
             {
                 "rank": 5,
-                "model": "gemma-4-E2B_q4_0-it_Doctored.gguf",
-                "percentage": 62.5,
-                "average_score": 6.25,
-                "decode_tps": 65.89
+                "model": "gemma-4-12B-qat-UD-Q4_K_XL_Doc_L",
+                "percentage": 89.5,
+                "average_score": 8.95,
+                "decode_tps": 9.5
             }
         ],
         "top5_speed_leaderboard": [
+            {
+                "rank": 1,
+                "model": "gemma-4-E2B_q4_0-it_Doctored.gguf",
+                "decode_tps": 80.18,
+                "percentage": 82.8,
+                "average_score": 8.28
+            },
+            {
+                "rank": 1,
+                "model": "gemma-4-E2B_q4_0_Doc_U",
+                "decode_tps": 78.94,
+                "percentage": 87.8,
+                "average_score": 8.78
+            },
             {
                 "rank": 1,
                 "model": "gemma-4-E2B_q4_0-it.gguf",
                 "decode_tps": 69.82,
                 "percentage": 82.5,
                 "average_score": 8.25
-            },
-            {
-                "rank": 2,
-                "model": "gemma-4-E2B_q4_0-it_Doctored.gguf",
-                "decode_tps": 65.89,
-                "percentage": 62.5,
-                "average_score": 6.25
             },
             {
                 "rank": 1,
@@ -241,26 +248,19 @@
                 "decode_tps": 58.26,
                 "percentage": 45.8,
                 "average_score": 4.58
-            },
-            {
-                "rank": 2,
-                "model": "Phi-4-mini-reasoning-UD-Q4_K_XL.gguf",
-                "decode_tps": 47.55,
-                "percentage": 47.5,
-                "average_score": 4.75
             }
         ],
-        "last_tested_model": "gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL_Doctored.gguf",
+        "last_tested_model": "gemma-4-12B-qat-UD-Q4_K_XL_Doc_L",
         "last_anomaly_count": 0,
-        "last_avg_response_time": 17.96
+        "last_avg_response_time": 93.39
     },
     "lvl4": {
         "model": "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-IQ4_XS.gguf",
         "average_score": 10.0,
         "percentage": "100.0%",
         "composite_score": 10.0,
-        "best_decode_tps": 71.92,
-        "speed_model": "gemma-4-E2B_q4_0-it.gguf",
+        "best_decode_tps": 81.22,
+        "speed_model": "gemma-4-E2B_q4_0-it_Doctored.gguf",
         "top5_score_leaderboard": [
             {
                 "rank": 1,
@@ -301,17 +301,24 @@
         "top5_speed_leaderboard": [
             {
                 "rank": 1,
+                "model": "gemma-4-E2B_q4_0-it_Doctored.gguf",
+                "decode_tps": 81.22,
+                "percentage": 85.8,
+                "average_score": 8.58
+            },
+            {
+                "rank": 1,
+                "model": "gemma-4-E2B_q4_0_Doc_U",
+                "decode_tps": 80.63,
+                "percentage": 87.9,
+                "average_score": 8.79
+            },
+            {
+                "rank": 1,
                 "model": "gemma-4-E2B_q4_0-it.gguf",
                 "decode_tps": 71.92,
                 "percentage": 100.0,
                 "average_score": 10.0
-            },
-            {
-                "rank": 2,
-                "model": "gemma-4-E2B_q4_0-it_Doctored.gguf",
-                "decode_tps": 63.59,
-                "percentage": 57.5,
-                "average_score": 5.75
             },
             {
                 "rank": 1,
@@ -326,34 +333,20 @@
                 "decode_tps": 59.37,
                 "percentage": 70.0,
                 "average_score": 7.0
-            },
-            {
-                "rank": 2,
-                "model": "Phi-4-mini-reasoning-UD-Q4_K_XL.gguf",
-                "decode_tps": 50.97,
-                "percentage": 66.0,
-                "average_score": 6.6
             }
         ],
-        "last_tested_model": "gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL_Doctored.gguf",
+        "last_tested_model": "gemma-4-12B-qat-UD-Q4_K_XL_Doc_L",
         "last_anomaly_count": 0,
-        "last_avg_response_time": 18.64
+        "last_avg_response_time": 59.87
     },
     "lvl5": {
         "model": "gemma-4-26B_q4_0-it.gguf",
         "average_score": 10.0,
         "percentage": "100.0%",
         "composite_score": 10.0,
-        "best_decode_tps": 68.16,
-        "speed_model": "gemma-4-E2B_q4_0-it.gguf",
+        "best_decode_tps": 76.55,
+        "speed_model": "gemma-4-E2B_q4_0_Doc_U",
         "top5_score_leaderboard": [
-            {
-                "rank": 1,
-                "model": "gemma-4-26B_q4_0-it_Doctored.gguf",
-                "percentage": 97.3,
-                "average_score": 9.73,
-                "decode_tps": 15.13
-            },
             {
                 "rank": 1,
                 "model": "gemma-4-26B_q4_0-it.gguf",
@@ -376,6 +369,13 @@
                 "decode_tps": 15.73
             },
             {
+                "rank": 4,
+                "model": "gemma-4-26B_q4_0-it_Doctored.gguf",
+                "percentage": 92.5,
+                "average_score": 9.25,
+                "decode_tps": 15.13
+            },
+            {
                 "rank": 1,
                 "model": "Huihui-gemma-4-26B-A4B-it-qat-q4_0-unquantized-abliterated-Q4_K.gguf",
                 "percentage": 92.3,
@@ -384,6 +384,13 @@
             }
         ],
         "top5_speed_leaderboard": [
+            {
+                "rank": 1,
+                "model": "gemma-4-E2B_q4_0_Doc_U",
+                "decode_tps": 76.55,
+                "percentage": 90.2,
+                "average_score": 9.02
+            },
             {
                 "rank": 1,
                 "model": "gemma-4-E2B_q4_0-it.gguf",
@@ -411,26 +418,19 @@
                 "decode_tps": 46.1,
                 "percentage": 32.7,
                 "average_score": 3.27
-            },
-            {
-                "rank": 5,
-                "model": "gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL_Doctored.gguf",
-                "decode_tps": 46.03,
-                "percentage": 86.4,
-                "average_score": 8.64
             }
         ],
-        "last_tested_model": "gemma-4-26B_q4_0-it_Doctored.gguf",
-        "last_anomaly_count": 2,
-        "last_avg_response_time": 56.92
+        "last_tested_model": "gemma-4-12B-qat-UD-Q4_K_XL_Doc_L",
+        "last_anomaly_count": 0,
+        "last_avg_response_time": 93.76
     },
     "lvl6": {
         "model": "NVIDIA-Nemotron-3.5-Bolt-74B-A9B-UD-IQ2_XXS.gguf",
         "average_score": 10.0,
         "percentage": "100.0%",
         "composite_score": 10.0,
-        "best_decode_tps": 70.32,
-        "speed_model": "gemma-4-E2B_q4_0-it.gguf",
+        "best_decode_tps": 77.3,
+        "speed_model": "gemma-4-E2B_q4_0_Doc_U",
         "top5_score_leaderboard": [
             {
                 "rank": 1,
@@ -462,13 +462,20 @@
             },
             {
                 "rank": 5,
-                "model": "gemma-4-26B_q4_0-it_Doctored.gguf",
-                "percentage": 100.0,
-                "average_score": 10.0,
-                "decode_tps": 14.95
+                "model": "gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL_Doctored.gguf",
+                "percentage": 93.0,
+                "average_score": 9.3,
+                "decode_tps": 46.16
             }
         ],
         "top5_speed_leaderboard": [
+            {
+                "rank": 1,
+                "model": "gemma-4-E2B_q4_0_Doc_U",
+                "decode_tps": 77.3,
+                "percentage": 91.0,
+                "average_score": 9.1
+            },
             {
                 "rank": 1,
                 "model": "gemma-4-E2B_q4_0-it.gguf",
@@ -496,26 +503,19 @@
                 "decode_tps": 47.87,
                 "percentage": 40.0,
                 "average_score": 4.0
-            },
-            {
-                "rank": 5,
-                "model": "gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL_Doctored.gguf",
-                "decode_tps": 46.16,
-                "percentage": 72.0,
-                "average_score": 7.2
             }
         ],
-        "last_tested_model": "gemma-4-26B_q4_0-it_Doctored.gguf",
-        "last_anomaly_count": 1,
-        "last_avg_response_time": 54.79
+        "last_tested_model": "gemma-4-12B-qat-UD-Q4_K_XL_Doc_L",
+        "last_anomaly_count": 2,
+        "last_avg_response_time": 85.86
     },
     "lvl7": {
         "model": "NVIDIA-Nemotron-3.5-Bolt-74B-A9B-UD-IQ2_XXS.gguf",
         "average_score": 10.0,
         "percentage": "100.0%",
         "composite_score": 10.0,
-        "best_decode_tps": 70.23,
-        "speed_model": "gemma-4-E2B_q4_0-it.gguf",
+        "best_decode_tps": 75.13,
+        "speed_model": "gemma-4-E2B_q4_0_Doc_U",
         "top5_score_leaderboard": [
             {
                 "rank": 1,
@@ -532,13 +532,6 @@
                 "decode_tps": 42.85
             },
             {
-                "rank": 3,
-                "model": "gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL_Doctored.gguf",
-                "percentage": 100.0,
-                "average_score": 10.0,
-                "decode_tps": 41.34
-            },
-            {
                 "rank": 1,
                 "model": "NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf",
                 "percentage": 100.0,
@@ -551,9 +544,23 @@
                 "percentage": 100.0,
                 "average_score": 10.0,
                 "decode_tps": 17.01
+            },
+            {
+                "rank": 5,
+                "model": "gemma-4-12B-qat-UD-Q4_K_XL_Doc_L",
+                "percentage": 91.8,
+                "average_score": 9.18,
+                "decode_tps": 9.24
             }
         ],
         "top5_speed_leaderboard": [
+            {
+                "rank": 1,
+                "model": "gemma-4-E2B_q4_0_Doc_U",
+                "decode_tps": 75.13,
+                "percentage": 92.0,
+                "average_score": 9.2
+            },
             {
                 "rank": 1,
                 "model": "gemma-4-E2B_q4_0-it.gguf",
@@ -581,26 +588,19 @@
                 "decode_tps": 47.76,
                 "percentage": 83.3,
                 "average_score": 8.33
-            },
-            {
-                "rank": 5,
-                "model": "gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL_Doctored.gguf",
-                "decode_tps": 41.34,
-                "percentage": 100.0,
-                "average_score": 10.0
             }
         ],
-        "last_tested_model": "gemma-4-26B_q4_0-it_Doctored.gguf",
-        "last_anomaly_count": 1,
-        "last_avg_response_time": 67.9
+        "last_tested_model": "gemma-4-12B-qat-UD-Q4_K_XL_Doc_L",
+        "last_anomaly_count": 0,
+        "last_avg_response_time": 102.74
     },
     "carwash": {
         "model": "NVIDIA-Nemotron-3.5-Bolt-74B-A9B-UD-IQ2_XXS.gguf",
         "average_score": 10.0,
         "percentage": "100.0%",
         "composite_score": 10.0,
-        "best_decode_tps": 73.53,
-        "speed_model": "gemma-4-E2B_q4_0-it.gguf",
+        "best_decode_tps": 84.5,
+        "speed_model": "gemma-4-E2B_q4_0_Doc_U",
         "top5_score_leaderboard": [
             {
                 "rank": 1,
@@ -625,20 +625,27 @@
             },
             {
                 "rank": 4,
-                "model": "Sharp-MiniCPM5-2B-Q6_K_XL.gguf",
-                "percentage": 70.0,
-                "average_score": 7.0,
-                "decode_tps": 52.61
+                "model": "gemma-4-E2B_q4_0_Doc_U",
+                "percentage": 89.0,
+                "average_score": 8.9,
+                "decode_tps": 84.5
             },
             {
                 "rank": 5,
-                "model": "gemma-4-31B-it-UD-Q4_K_XL.gguf",
-                "percentage": 50.0,
-                "average_score": 5.0,
-                "decode_tps": 2.33
+                "model": "gemma-4-26B-A4B-qat-heretic-UD-Q4_K_XL_Doc_U",
+                "percentage": 89.0,
+                "average_score": 8.9,
+                "decode_tps": 15.41
             }
         ],
         "top5_speed_leaderboard": [
+            {
+                "rank": 1,
+                "model": "gemma-4-E2B_q4_0_Doc_U",
+                "decode_tps": 84.5,
+                "percentage": 89.0,
+                "average_score": 8.9
+            },
             {
                 "rank": 1,
                 "model": "gemma-4-E2B_q4_0-it.gguf",
@@ -666,18 +673,11 @@
                 "decode_tps": 49.69,
                 "percentage": 10.0,
                 "average_score": 1.0
-            },
-            {
-                "rank": 5,
-                "model": "gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL.gguf",
-                "decode_tps": 48.38,
-                "percentage": 10.0,
-                "average_score": 1.0
             }
         ],
-        "last_tested_model": "gemma-4-26B_q4_0-it_Doctored.gguf",
+        "last_tested_model": "gemma-4-12B-qat-UD-Q4_K_XL_Doc_L",
         "last_anomaly_count": 0,
-        "last_avg_response_time": 9.44
+        "last_avg_response_time": 14.23
     },
     "carwash_test": {
         "model": "gemma-4-26B-A4B-it-qat-q4_0-unquantized-uncensored-heretic.i1-Q4_K_M.gguf",

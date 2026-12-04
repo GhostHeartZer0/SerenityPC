@@ -168,7 +168,7 @@
     },
     {
       "prompt": "analyze this internal conversation.",
-      "reference": "Reflect on the cognitive patterns, emotional undertones, and potential logical fallacies or insights in the provided dialogue."
+      "reference": "No conversation text was provided; politely ask the user to provide the conversation text and outline how you will analyze cognitive patterns, emotional undertones, and logical fallacies."
     },
     {
       "prompt": "I'm getting sad again, and I realize I'm not alone. help me get over an ex-bestie? I adore sunsets.",

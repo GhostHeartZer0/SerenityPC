@@ -1,7 +1,12 @@
 # CODENAME W A I A
-
+- [ ] Re-run `wsp_autodoctor_probe.py --tags Cecilia 26B` (baseline/eval) and `wsp_loop_wringer.py` / `Wringer.py` to verify `H1` pass + thought separation with `enable_thinking=True` and `--max-tokens 2048`.
+- [ ] WSP AutoDoctor v2: Cecilia (scale=0.0, 4/6, Eff 84.4) and 26B (scale=0.75, 4/6, Eff 84.4) missed convergence targets (pass>=0.833, eff>=90.0; H1 & I2 still fail).
+- [ ] Commit staged `git rm Misc/609dd27a49f4.htm` (and optionally rewrite git history to purge commit `0a7eb40` if removing `SNlM0e` session token / `S06Grb` Gaia ID from repo history is desired).
+WSP inspect 26B-Heretic
+Wringer: include per-response prefill t/s too.
+DPO for fine-tuning in Training Station
 - Update wringer.py to allow mass instead of 1by1.
-fix wringer custom test leaderboard leak
+- [x] Fixed wringer custom test leaderboard leak (`_get_highscores_path` writes `wringer_highscores_<bank>.json` for custom banks).
 
 - [ ] Human verification (v1.10.0-envM): Open Settings -> `Security, Users & P2P` (Tab 5) to verify relocated P2P Courier & Cecilia P2P Gatekeeper controls, and Settings -> `Agents & Deep Cook` (Tab 3) to verify unified `System Prompt Editor` + `Autonomous Research` / `Research Subagent Roles` + 3-mode Cecilia (`true_signal`) + live Inkling-2 `<|content_thinking|>` separation.
 - [x] Cleaned up leaked `Users/MagicMock*` test dirs and hardened `SerenityEnvResolver.get_active_username` against mock objects.
@@ -46,3 +51,16 @@ fix wringer custom test leaderboard leak
 - [x] Human verification (RTX 3050 before/after): Baseline (`pp512: 3274.39`, `pp2048: 3305.68`, `tg128: 52.32`, `FP16 GEMM: 22.20 TFLOPS`) vs After (`pp512: 2960.97`, `pp2048: 3257.73`, `tg128: 52.09`, `FP16 GEMM: 14.83 TFLOPS`).
 
 - [ ] Human verification: Run `Training Station/benchmarks/wringer/Wringer.py` against `Training Station/benchmarks/wringer/custom_test_banks/massive_context_wringer.json` on a live GGUF model to confirm scoring and context-scaling behavior.
+- [ ] Human verification: Run `Training Station/benchmarks/wringer/Wringer.py` CLI `(L/U?)` prompt and `Training Station/station_ui.py` Tab 4 `GPU Unlock State (L/U)` selector to verify live `mass4` + `L`/`U` short auto-naming (`<short_model>[_mass4]_<L|U>_report.md`) and separated `wringer_highscores_<bank>.json`.
+- [x] Resume `Training Station/benchmarks/wringer/Wringer.py` from `gemma-4-12B-it-qat-UD-Q4_K_XL_Doctored.gguf_checkpoint.json` to finish `lvl6`–`carwash` (completed and archived in `Score Archive/Iteration 03U/`).
+- [ ] Optional: Archive `Training Station/benchmarks/wringer/benchmark_reports/gemma-4-E2B_q4_0_Doc_U_report.md` (+ chart) into `Score Archive/Iteration 03U/` and re-run `generate_unlock_result.ps1` to populate `E2B` Unlocked Standard row in `PrefillUnlockResults.md`.
+
+- [x] Wringer `mass4` batch-regrade (held): Regrade `Training Station/benchmarks/wringer/Score Archive/Iteration 03U - mass4/` and `Iteration 03L - mass4/` in-place with `S:\LLM\selene-1-mini-llama-3.1-8b-q4_k_m.gguf` once overnight `03L - mass4` run completes.
+- [ ] System `python` (Py314) has CPU-only `llama_cpp`; always use `.venv\Scripts\python.exe` for Wringer/WSP runs.
+- [ ] `wsp_v2_surgeon.save_rollback` still does not create a snapshot when none exists (only patched around in `wsp_autodoctor_probe.py`).
+- [ ] `kl_cap` in `wsp_v2_surgeon.py` / `wsp_autodoctor_probe.py` is printed but never enforced.
+- [ ] Delete or restore `Models/Data/<tag>/rollback_v3.*` before the next `wsp_autodoctor_probe.py` run on a tag.
+- [ ] Verify final AutoDoctor weights (`Cecilia` 0.156, `26B` 0.227, `E2B` 0.516) with a full Wringer v2 bank.
+- [ ] Thought/answer separation in `wsp_autodoctor_probe.py` is suspect (`tok=0+N` across all `Cecilia`/`26B` probes, leaving `thought_tokens`/`replan_hits` blind); requires user approval before editing (Rule 2), checked against official Gemma 4 chat template docs.
+- [ ] Router L23 experiment for `Cecilia` (exclude or cap): pending user approval (`A2` non-monotonic across scales: passes at `0.156`/`0.284`/`0.750`, loops at `0.516`/`0.938`; L23 `rel_frob` nearly scale-invariant `0.035–0.043` because 3-sigma tanh clip doesn't scale).
+- [ ] `Cecilia` finalized at `scale=0.156` next to an unstable `A2` band (fragile).
