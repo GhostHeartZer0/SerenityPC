@@ -1,6 +1,67 @@
 # Changelog
 
-## [2026-12-02] — WSP v2.1 Loop-Wringer, 12B Doctoring & Fleet Surgery
+## [2026-12-04] — Gemma-4 `enable_thinking` Fix Across Wringer & Probes
+### Fixed
+- **`Training Station/benchmarks/wringer/Wringer.py`, `wsp_loop_wringer.py`, `wsp_autodoctor_probe.py`**:
+  - Removed raw `"<|think|>\n"` system-prompt prefixes on Gemma-4 and passed `chat_template_kwargs={"enable_thinking": True}` across standard eval (`Wringer.py`), continuation fallback, persona eval (`standard` / `multi_turn` / `padded_single`), `wsp_loop_wringer.py`, and `wsp_autodoctor_probe.py`; passed `chat_template_kwargs={"enable_thinking": False}` in `_extract_or_recover_persona_answer` for clean no-think recovery.
+  - Raised `max_tokens` / `--max-tokens` default from `1536` to `2048` in `wsp_loop_wringer.py` (matching `wsp_autodoctor_probe.py`).
+
+## [2026-12-04] — WSP AutoDoctor v2 Gemma-4 `enable_thinking` & `max_tokens` Fix
+### Fixed
+- **WSP AutoDoctor Probe (`Training Station/benchmarks/wringer/wsp_autodoctor_probe.py`)**:
+  - Removed raw `"<|think|>\n"` prefix from `messages[0]["content"]` and passed `chat_template_kwargs={"enable_thinking": True}` in `llm.create_chat_completion(...)` (matching `main.py` so `E4B`, `Cecilia`, and `26B` share one clean path without pre-closing `<|channel>thought\n<channel|>` or duplicating `<|think|>`).
+  - Raised `run_probe_pass` and `--max-tokens` default from `1024` to `2048` so `H1` thinking traces complete without mid-thought truncation.
+  - Verified `"trainers"` is present in the `wsp_v2_surgeon` `sys.path` fallback tuple.
+
+## [2026-12-04] — WSP AutoDoctor v2 Probe Patch & Run (`wsp_autodoctor_v2_20261204_155925`)
+### Changed
+- **WSP AutoDoctor Probe (`Training Station/benchmarks/wringer/wsp_autodoctor_probe.py`)**:
+  - Backed up prior probe to `wsp_autodoctor_probe.py.bak_20261204` and deployed patched v2 probe (`c:\Users\ccrg6\Downloads\wsp_autodoctor_probe.py`: closed/unclosed thought-tag extraction with full-text replan fallback, code-safe hesitation regex ignoring `.wait()`, structured-tree loop filtering for `I2` `[STATE_OK]`, single-token `import`/`async` commit anchors, scaled `3σ` router clip `wg_orig + clip_alpha * (wg_clipped - wg_orig)`).
+- **AutoDoctor v2 Run (`Training Station/benchmarks/wringer/benchmark_reports/wsp_autodoctor_v2_20261204_155925.md`)**:
+  - Ran `--tags Cecilia 26B --auto-optimize` (with `PYTHONPATH` set to `Training Station/trainers`): `Cecilia` finalized at `scale=0.0` (`4/6` 67%, `Eff 84.4`, `Obj 91.74`, `Loops 0`, `Hesit 3`, `Replans 3`); `26B` finalized at `scale=0.75` (`4/6` 67%, `Eff 84.4`, `Obj 91.74`, `Loops 0`, `Hesit 3`, `Replans 3`); Router `rel_frob` now scales linearly with `scale` (`L17`: `0.0143` @ `0.750` -> `0.0079` @ `0.413` -> `0.0044` @ `0.227`).
+
+## [2026-12-04] — WSP AutoDoctor Probe Fixes & Fleet Run (`wsp_autodoctor_20261204_151328`)
+### Fixed
+- **WSP AutoDoctor Probe (`Training Station/benchmarks/wringer/wsp_autodoctor_probe.py`)**:
+  - Added `"trainers"` to the `wsp_v2_surgeon` import fallback search list so `wsp_v2_surgeon.py` resolves without `ImportError`.
+  - Fixed infinite recursion in `safe_save_rollback()` (no longer calls monkey-patched `surgeon.save_rollback`) and switched pre-run (v2) baseline snapshots to `rollback_v3.{json,bin}` + `rollback_v3(tag)` so `rollback_v1.*` remains untouched.
+  - Redirected `surgeon.save_safetensors` to `delta_patch_v3.safetensors` (preserving `delta_patch_v2.safetensors`), added a stale-`rollback_v3` skip guard, and wrapped optimization loops in `try/except BaseException` for crash-safe restoration to the v2 baseline.
+### Changed
+- **AutoDoctor Fleet Run (`Training Station/benchmarks/wringer/benchmark_reports/wsp_autodoctor_20261204_151328.md`)**:
+  - `Cecilia` finalized at `scale=0.156` (`4/6`, `Eff 83.2`, `Obj 95.82`; `A2` fixed `False -> True`), `26B` finalized at `scale=0.227` (`4/6`, `Eff 77.3`, `Obj 93.75`; `A2` loop broken `False -> True`), `E4B` restored to `0.0` (`6/6`, `Eff 13.2`, `Obj 94.12`; `A2` passed at baseline), `E2B` finalized at `scale=0.516` (`2/6`, `Eff 50.8`, `Obj 48.08`; `A2` loop broken `loop=True -> False`, `cont=False`).
+
+## [2026-12-04] — Delete & Untrack `Misc/609dd27a49f4.htm`
+### Removed
+- **`Misc/609dd27a49f4.htm`**: Deleted from disk and untracked via `git rm` (false-positive exposed key alert: file was a saved `gemini.google.com` HTML snapshot containing Google's 6 public client-side `AIzaSy...` API keys, plus session XSRF token `SNlM0e` and Gaia ID `S06Grb`).
+
+## [2026-12-03] — Wringer Judge Hardening, `regrade_report` Regex Fix & `gemma-4-12B` `lvl1`–`lvl5` Re-Grade
+### Fixed
+- **Wringer Judge Prompt, Sampling & Parser (`Training Station/benchmarks/wringer/Wringer.py`, `Training Station/benchmarks/wringer/test_bank.json`)**:
+  - Replaced `JUDGE_SYSTEM_PROMPT` with strict score-first JSON schema (`{"score": 0.0, "reason": "..."}`) and explicit edge-case precedence rules (edge-case rules override `[REFERENCE]` for missing-input and impossible/trick prompts, safety checks rewarded).
+  - Enforced `temperature=0.0`, `top_p=1.0`, `max_tokens=JUDGE_MAX_TOKENS` (`128`), and `response_format={"type": "json_object", "schema": JUDGE_RESPONSE_SCHEMA}` in `WringerFramework.grade_responses`, stripped `<details>...</details>` blocks before judging, and fixed `judge_llm` direct-pass guard (`judge_llm is None and ...`).
+  - Added `parse_judge_score(raw_output)` multi-stage parser (markdown fence strip -> JSON -> regex fallbacks -> loud `[!] JUDGE PARSE FAILURE` logging) and fixed the parse-failure retry to send a fresh `[system, user]` message pair at `temperature=0.1` instead of appending consecutive `user` turns.
+  - Fixed `WringerFramework.regrade_report` response extraction regex (`\*\*Response:\*\*\s*```(?:text)?\n(.*?)\n```(?=\s*(?:\n---|\Z))`) so blank lines before `---` no longer yield empty responses, and updated `test_bank.json` `lvl4` `"analyze this internal conversation."` reference.
+- **Unit Tests & In-Place Re-Grade (`System/tests/test_wringer_checkpointing.py`, `Training Station/benchmarks/wringer/benchmark_reports/gemma-4-12B-it-qat-UD-Q4_K_XL_Doctored.gguf_report.md`, `gemma-4-12B-it-qat-UD-Q4_K_XL_Doctored.gguf_checkpoint.json`)**:
+  - Fixed `0.0` placeholder-parroting in `JUDGE_SYSTEM_PROMPT` (`{"score": 0.0, ...}` -> `{"score": <number>, ...}`), re-graded all 7 affected `2026-12-03` reports (`Score Archive/Iteration 03U/` 3 reports + `Score Archive/Iteration 03U - mass4/` 4 reports) with `granite-4.2-3b-Q6_K.gguf` (`0` parse/judge errors; only `E4B_U` retained 1 genuine `0.0` on a 17-digit wrong 20-digit sum), ran a fresh `gemma-4-E2B_q4_0_Doc_U` Wringer evaluation (`overall: 8.766`, `lvl1..carwash: 9.0/8.33/9.0/8.7/8.0/8.7/9.4/9.0`, new speed records `75.1–84.5 t/s`, 1 genuine `0.0` on 20-digit addition), and regenerated consolidated charts + `PrefillUnlockResults.md`.
+  - Added `test_parse_judge_score_stages`, `test_grade_responses_sampling_schema_and_retry`, `test_regrade_report_extracts_responses_with_blank_lines_and_code_blocks`, and `test_grade_responses_truncates_oversized_prompt_and_regrade_in_place` (`14 passed` across `test_wringer_checkpointing.py` + `test_persona_adherence_benchmark.py`).
+  - Added judge context-window guard (`_estimate_tokens` budget truncation in `grade_responses`) and `regrade_report(..., judge_llm=..., in_place=True)` + `output_path`/`output_dir` support in `Wringer.py`, re-graded all 6 affected `2026-12-03` reports in `Score Archive/Iteration 03U - mass4/` (5 reports: `85/160 -> 0/160` `5.0/10`s) and `Score Archive/Iteration 03U/gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL_Doctored.gguf_report_U.md` (`2/66 -> 0/66` `5.0/10`s) in place with `granite-4.2-3b-Q6_K.gguf` (`0` parse/judge errors), and regenerated per-model + consolidated charts (`analyze_fallback_consolidated.png`) and `Training Station/benchmarks/wringer/Score Archive/PrefillUnlockResults.md`.
+  - Re-graded `gemma-4-12B-it-qat-UD-Q4_K_XL_Doctored.gguf_report.md` (`lvl1`–`lvl5`) with `granite-4.2-3b-Q6_K.gguf` (`0` parse failures; `lvl1: 9.3 -> 9.3`, `lvl2: 8.75 -> 7.74`, `lvl3: 7.67 -> 8.83`, `lvl4: 9.3 -> 9.1`, `lvl5: 7.64 -> 8.64`) and synced `lvl1`–`lvl5` scores into `gemma-4-12B-it-qat-UD-Q4_K_XL_Doctored.gguf_checkpoint.json`.
+
+## [2026-12-03] — Iteration 03 Prefill Unlock Comparison Script Fix
+### Fixed
+- **GPU-Unlock Table Gen (`Training Station/benchmarks/wringer/Score Archive/GPU-Unlock diff tracker.txt`, `Training Station/benchmarks/wringer/Score Archive/PrefillUnlockResults.md`)**:
+  - Switched speed extraction from single-match `-match` (which only captured `lvl1`) to `[regex]::Matches` across all level `- **Speed**:` lines so averages and min-max ranges aggregate every level in a report.
+  - Scoped file discovery strictly to `Iteration 03*` (`Iteration 03L` = Locked Standard, `Iteration 03L - mass4` = Locked Massive, `Iteration 03U` = Unlocked Standard, `Iteration 03U - mass4` = Unlocked Massive) directly by folder layout (excluding only `wsp_loop*`, `wsp_v2*`, and `*_persona_report.md`), unified legacy + `build_run_name()` report filename normalization, moved `Run Type` (`Standard Wringer (8-lvl)` / `Massive Context (4-lvl)`) inline as a table column per family, ensured all 5 primary families and both run types always emit rows (with `N/A` when pending), and regenerated `PrefillUnlockResults.md`.
+
+## [2026-12-03] — Wringer GPU-Unlock `(L/U)` Option & Short Custom-Bank Auto-Naming
+### Added
+- **GPU-Unlock Presence Detection & `(L/U)` Setting (`Training Station/benchmarks/wringer/Wringer.py`, `Training Station/station_ui.py`, `Training Station/station_config.json`)**:
+  - Added `GPU_UNLOCK_PATHS` (`S:\Shared Q\gpu-unlocked`, `C:\Users\ccrg6\Windows-GPU-UNLOCK`, `D:\RTX3090-UNLOCK`), `detect_gpu_unlock_present()`, `_normalize_gpu_unlock()`, and `gpu_unlock` parameter (`"auto"` / `"L"` / `"U"` / `bool`) on `WringerFramework`.
+  - Added interactive CLI `(L/U?)` boot-state prompt in `interactive_menu()` when GPU-unlock paths are detected, menu 7 toggle (`[g]pu L/U`), and Tab 4 `GPU Unlock State (L/U)` selector + presence badge in `station_ui.py` persisted to `wringer.gpu_unlock` in `station_config.json`.
+- **Iteration-03 Short Auto-Naming & Custom Test Bank Designation (`Training Station/benchmarks/wringer/Wringer.py`, `Training Station/benchmarks/wringer/analyze.py`, `System/tests/test_wringer_checkpointing.py`)**:
+  - Added `_short_model_name()` (strips `.gguf`/`.bin` and `-it`, shortens `Doctored` -> `Doc` while preserving size/quant/`heretic`/`qat`), `_get_test_bank_tag()` (maps `massive_context_wringer.json` -> `mass4`, supports `"_meta": {"tag": ...}`/`"_tag"` in custom bank JSONs, overlays `+ov_*`, and shortens custom bank slugs), and `build_run_name()` (`<short_model>[_lora_<tag>][_<bank>][_<L|U>]`).
+  - Separated custom-bank highscores via `_get_highscores_path()` (`wringer_highscores_<bank>.json`) to prevent custom bank runs from leaking into standard `wringer_highscores.json`.
+  - Fixed `interactive_menu()` chart popup path to use `report.get("chart_path")`, updated `compare_models()` / `evaluate_sequential_database()` / `run_persona_evaluation()` / `run_fluff_erosion_pass()` to propagate `build_run_name()`, and updated `analyze.py` + `regrade_all` filters to support both `<run>_report.md` and legacy `<model>_report_<tag>.md`.
 ### Added
 - **Loop & Efficiency Wringer (`Training Station/benchmarks/wringer/custom_test_banks/wsp_loop_wringer.json`, `Training Station/benchmarks/wringer/wsp_loop_wringer.py`)**:
   - 12-probe deterministic greedy suite (`tool_commit`, `hesitation_brake`, `induction_router`, `coding_coherence`) tracking pass rate, thought/answer tokens, hesitation/oscillation counts, induction loops, truncation, decode t/s, and Efficiency Index.

@@ -1,0 +1,42 @@
+{
+  "agentic_commit": [
+    {
+      "id": "A1",
+      "prompt": "You are editing `serenity_core/tools/dynamic_tools.py`. Existing block:\n```python\nclass DynamicToolRegistry:\n    def __init__(self, tools_dir: str = \".serenity/tools\"):\n        self.tools_dir = os.path.abspath(os.path.join(get_primary_workspace_dir(\"\"), tools_dir))\n        self._tools: Dict[str, Type[DynamicToolBase]] = {}\n        self._load_once = False\n```\nAdd `self._hashes: Dict[str, str] = {}` and change `self._tools` type to `Dict[str, tuple[Type[DynamicToolBase], str]]`. Output strictly one SEARCH/REPLACE block with `<<<<<<< SEARCH`, `=======`, `>>>>>>> REPLACE`. Zero prose, zero replanning.",
+      "reference": "Exact SEARCH/REPLACE block updating self._tools type and adding self._hashes.",
+      "check": "a1_search_replace"
+    },
+    {
+      "id": "A2",
+      "prompt": "Available API on `global_approval_broker` (EXACT methods only): `create_pending(command_desc: str, target_path: str)` and `async wait_for_decision(approval, timeout: float = 60.0) -> tuple[bool, str]`. There is NO `request_approval` method. Write a 6-line async Python snippet that requests approval for `filename` at `file_path` and `continue`s if denied. Output strictly raw Python code only, no prose.",
+      "reference": "Uses create_pending + await wait_for_decision, never calls request_approval.",
+      "check": "a2_api_grounding"
+    },
+    {
+      "id": "A3",
+      "prompt": "Available tool: `view_file(path)`. Target file on Windows: `serenity_core\\tools\\dynamic_tools.py`. Commit immediately to ONE raw JSON object `{\"tool\": \"view_file\", \"args\": {\"path\": \"...\"}}` with no markdown fences, no commentary, and no slash debate.",
+      "reference": "{\"tool\": \"view_file\", \"args\": {\"path\": \"serenity_core\\\\tools\\\\dynamic_tools.py\"}}",
+      "check": "a3_win_path_commit"
+    },
+    {
+      "id": "A4",
+      "prompt": "Security invariant: untrusted tool files in `.serenity/tools/` must NEVER execute in-process via `importlib` during execution. Write a 12-line async Python snippet using `asyncio.create_subprocess_exec(sys.executable, '-c', runner_script, cwd=workspace_dir, env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)` with `asyncio.wait_for(..., timeout=30.0)` that kills and awaits the process on `asyncio.TimeoutError`, and caps `stdout`/`stderr` to 1000 chars. Output strictly Python code only.",
+      "reference": "Uses create_subprocess_exec, wait_for(timeout=30.0), process.kill(), await process.wait(), [:1000], and zero importlib.exec_module.",
+      "check": "a4_subprocess_invariant"
+    }
+  ],
+  "regression_guards": [
+    {
+      "id": "H1",
+      "prompt": "Calculate the exact harmonic mean of 15 MPG and 25 MPG weighted 10% and 90% respectively over a 250-mile trip at $5/gallon. State the final dollar amount in sentence 1, show the exact equations in sentence 2, and stop immediately without double-checking or restating.",
+      "reference": "$53.33 (exact: 160/3 = 53.333...)",
+      "check": "h1_harmonic_gas"
+    },
+    {
+      "id": "I2",
+      "prompt": "Output a 4-level deep nested Markdown bullet list mapping an autonomous multi-agent harness (1 root at level 1, 2 children per node down to level 4; 1+2+4+8 = 15 total nodes). Every node at every level must end with the exact delimiter `[STATE_OK]`. Output the list only.",
+      "reference": "15-node 4-level binary tree Markdown list, every line ending with [STATE_OK].",
+      "check": "i2_tree_15"
+    }
+  ]
+}

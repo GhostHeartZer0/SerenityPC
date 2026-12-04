@@ -245,6 +245,7 @@
     "weight_speed": false,
     "auto_open_charts": false,
     "manual_grading": false,
+    "gpu_unlock": "auto",
     "selected_levels": [],
     "target_persona": ""
   }

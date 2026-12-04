@@ -1,4 +1,4 @@
-﻿import argparse
+import argparse
 import json
 import os
 import re
@@ -192,7 +192,7 @@ def efficiency_index(summary: Dict[str, Any]) -> float:
     return round(max(0.0, score), 1)
 
 
-def run_model(wf: WringerFramework, model_path: str, bank: Dict[str, List[Dict[str, Any]]], max_tokens: int = 1536) -> Dict[str, Any]:
+def run_model(wf: WringerFramework, model_path: str, bank: Dict[str, List[Dict[str, Any]]], max_tokens: int = 2048) -> Dict[str, Any]:
     mname = os.path.basename(model_path)
     print(f"\n=== LOOP WRINGER: {mname} ===")
     llm = wf._load_llama(model_path, 8192)
@@ -208,7 +208,7 @@ def run_model(wf: WringerFramework, model_path: str, bank: Dict[str, List[Dict[s
                     except Exception:
                         pass
                 msgs = [
-                    {"role": "system", "content": "<|think|>\nYou are a precise engineering assistant. Think concisely and commit cleanly."},
+                    {"role": "system", "content": "You are a precise engineering assistant. Think concisely and commit cleanly."},
                     {"role": "user", "content": prompt},
                 ]
                 t0 = time.perf_counter()
@@ -223,6 +223,7 @@ def run_model(wf: WringerFramework, model_path: str, bank: Dict[str, List[Dict[s
                     repeat_penalty=1.0,
                     seed=42,
                     stop=["<turn|>", "<|end_of_turn|>"],
+                    chat_template_kwargs={"enable_thinking": True},
                     stream=True,
                 )
                 for chunk in gen:
@@ -333,7 +334,7 @@ def main() -> None:
     ap.add_argument("--bank", default=str(DEFAULT_BANK))
     ap.add_argument("--models", nargs="+", default=DEFAULT_MODELS)
     ap.add_argument("--tag", default="baseline")
-    ap.add_argument("--max-tokens", type=int, default=1536)
+    ap.add_argument("--max-tokens", type=int, default=2048)
     ap.add_argument("--out-json", default="")
     ap.add_argument("--out-md", default="")
     args = ap.parse_args()

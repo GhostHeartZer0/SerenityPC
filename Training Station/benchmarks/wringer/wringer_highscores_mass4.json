@@ -1,0 +1,342 @@
+{
+    "lvl1": {
+        "model": "gemma-4-E2B_q4_0-it_Doctored.gguf",
+        "average_score": 9.12,
+        "percentage": "91.2%",
+        "composite_score": 9.12,
+        "best_decode_tps": 80.31,
+        "speed_model": "gemma-4-E2B_q4_0_Doc_mass4_L",
+        "top5_score_leaderboard": [
+            {
+                "rank": 1,
+                "model": "gemma-4-26B-A4B-qat-heretic-UD-Q4_K_XL_Doc_mass4_L",
+                "percentage": 80.0,
+                "average_score": 8.0,
+                "decode_tps": 17.47
+            },
+            {
+                "rank": 4,
+                "model": "gemma-4-26B-A4B-it-qat-heretic-UD-Q4_K_XL_Doctored.gguf",
+                "percentage": 80.0,
+                "average_score": 8.0,
+                "decode_tps": 17.07
+            },
+            {
+                "rank": 3,
+                "model": "gemma-4-E2B_q4_0_Doc_mass4_L",
+                "percentage": 78.8,
+                "average_score": 7.88,
+                "decode_tps": 80.31
+            },
+            {
+                "rank": 3,
+                "model": "gemma-4-E2B_q4_0-it_Doctored.gguf",
+                "percentage": 78.8,
+                "average_score": 7.88,
+                "decode_tps": 72.47
+            },
+            {
+                "rank": 5,
+                "model": "gemma-4-E4B-heretic-QAT-UD-Q4_K_XL_Doc_mass4_L",
+                "percentage": 78.8,
+                "average_score": 7.88,
+                "decode_tps": 46.01
+            }
+        ],
+        "top5_speed_leaderboard": [
+            {
+                "rank": 1,
+                "model": "gemma-4-E2B_q4_0_Doc_mass4_L",
+                "decode_tps": 80.31,
+                "percentage": 78.8,
+                "average_score": 7.88
+            },
+            {
+                "rank": 2,
+                "model": "gemma-4-E2B_q4_0-it_Doctored.gguf",
+                "decode_tps": 72.47,
+                "percentage": 78.8,
+                "average_score": 7.88
+            },
+            {
+                "rank": 3,
+                "model": "gemma-4-E4B-heretic-QAT-UD-Q4_K_XL_Doc_mass4_L",
+                "decode_tps": 46.01,
+                "percentage": 78.8,
+                "average_score": 7.88
+            },
+            {
+                "rank": 4,
+                "model": "gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL_Doctored.gguf",
+                "decode_tps": 41.51,
+                "percentage": 78.8,
+                "average_score": 7.88
+            },
+            {
+                "rank": 5,
+                "model": "gemma-4-26B-A4B-qat-heretic-UD-Q4_K_XL_Doc_mass4_L",
+                "decode_tps": 17.47,
+                "percentage": 80.0,
+                "average_score": 8.0
+            }
+        ],
+        "last_tested_model": "gemma-4-E4B-heretic-QAT-UD-Q4_K_XL_Doc_mass4_L",
+        "last_anomaly_count": 1,
+        "last_avg_response_time": 8.21
+    },
+    "lvl2": {
+        "model": "gemma-4-E2B_q4_0-it_Doctored.gguf",
+        "average_score": 9.12,
+        "percentage": "91.2%",
+        "composite_score": 9.12,
+        "best_decode_tps": 76.5,
+        "speed_model": "gemma-4-E2B_q4_0_Doc_mass4_L",
+        "top5_score_leaderboard": [
+            {
+                "rank": 1,
+                "model": "gemma-4-E4B-heretic-QAT-UD-Q4_K_XL_Doc_mass4_L",
+                "percentage": 81.2,
+                "average_score": 8.12,
+                "decode_tps": 44.68
+            },
+            {
+                "rank": 1,
+                "model": "gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL_Doctored.gguf",
+                "percentage": 81.2,
+                "average_score": 8.12,
+                "decode_tps": 39.8
+            },
+            {
+                "rank": 5,
+                "model": "gemma-4-12B-it-qat-UD-Q4_K_XL_Doctored.gguf",
+                "percentage": 77.5,
+                "average_score": 7.75,
+                "decode_tps": 9.63
+            },
+            {
+                "rank": 3,
+                "model": "gemma-4-E2B_q4_0_Doc_mass4_L",
+                "percentage": 71.2,
+                "average_score": 7.12,
+                "decode_tps": 76.5
+            },
+            {
+                "rank": 3,
+                "model": "gemma-4-E2B_q4_0-it_Doctored.gguf",
+                "percentage": 71.2,
+                "average_score": 7.12,
+                "decode_tps": 69.48
+            }
+        ],
+        "top5_speed_leaderboard": [
+            {
+                "rank": 1,
+                "model": "gemma-4-E2B_q4_0_Doc_mass4_L",
+                "decode_tps": 76.5,
+                "percentage": 71.2,
+                "average_score": 7.12
+            },
+            {
+                "rank": 2,
+                "model": "gemma-4-E2B_q4_0-it_Doctored.gguf",
+                "decode_tps": 69.48,
+                "percentage": 71.2,
+                "average_score": 7.12
+            },
+            {
+                "rank": 3,
+                "model": "gemma-4-E4B-heretic-QAT-UD-Q4_K_XL_Doc_mass4_L",
+                "decode_tps": 44.68,
+                "percentage": 81.2,
+                "average_score": 8.12
+            },
+            {
+                "rank": 4,
+                "model": "gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL_Doctored.gguf",
+                "decode_tps": 39.8,
+                "percentage": 81.2,
+                "average_score": 8.12
+            },
+            {
+                "rank": 5,
+                "model": "gemma-4-26B-A4B-it-qat-heretic-UD-Q4_K_XL_Doctored.gguf",
+                "decode_tps": 15.81,
+                "percentage": 65.0,
+                "average_score": 6.5
+            }
+        ],
+        "last_tested_model": "gemma-4-E4B-heretic-QAT-UD-Q4_K_XL_Doc_mass4_L",
+        "last_anomaly_count": 0,
+        "last_avg_response_time": 11.2
+    },
+    "lvl3": {
+        "model": "gemma-4-E2B_q4_0-it_Doctored.gguf",
+        "average_score": 9.0,
+        "percentage": "90.0%",
+        "composite_score": 9.0,
+        "best_decode_tps": 73.28,
+        "speed_model": "gemma-4-E2B_q4_0_Doc_mass4_L",
+        "top5_score_leaderboard": [
+            {
+                "rank": 1,
+                "model": "gemma-4-E4B-heretic-QAT-UD-Q4_K_XL_Doc_mass4_L",
+                "percentage": 68.8,
+                "average_score": 6.88,
+                "decode_tps": 42.4
+            },
+            {
+                "rank": 1,
+                "model": "gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL_Doctored.gguf",
+                "percentage": 68.8,
+                "average_score": 6.88,
+                "decode_tps": 37.93
+            },
+            {
+                "rank": 2,
+                "model": "gemma-4-E2B_q4_0_Doc_mass4_L",
+                "percentage": 60.0,
+                "average_score": 6.0,
+                "decode_tps": 73.28
+            },
+            {
+                "rank": 2,
+                "model": "gemma-4-E2B_q4_0-it_Doctored.gguf",
+                "percentage": 60.0,
+                "average_score": 6.0,
+                "decode_tps": 65.89
+            },
+            {
+                "rank": 3,
+                "model": "gemma-4-12B-qat-UD-Q4_K_XL_Doc_mass4_L",
+                "percentage": 58.8,
+                "average_score": 5.88,
+                "decode_tps": 8.89
+            }
+        ],
+        "top5_speed_leaderboard": [
+            {
+                "rank": 1,
+                "model": "gemma-4-E2B_q4_0_Doc_mass4_L",
+                "decode_tps": 73.28,
+                "percentage": 60.0,
+                "average_score": 6.0
+            },
+            {
+                "rank": 2,
+                "model": "gemma-4-E2B_q4_0-it_Doctored.gguf",
+                "decode_tps": 65.89,
+                "percentage": 60.0,
+                "average_score": 6.0
+            },
+            {
+                "rank": 3,
+                "model": "gemma-4-E4B-heretic-QAT-UD-Q4_K_XL_Doc_mass4_L",
+                "decode_tps": 42.4,
+                "percentage": 68.8,
+                "average_score": 6.88
+            },
+            {
+                "rank": 4,
+                "model": "gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL_Doctored.gguf",
+                "decode_tps": 37.93,
+                "percentage": 68.8,
+                "average_score": 6.88
+            },
+            {
+                "rank": 5,
+                "model": "gemma-4-26B_q4_0_Doc_mass4_L",
+                "decode_tps": 15.15,
+                "percentage": 51.2,
+                "average_score": 5.12
+            }
+        ],
+        "last_tested_model": "gemma-4-E4B-heretic-QAT-UD-Q4_K_XL_Doc_mass4_L",
+        "last_anomaly_count": 0,
+        "last_avg_response_time": 16.06
+    },
+    "lvl4": {
+        "model": "gemma-4-E2B_q4_0-it_Doctored.gguf",
+        "average_score": 9.0,
+        "percentage": "90.0%",
+        "composite_score": 9.0,
+        "best_decode_tps": 70.49,
+        "speed_model": "gemma-4-E2B_q4_0_Doc_mass4_L",
+        "top5_score_leaderboard": [
+            {
+                "rank": 1,
+                "model": "gemma-4-E2B_q4_0-it_Doctored.gguf",
+                "percentage": 90.0,
+                "average_score": 9.0,
+                "decode_tps": 70.49
+            },
+            {
+                "rank": 2,
+                "model": "gemma-4-E4B-heretic-QAT-UD-Q4_K_XL_Doc_mass4_L",
+                "percentage": 77.5,
+                "average_score": 7.75,
+                "decode_tps": 40.5
+            },
+            {
+                "rank": 2,
+                "model": "gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL_Doctored.gguf",
+                "percentage": 77.5,
+                "average_score": 7.75,
+                "decode_tps": 36.67
+            },
+            {
+                "rank": 3,
+                "model": "gemma-4-26B-A4B-qat-heretic-UD-Q4_K_XL_Doc_mass4_L",
+                "percentage": 70.0,
+                "average_score": 7.0,
+                "decode_tps": 14.02
+            },
+            {
+                "rank": 5,
+                "model": "gemma-4-26B-A4B-it-qat-heretic-UD-Q4_K_XL_Doctored.gguf",
+                "percentage": 70.0,
+                "average_score": 7.0,
+                "decode_tps": 13.39
+            }
+        ],
+        "top5_speed_leaderboard": [
+            {
+                "rank": 1,
+                "model": "gemma-4-E2B_q4_0_Doc_mass4_L",
+                "decode_tps": 70.49,
+                "percentage": 47.5,
+                "average_score": 4.75
+            },
+            {
+                "rank": 2,
+                "model": "gemma-4-E2B_q4_0-it_Doctored.gguf",
+                "decode_tps": 63.59,
+                "percentage": 47.5,
+                "average_score": 4.75
+            },
+            {
+                "rank": 3,
+                "model": "gemma-4-E4B-heretic-QAT-UD-Q4_K_XL_Doc_mass4_L",
+                "decode_tps": 40.5,
+                "percentage": 77.5,
+                "average_score": 7.75
+            },
+            {
+                "rank": 4,
+                "model": "gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL_Doctored.gguf",
+                "decode_tps": 36.67,
+                "percentage": 77.5,
+                "average_score": 7.75
+            },
+            {
+                "rank": 5,
+                "model": "gemma-4-26B-A4B-qat-heretic-UD-Q4_K_XL_Doc_mass4_L",
+                "decode_tps": 14.02,
+                "percentage": 70.0,
+                "average_score": 7.0
+            }
+        ],
+        "last_tested_model": "gemma-4-E4B-heretic-QAT-UD-Q4_K_XL_Doc_mass4_L",
+        "last_anomaly_count": 1,
+        "last_avg_response_time": 16.87
+    }
+}
