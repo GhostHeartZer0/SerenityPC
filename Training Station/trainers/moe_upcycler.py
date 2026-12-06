@@ -242,7 +242,7 @@ def get_llama_server_args(
 
     args: List[str] = ["-m", model_path] if model_path else []
     if profile.startswith("tier_friend"):
-        args.extend(["-ngl", "99", "--no-mmap", "-c", "2048", "-fa", "on"])
+        args.extend(["-ngl", "99", "-lm", "none", "-c", "2048", "-fa", "on"])
     elif profile.startswith("tier_division2"):
         args.extend(["-ngl", "99", "-c", "2048", "-fa", "on"])
     elif profile == "light_4x2":

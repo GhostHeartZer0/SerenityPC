@@ -13,3 +13,4 @@ llama-cpp-python-src.zip
 Misc/build/
 Training Station/GGUForge/
 Training Station/staging_datasets/
+dist/

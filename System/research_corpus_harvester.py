@@ -12,6 +12,7 @@ with:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -222,19 +223,23 @@ def run_full_harvest(
     kb = ResearchKnowledgeBase(db_path)
     kb.ensure_schema()
 
-    with sqlite3.connect(db_path, timeout=15.0) as conn:
+    with contextlib.closing(sqlite3.connect(db_path, timeout=15.0)) as conn:
+        existing_barriers = {r[0] for r in conn.execute("SELECT barrier_id FROM barriers_fts").fetchall()}
         for b in BARRIERS_SEED:
-            if not conn.execute("SELECT 1 FROM barriers_fts WHERE barrier_id = ? LIMIT 1", (b["barrier_id"],)).fetchone():
+            if b["barrier_id"] not in existing_barriers:
                 conn.execute(
                     "INSERT INTO barriers_fts (barrier_id, name, citation, formal_statement, blocked_techniques, escape_routes) VALUES (?, ?, ?, ?, ?, ?)",
                     (b["barrier_id"], b["name"], b["citation"], b["formal_statement"], b["blocked_techniques"], b["escape_routes"]),
                 )
+                existing_barriers.add(b["barrier_id"])
+        existing_classes = {r[0] for r in conn.execute("SELECT class_name FROM classes_fts").fetchall()}
         for c in COMPLEXITY_ZOO_SEED:
-            if not conn.execute("SELECT 1 FROM classes_fts WHERE class_name = ? LIMIT 1", (c["class_name"],)).fetchone():
+            if c["class_name"] not in existing_classes:
                 conn.execute(
                     "INSERT INTO classes_fts (class_name, definition, inclusions, separations, notes) VALUES (?, ?, ?, ?, ?)",
                     (c["class_name"], c["definition"], c["inclusions"], c["separations"], c["notes"]),
                 )
+                existing_classes.add(c["class_name"])
         conn.commit()
 
     papers: List[Dict[str, str]] = []
@@ -248,7 +253,7 @@ def run_full_harvest(
 
     decls = harvest_mathlib_declarations(lean_project_dir)
     if decls:
-        with sqlite3.connect(db_path, timeout=15.0) as conn:
+        with contextlib.closing(sqlite3.connect(db_path, timeout=15.0)) as conn:
             conn.execute("DELETE FROM mathlib_fts")
             conn.executemany(
                 "INSERT INTO mathlib_fts (module_path, declaration_name, kind, signature) VALUES (?, ?, ?, ?)",
@@ -259,7 +264,7 @@ def run_full_harvest(
     with open(os.path.join(corpus_dir, "barriers_and_zoo.json"), "w", encoding="utf-8") as fp:
         json.dump({"barriers": BARRIERS_SEED, "classes": COMPLEXITY_ZOO_SEED}, fp, indent=2)
 
-    with sqlite3.connect(db_path, timeout=15.0) as conn:
+    with contextlib.closing(sqlite3.connect(db_path, timeout=15.0)) as conn:
         counts = {
             tbl: conn.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0]
             for tbl in ("barriers_fts", "classes_fts", "papers_fts", "mathlib_fts")

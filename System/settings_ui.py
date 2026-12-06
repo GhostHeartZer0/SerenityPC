@@ -69,8 +69,18 @@ def run_auto_detect(app, window=None):
         # MOE / Large Model GUARD: With HAO exps=CPU/Auto, offload full attention/router spine (99 layers)
         # while routed experts stay in RAM; only cap to 8 layers when HAO is disabled ("None").
         hao_mode = str(app.config.get("hao_preset", "Auto") or "Auto")
-        if vram_gb < 7 and any(x in path for x in ["26b", "27b", "30b", "31b", "moe", "a4b", "a3b"]):
-            recommendations[tier] = 99 if hao_mode in ("exps=CPU", "Auto") else 8
+        is_moe_tier = any(x in path for x in ["26b", "30b", "moe", "a4b", "a3b"])
+        if is_moe_tier:
+            if hao_mode in ("exps=CPU", "Auto", "CUDA_Host") and vram_gb >= 5.5:
+                recommendations[tier] = 99
+                continue
+            elif vram_gb < 7:
+                recommendations[tier] = 8
+                continue
+
+        # Dense 27B / 31B on < 7GB VRAM: Safe ceiling 8 layers
+        if vram_gb < 7 and any(x in path for x in ["27b", "31b"]):
+            recommendations[tier] = 8
             continue
         
         # 4. Standard Linear Calculation (Layers per GB)

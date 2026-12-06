@@ -55,6 +55,18 @@ class MarkdownEngine:
         r'\emptyset': '∅', r'\angle': '∠', r'\triangle': '△', r'\perp': '⊥', r'\parallel': '∥'
     }
 
+    _LATEX_SYMBOLS_REGEX = re.compile(
+        '|'.join(re.escape(k) for k in sorted(LATEX_SYMBOLS.keys(), key=len, reverse=True))
+    )
+    _FRAC_REGEX = re.compile(r'\\(?:d|t)?frac\s*\{')
+    _ACCENT_REGEX = re.compile(r'\\(dot|ddot|widehat|hat|overline|bar|widetilde|tilde|overrightarrow|vec)\s*\{')
+    _MACRO_REGEX = re.compile(
+        r'\\(?:mathbf|mathrm|mathit|mathsf|mathtt|text|textbf|textit|textrm|textup|underline|mathbb|mathcal|mathscr|mathfrak|boldsymbol|operatorname|mbox|hbox)\s*\{'
+    )
+    _SQRT_REGEX = re.compile(r'\\sqrt\s*(\[[^\]]+\])?\s*\{')
+    _INLINE_DISPLAY_MATH_REGEX = re.compile(r'(?s)\${2,4}(.{1,4000}?)\${2,4}|\\\[(.{1,4000}?)\\\]')
+    _BLOCK_DISPLAY_MATH_REGEX = re.compile(r'\${2,4}([\s\S]{1,8000}?)\${2,4}|\\\[([\s\S]{1,8000}?)\\\]')
+
     _MACROS_SET = {
         'frac', 'dfrac', 'tfrac', 'sqrt', 'text', 'textbf', 'textit',
         'mathbf', 'mathrm', 'mathit', 'underline', 'mathbb', 'mathcal', 'boldsymbol',
@@ -103,20 +115,23 @@ class MarkdownEngine:
         s = re.sub(r'(?<![a-zA-Z])/(' + cls._ALL_CMDS_PATTERN + r')(?![a-zA-Z])', r'\\\1', s)
 
         # 1. Structural fractions with nested balanced braces: \frac{...}{...}
+        pos = 0
         while True:
-            m = re.search(r'\\(?:d|t)?frac\s*\{', s)
+            m = cls._FRAC_REGEX.search(s, pos)
             if not m:
                 break
             f_start = m.start()
             num, _, num_e = cls._extract_balanced_braces(s[f_start:])
             if num is None:
-                break
+                pos = m.end()
+                continue
             num_abs_e = f_start + num_e
             den_sub = s[num_abs_e:].lstrip()
             diff = len(s[num_abs_e:]) - len(den_sub)
             den, _, den_e = cls._extract_balanced_braces(den_sub)
             if den is None:
-                break
+                pos = m.end()
+                continue
             full_e = num_abs_e + diff + den_e
 
             c_num = cls.convert_latex_to_unicode(num)
@@ -126,6 +141,7 @@ class MarkdownEngine:
             else:
                 replacement = f"({c_num})/({c_den})"
             s = s[:f_start] + replacement + s[full_e:]
+            pos = f_start + len(replacement)
 
         # 1.5 Math accents: \dot{Q} -> Q̇, \ddot{x} -> ẍ, \hat{x} -> x̂, \bar{x} -> x̄, \vec{x} -> x⃗, \tilde{x} -> x̃
         accent_map = {
@@ -133,51 +149,59 @@ class MarkdownEngine:
             'bar': '\u0304', 'overline': '\u0304', 'tilde': '\u0303', 'widetilde': '\u0303',
             'vec': '\u20d7', 'overrightarrow': '\u20d7'
         }
-        accent_pat = r'\\(dot|ddot|widehat|hat|overline|bar|widetilde|tilde|overrightarrow|vec)\s*\{'
+        pos = 0
         while True:
-            m = re.search(accent_pat, s)
+            m = cls._ACCENT_REGEX.search(s, pos)
             if not m:
                 break
             a_start = m.start()
             a_cmd = m.group(1)
             inner, _, in_e = cls._extract_balanced_braces(s[a_start:])
             if inner is None:
-                break
+                pos = m.end()
+                continue
             c_inner = cls.convert_latex_to_unicode(inner.strip())
             comb = accent_map.get(a_cmd, '')
             rep_acc = (c_inner + comb) if len(c_inner) == 1 else f"{c_inner}{comb}"
             s = s[:a_start] + rep_acc + s[a_start + in_e:]
+            pos = a_start + len(rep_acc)
 
         # 2. Formatting macros \mathbf, \text, \mathrm, etc. with balanced braces & whitespace preservation
-        macro_pattern = r'\\(?:mathbf|mathrm|mathit|mathsf|mathtt|text|textbf|textit|textrm|textup|underline|mathbb|mathcal|mathscr|mathfrak|boldsymbol|operatorname|mbox|hbox)\s*\{'
+        pos = 0
         while True:
-            m = re.search(macro_pattern, s)
+            m = cls._MACRO_REGEX.search(s, pos)
             if not m:
                 break
             m_start = m.start()
             inner, _, in_e = cls._extract_balanced_braces(s[m_start:])
             if inner is None:
-                break
+                pos = m.end()
+                continue
             lead_ws = re.match(r'^\s*', inner).group(0)
             trail_ws = re.search(r'\s*$', inner).group(0)
             stripped = inner.strip()
             c_inner = lead_ws + (cls.convert_latex_to_unicode(stripped) if stripped else "") + trail_ws
             s = s[:m_start] + c_inner + s[m_start + in_e:]
+            pos = m_start + len(c_inner)
 
         # 3. Roots \sqrt[n]{x} -> ⁿ√(x), \sqrt{x} -> √(x) with balanced braces
+        pos = 0
         while True:
-            m = re.search(r'\\sqrt\s*(\[[^\]]+\])?\s*\{', s)
+            m = cls._SQRT_REGEX.search(s, pos)
             if not m:
                 break
             r_start = m.start()
             deg = m.group(1)[1:-1].strip() if m.group(1) else ""
-            inner, _, in_e = cls._extract_balanced_braces(s[r_start:])
+            brace_start = m.end() - 1
+            inner, _, in_e = cls._extract_balanced_braces(s[brace_start:])
             if inner is None:
-                break
+                pos = m.end()
+                continue
             c_inner = cls.convert_latex_to_unicode(inner)
             sup_deg = "".join(cls.SUPERSCRIPT_MAP.get(c, c) for c in deg)
             replacement = f"{sup_deg}√({c_inner})"
-            s = s[:r_start] + replacement + s[r_start + in_e:]
+            s = s[:r_start] + replacement + s[brace_start + in_e:]
+            pos = r_start + len(replacement)
 
         # 4. Bracket modifiers \left, \right
         s = s.replace(r'\left.', '').replace(r'\right.', '')
@@ -191,9 +215,8 @@ class MarkdownEngine:
         # 5. Spacing commands
         s = re.sub(r'\\(?:quad|qquad|,|;|!|\s)', ' ', s)
 
-        # 6. Replace symbols (sorted by length descending to prevent prefix collisions like \in before \infty)
-        for lat in sorted(cls.LATEX_SYMBOLS.keys(), key=len, reverse=True):
-            s = s.replace(lat, cls.LATEX_SYMBOLS[lat])
+        # 6. Replace symbols via single precompiled alternation regex
+        s = cls._LATEX_SYMBOLS_REGEX.sub(lambda m: cls.LATEX_SYMBOLS[m.group(0)], s)
 
         # 7. Convert operator limits: \sum_{i=0}^{n} -> ∑₍ᵢ₌₀₎ⁿ
         def replace_sub_limit(m):
@@ -336,7 +359,7 @@ class MarkdownEngine:
             intervals.append((m.start(), m.end(), m.group(1), base_tags + ("md_code",), 1))
 
         # 2. Math display inside text: $$$$...$$$$, $$...$$, \[...\]
-        for m in re.finditer(r'(?s)\${2,4}(.+?)\${2,4}|\\\[(.+?)\\\]', text):
+        for m in cls._INLINE_DISPLAY_MATH_REGEX.finditer(text):
             inner = m.group(1) if m.group(1) is not None else m.group(2)
             converted = cls.convert_latex_to_unicode(inner)
             intervals.append((m.start(), m.end(), f" {converted} ", base_tags + ("md_math_block",), 2))
@@ -441,7 +464,7 @@ class MarkdownEngine:
             blocks.append((m.start(), m.end(), "code", formatted_code))
 
         # 2. Display Math Blocks: $$$$...$$$$, $$...$$ or \[...\]
-        for m in re.finditer(r'\${2,4}([\s\S]+?)\${2,4}|\\\[([\s\S]+?)\\\]', text):
+        for m in cls._BLOCK_DISPLAY_MATH_REGEX.finditer(text):
             inner = m.group(1) if m.group(1) is not None else m.group(2)
             converted = cls.convert_latex_to_unicode(inner.strip())
             formatted_math = f"\n  {converted}\n\n"

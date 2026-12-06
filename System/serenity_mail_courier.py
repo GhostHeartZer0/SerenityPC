@@ -28,6 +28,7 @@ import socket
 import struct
 import sqlite3
 import hashlib
+import threading
 import hmac
 import urllib.request
 import urllib.error
@@ -503,12 +504,27 @@ class SerenityMailCrypto:
             return hkdf.derive(shared_secret)
         raise RuntimeError("cryptography library (X25519/HKDF) is required for ECDH key derivation.")
 
+    _PBKDF2_CACHE_LOCK = threading.Lock()
+    _PBKDF2_KEY_CACHE: Dict[Tuple[bytes, bytes], bytes] = {}
+    _PBKDF2_CACHE_MAX = 128
+
     @classmethod
     def derive_passphrase_key(cls, passphrase: str, salt: bytes) -> bytes:
-        """Derives a 256-bit AES key using PBKDF2-HMAC-SHA256 (250,000 iterations)."""
-        return hashlib.pbkdf2_hmac(
+        """Derives a 256-bit AES key using PBKDF2-HMAC-SHA256 (250,000 iterations) with a bounded cache."""
+        pass_hash = hashlib.sha256(passphrase.encode("utf-8")).digest()
+        cache_key = (pass_hash, bytes(salt))
+        with cls._PBKDF2_CACHE_LOCK:
+            cached = cls._PBKDF2_KEY_CACHE.get(cache_key)
+            if cached is not None:
+                return cached
+        derived = hashlib.pbkdf2_hmac(
             "sha256", passphrase.encode("utf-8"), salt, cls.PBKDF2_ITERATIONS, dklen=32
         )
+        with cls._PBKDF2_CACHE_LOCK:
+            if len(cls._PBKDF2_KEY_CACHE) >= cls._PBKDF2_CACHE_MAX:
+                cls._PBKDF2_KEY_CACHE.pop(next(iter(cls._PBKDF2_KEY_CACHE)))
+            cls._PBKDF2_KEY_CACHE[cache_key] = derived
+        return derived
 
     @classmethod
     def encrypt_smp(
@@ -1302,28 +1318,40 @@ class Level2CourierAgent:
                     rows = conn.execute(
                         "SELECT packet_id, peer_id, smp_payload, retry_count FROM outbox_queue WHERE status = 'pending' LIMIT 10"
                     ).fetchall()
-                    for r in rows:
-                        peer = self.mailbox.get_peer(r["peer_id"])
-                        if peer and peer.get("endpoint_url"):
-                            ok, _ = CrossStateP2PTransport.send_over_https(
-                                endpoint_url=peer["endpoint_url"],
-                                encrypted_smp_b64=r["smp_payload"],
-                                sender_id=self.mailbox.identity["peer_id"],
-                                packet_id=r["packet_id"],
-                                timeout=2.5,
+                    pending_rows = [dict(r) for r in rows]
+
+                delivered_ids = []
+                retry_ids = []
+                sender_id = self.mailbox.identity["peer_id"]
+                for r in pending_rows:
+                    peer = self.mailbox.get_peer(r["peer_id"])
+                    if peer and peer.get("endpoint_url"):
+                        ok, _ = CrossStateP2PTransport.send_over_https(
+                            endpoint_url=peer["endpoint_url"],
+                            encrypted_smp_b64=r["smp_payload"],
+                            sender_id=sender_id,
+                            packet_id=r["packet_id"],
+                            timeout=2.5,
+                        )
+                        if ok:
+                            delivered_ids.append((r["packet_id"],))
+                        else:
+                            retry_ids.append((r["packet_id"],))
+
+                if delivered_ids or retry_ids:
+                    with self.mailbox._get_connection() as conn:
+                        if delivered_ids:
+                            conn.executemany(
+                                "UPDATE outbox_queue SET status = 'delivered' WHERE packet_id = ?",
+                                delivered_ids,
                             )
-                            if ok:
-                                conn.execute(
-                                    "UPDATE outbox_queue SET status = 'delivered' WHERE packet_id = ?",
-                                    (r["packet_id"],),
-                                )
-                                flushed += 1
-                            else:
-                                conn.execute(
-                                    "UPDATE outbox_queue SET retry_count = retry_count + 1 WHERE packet_id = ?",
-                                    (r["packet_id"],),
-                                )
-                    conn.commit()
+                            flushed += len(delivered_ids)
+                        if retry_ids:
+                            conn.executemany(
+                                "UPDATE outbox_queue SET retry_count = retry_count + 1 WHERE packet_id = ?",
+                                retry_ids,
+                            )
+                        conn.commit()
             except Exception:
                 pass
 
@@ -1664,18 +1692,27 @@ class Level2CourierAgent:
 
         if raw_dict is None:
             # Try paired peers in address book (for DeadDrop / file-imported .smp packets with no sender_hint)
+            tried_peer_id = peer.get("peer_id") if peer else None
+            tried_default_secret = (peer is not None and not peer.get("shared_passphrase")) or bool(passphrase)
             for cand_peer in self.mailbox.list_peers():
+                if tried_peer_id and cand_peer.get("peer_id") == tried_peer_id:
+                    continue
+                cand_pass = cand_peer.get("shared_passphrase") or None
+                use_ecdh = bool(cand_peer.get("x25519_public_hex") and not cand_pass)
+                if not use_ecdh and cand_pass is None and tried_default_secret:
+                    continue
                 try:
-                    use_ecdh = bool(cand_peer.get("x25519_public_hex") and not cand_peer.get("shared_passphrase"))
                     raw_dict = SerenityMailCrypto.decrypt_smp(
                         smp_b64,
-                        passphrase=cand_peer.get("shared_passphrase") or None,
+                        passphrase=cand_pass,
                         own_x25519_priv_hex=ident["x25519_private_hex"] if use_ecdh else None,
                         peer_x25519_pub_hex=cand_peer["x25519_public_hex"] if use_ecdh else None,
                     )
                     peer = cand_peer
                     break
                 except Exception:
+                    if not use_ecdh and cand_pass is None:
+                        tried_default_secret = True
                     continue
 
         if raw_dict is None:
@@ -1938,14 +1975,22 @@ class Level2CourierAgent:
                     raw_base = getattr(self.mcp_client, "base_url", "http://127.0.0.1:8002/mcp")
                     base_url = raw_base.rsplit("/mcp", 1)[0] if "/mcp" in raw_base else raw_base.rstrip("/")
                     ask_payload = json.dumps({"prompt": f"/{cmd}: {prompt}", "session_id": f"serenitypc_{sub_id}"}).encode("utf-8")
+                    headers = {"Content-Type": "application/json"}
+                    mcp_token = getattr(self.mcp_client, "mcp_token", "")
+                    if mcp_token:
+                        headers["Authorization"] = f"Bearer {mcp_token}"
+                    ca_bundle = os.environ.get("SERENITY_MCP_CA_BUNDLE", "").strip()
+                    ctx = ssl.create_default_context(
+                        cafile=ca_bundle if ca_bundle and os.path.isfile(ca_bundle) else None
+                    )
                     req = urllib.request.Request(
                         f"{base_url}/ask",
                         data=ask_payload,
-                        headers={"Content-Type": "application/json"},
+                        headers=headers,
                         method="POST",
                     )
                     try:
-                        with urllib.request.urlopen(req, timeout=30.0) as resp:
+                        with urllib.request.urlopen(req, timeout=30.0, context=ctx) as resp:
                             output = json.loads(resp.read().decode("utf-8", errors="replace"))
                     except Exception:
                         mcp_res = self.mcp_client.call_rpc(

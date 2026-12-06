@@ -3,6 +3,7 @@
 
 import os
 import struct
+import threading
 import tkinter as tk
 from tkinter import ttk, messagebox
 from typing import Any, Dict, List, Tuple
@@ -10,9 +11,11 @@ from typing import Any, Dict, List, Tuple
 def read_gguf_header_fast(path: str) -> Dict[str, Any]:
     """Dependency-free GGUF KV header parser reading metadata in < 5ms."""
     scalar = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 6: "<f", 7: "<?", 10: "<Q", 11: "<q", 12: "<d"}
+    scalar_sizes = {vt: struct.calcsize(fmt) for vt, fmt in scalar.items()}
     out = {}
     try:
         with open(path, "rb") as f:
+            file_size = os.fstat(f.fileno()).st_size
             if f.read(4) != b"GGUF":
                 return out
             f.read(12)  # version (u32) + tensor_count (u64)
@@ -27,9 +30,20 @@ def read_gguf_header_fast(path: str) -> Dict[str, Any]:
                     return f.read(rd("<Q")).decode("utf-8", errors="ignore")
                 if vt == 9:
                     item_type, n = rd("<I"), rd("<Q")
+                    if n < 0 or n > 10_000_000:
+                        raise ValueError(f"Unreasonable GGUF array length: {n}")
+                    if item_type in scalar_sizes:
+                        skip_bytes = n * scalar_sizes[item_type]
+                        if f.tell() + skip_bytes > file_size:
+                            raise EOFError("GGUF scalar array exceeds file size")
+                        f.seek(skip_bytes, 1)
+                        return n
                     if item_type == 8:
                         for _ in range(n):
-                            f.seek(rd("<Q"), 1)
+                            slen = rd("<Q")
+                            if slen < 0 or f.tell() + slen > file_size:
+                                raise EOFError("GGUF string array element exceeds file size")
+                            f.seek(slen, 1)
                         return n
                     return [val(item_type) for _ in range(n)]
                 raise ValueError(f"Unknown GGUF value type: {vt}")
@@ -251,43 +265,23 @@ def open_mtp_combos_dialog(parent_win, app):
     combos_data = []
     custom_scanned_dirs = []
 
-    def refresh_combos():
+    scan_generation = 0
+
+    def _apply_scan_results(found_combos, gen: int):
         nonlocal combos_data
+        if gen != scan_generation:
+            return
+        try:
+            if not win.winfo_exists():
+                return
+        except Exception:
+            return
+
         for item in tree.get_children():
             tree.delete(item)
 
-        # 1. Search model's containing folder FIRST, then parent, then model_paths, then custom, then workspace Models
-        scan_dirs = []
-        cur_p = getattr(app, "model_path", "") or ""
-        if cur_p and os.path.exists(cur_p):
-            scan_dirs.append(os.path.dirname(cur_p))
-            scan_dirs.append(os.path.dirname(os.path.dirname(cur_p)))
-
-        if hasattr(app, "model_paths") and isinstance(app.model_paths, dict):
-            for p in app.model_paths.values():
-                if p and os.path.exists(p):
-                    scan_dirs.append(os.path.dirname(p))
-
-        if custom_scanned_dirs:
-            scan_dirs.extend(custom_scanned_dirs)
-
-        if hasattr(app, "dirs") and "Models" in app.dirs:
-            scan_dirs.append(app.dirs["Models"])
-
-        # Deduplicate while preserving first-seen order (folder of active model searched first)
-        seen_d = set()
-        ordered_dirs = []
-        for d in scan_dirs:
-            if d and os.path.exists(d):
-                norm = os.path.normcase(os.path.abspath(d))
-                if norm not in seen_d:
-                    seen_d.add(norm)
-                    ordered_dirs.append(d)
-
-        models = scan_model_directories(ordered_dirs)
-        vram_budget = float(app.config.get("vram_threshold", 6.0))
-        combos_data = find_acceptable_combos(models, vram_budget)
-        mtp_mapping = app.config.get("mtp_mapping", {})
+        combos_data = found_combos
+        mtp_mapping = app.config.get("mtp_mapping") or {}
 
         for idx, c in enumerate(combos_data):
             tgt_name = c["target"]["filename"]
@@ -324,8 +318,63 @@ def open_mtp_combos_dialog(parent_win, app):
                 status
             ))
 
+    def refresh_combos():
+        nonlocal scan_generation
+        scan_generation += 1
+        gen = scan_generation
+
+        for item in tree.get_children():
+            tree.delete(item)
+        tree.insert("", tk.END, iid="scanning", values=("Scanning directories...", "", "", "", "", "⏳ Scanning..."))
+
+        # 1. Search model's containing folder FIRST, then parent, then model_paths, then custom, then workspace Models
+        scan_dirs = []
+        cur_p = getattr(app, "model_path", "") or ""
+        if cur_p and os.path.exists(cur_p):
+            scan_dirs.append(os.path.dirname(cur_p))
+            scan_dirs.append(os.path.dirname(os.path.dirname(cur_p)))
+
+        if hasattr(app, "model_paths") and isinstance(app.model_paths, dict):
+            for p in app.model_paths.values():
+                if p and os.path.exists(p):
+                    scan_dirs.append(os.path.dirname(p))
+
+        if custom_scanned_dirs:
+            scan_dirs.extend(custom_scanned_dirs)
+
+        app_dirs = getattr(app, "dirs", {}) or {}
+        if isinstance(app_dirs, dict) and "Models" in app_dirs:
+            scan_dirs.append(app_dirs["Models"])
+
+        # Deduplicate while preserving first-seen order (folder of active model searched first)
+        seen_d = set()
+        ordered_dirs = []
+        for d in scan_dirs:
+            if d and os.path.exists(d):
+                norm = os.path.normcase(os.path.abspath(d))
+                if norm not in seen_d:
+                    seen_d.add(norm)
+                    ordered_dirs.append(d)
+
+        vram_budget = float(app.config.get("vram_threshold", 6.0))
+
+        def _scan_worker(dirs_snapshot: List[str], budget: float, worker_gen: int):
+            models = scan_model_directories(dirs_snapshot)
+            found_combos = find_acceptable_combos(models, budget)
+            try:
+                if win.winfo_exists():
+                    win.after(0, lambda: _apply_scan_results(found_combos, worker_gen))
+            except Exception:
+                pass
+
+        threading.Thread(
+            target=_scan_worker,
+            args=(ordered_dirs, vram_budget, gen),
+            daemon=True,
+        ).start()
+
     def on_auto_pair_all():
-        mtp_mapping = app.config.get("mtp_mapping", {})
+        mtp_mapping = app.config.get("mtp_mapping") or {}
         paired_count = 0
         for c in combos_data:
             if c.get("has_baked_in_mtp"):
@@ -342,7 +391,7 @@ def open_mtp_combos_dialog(parent_win, app):
 
     def on_pair_selected():
         selected = tree.selection()
-        if not selected:
+        if not selected or selected[0] == "scanning":
             messagebox.showwarning("Select Combo", "Please select a model row first.", parent=win)
             return
         idx = int(selected[0])
@@ -353,7 +402,7 @@ def open_mtp_combos_dialog(parent_win, app):
         if not c["drafter"]:
             messagebox.showinfo("Catch-all Fallback", "No automatic GGUF companion found for this model. Use '📂 Manual Pair Drafter...' to choose a companion, or Prompt Lookup Decoding will engage.", parent=win)
             return
-        mtp_mapping = app.config.get("mtp_mapping", {})
+        mtp_mapping = app.config.get("mtp_mapping") or {}
         mtp_mapping[c["target"]["path"]] = c["drafter"]["path"]
         app.config["mtp_mapping"] = mtp_mapping
         app.config["speculative_drafting"] = True
@@ -364,12 +413,13 @@ def open_mtp_combos_dialog(parent_win, app):
 
     def on_manual_pair_drafter():
         selected = tree.selection()
-        if not selected:
+        if not selected or selected[0] == "scanning":
             messagebox.showwarning("Select Model", "Please select a primary model row first to assign a drafter to.", parent=win)
             return
         idx = int(selected[0])
         c = combos_data[idx]
-        init_dir = os.path.dirname(c["target"]["path"]) if os.path.exists(c["target"]["path"]) else (app.dirs.get("Models") or getattr(app, "script_dir", os.getcwd()))
+        app_dirs = getattr(app, "dirs", {}) or {}
+        init_dir = os.path.dirname(c["target"]["path"]) if os.path.exists(c["target"]["path"]) else (app_dirs.get("Models") or getattr(app, "script_dir", os.getcwd()))
         manual_path = filedialog.askopenfilename(
             parent=win,
             title=f"Select Companion Drafter for {c['target']['filename']}",
@@ -380,7 +430,7 @@ def open_mtp_combos_dialog(parent_win, app):
             if os.path.normcase(os.path.abspath(manual_path)) == os.path.normcase(os.path.abspath(c["target"]["path"])):
                 messagebox.showerror("Invalid Pairing", "A model cannot be paired with itself as its own drafter.", parent=win)
                 return
-            mtp_mapping = app.config.get("mtp_mapping", {})
+            mtp_mapping = app.config.get("mtp_mapping") or {}
             mtp_mapping[c["target"]["path"]] = manual_path
             app.config["mtp_mapping"] = mtp_mapping
             app.config["speculative_drafting"] = True
@@ -398,7 +448,7 @@ def open_mtp_combos_dialog(parent_win, app):
 
     def on_apply_rec_layers():
         selected = tree.selection()
-        if not selected:
+        if not selected or selected[0] == "scanning":
             messagebox.showwarning("Select Combo", "Please select a model row first.", parent=win)
             return
         idx = int(selected[0])

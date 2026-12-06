@@ -261,11 +261,30 @@ class VaultManager:
             "last_migration": None
         }
 
+    @staticmethod
+    def _atomic_write_bytes(target_path: str, data: bytes):
+        parent = os.path.dirname(os.path.abspath(target_path))
+        os.makedirs(parent, exist_ok=True)
+        tmp_path = f"{target_path}.{os.getpid()}.{os.urandom(4).hex()}.tmp"
+        try:
+            with open(tmp_path, "wb") as fp:
+                fp.write(data)
+                fp.flush()
+                os.fsync(fp.fileno())
+            os.replace(tmp_path, target_path)
+        except Exception:
+            try:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+            except OSError:
+                pass
+            raise
+
     def _save_state(self):
         """Persists vault configuration state to disk."""
         os.makedirs(self.state_dir, exist_ok=True)
-        with open(self.state_file, "w", encoding="utf-8") as fp:
-            json.dump(self._state, fp, indent=2)
+        payload = json.dumps(self._state, indent=2).encode("utf-8")
+        self._atomic_write_bytes(self.state_file, payload)
 
     def is_crypto_available(self) -> bool:
         return CRYPTO_AVAILABLE and AESGCM is not None
@@ -599,19 +618,29 @@ class VaultManager:
         json_bytes = json.dumps(messages).encode("utf-8")
         compressed = zlib.compress(json_bytes)
 
-        if self.is_lock_enabled() and self._session_key:
-            target_path = path if path.endswith(".encz") else path.replace(".jsonz", ".encz")
+        if self.is_lock_enabled():
+            if not self._session_key:
+                raise PermissionError("Vault lock is enabled and locked; refusing to write plaintext history.")
+            if path.endswith(".encz"):
+                target_path = path
+            elif path.endswith(".jsonz"):
+                target_path = path[:-6] + ".encz"
+            else:
+                target_path = path + ".encz"
             encrypted_payload = self.encrypt_data(compressed)
-            with open(target_path, "wb") as fp:
-                fp.write(encrypted_payload)
+            self._atomic_write_bytes(target_path, encrypted_payload)
             # Remove old unencrypted file if path changed
             if target_path != path and os.path.exists(path):
                 try: os.remove(path)
                 except: pass
         else:
-            target_path = path if path.endswith(".jsonz") else path.replace(".encz", ".jsonz")
-            with open(target_path, "wb") as fp:
-                fp.write(compressed)
+            if path.endswith(".jsonz"):
+                target_path = path
+            elif path.endswith(".encz"):
+                target_path = path[:-5] + ".jsonz"
+            else:
+                target_path = path + ".jsonz"
+            self._atomic_write_bytes(target_path, compressed)
 
     def _migrate_vault_files(
         self, 
@@ -637,8 +666,7 @@ class VaultManager:
             # 1. Discover all history files (root + user subdirectories)
             all_files_rel = []
             for root, dirs, files in os.walk(self.history_dir):
-                if "backups" in root:
-                    continue
+                dirs[:] = [d for d in dirs if d != "backups"]
                 for f in files:
                     if f.endswith(".history.jsonz") or f.endswith(".history.encz"):
                         rel_path = os.path.relpath(os.path.join(root, f), self.history_dir)

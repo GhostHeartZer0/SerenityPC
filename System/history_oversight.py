@@ -360,6 +360,7 @@ class RollingConfidenceState:
         self.recent_decisions: List[Dict[str, Any]] = []
         self.pinned_terms: List[str] = []
         self._lock = threading.RLock()
+        self._io_lock = threading.Lock()
         if self.state_path:
             self.load()
 
@@ -380,6 +381,7 @@ class RollingConfidenceState:
     def save(self) -> bool:
         if not self.state_path:
             return False
+        tmp = None
         try:
             os.makedirs(os.path.dirname(self.state_path), exist_ok=True)
             with self._lock:
@@ -389,14 +391,20 @@ class RollingConfidenceState:
                     "pinned_terms": self.pinned_terms[-40:],
                     "updated_at": time.time(),
                 }
-            tmp = self.state_path + f".{os.getpid()}.tmp"
-            with open(tmp, "w", encoding="utf-8") as fp:
-                json.dump(payload, fp, indent=2)
-                fp.flush()
-                os.fsync(fp.fileno())
-            os.replace(tmp, self.state_path)
+            with self._io_lock:
+                tmp = f"{self.state_path}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}.tmp"
+                with open(tmp, "w", encoding="utf-8") as fp:
+                    json.dump(payload, fp, indent=2)
+                    fp.flush()
+                    os.fsync(fp.fileno())
+                os.replace(tmp, self.state_path)
             return True
         except Exception:
+            if tmp and os.path.exists(tmp):
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
             return False
 
     def record_decision(
@@ -467,6 +475,7 @@ class OversightController:
         self.queue_changed_cb = queue_changed_cb
         self.vault_manager = None
         self._lock = threading.RLock()
+        self._io_lock = threading.Lock()
         self._pending: Dict[str, TrimProposal] = {}
         self.serenity_mode = self._norm_mode(serenity_mode)
         self.cecilia_slider = max(0.0, min(1.0, float(cecilia_slider)))
@@ -518,6 +527,7 @@ class OversightController:
         use_enc = bool(vm is not None and hasattr(vm, "is_lock_enabled") and vm.is_lock_enabled())
         if use_enc and hasattr(vm, "is_locked") and vm.is_locked():
             return False
+        tmp = None
         try:
             with self._lock:
                 items = [p.to_dict() for p in self._pending.values()]
@@ -525,19 +535,25 @@ class OversightController:
             target_path = self._encrypted_queue_path() if use_enc else self.queue_path
             os.makedirs(os.path.dirname(target_path), exist_ok=True)
             out_bytes = vm.encrypt_data(zlib.compress(raw_bytes)) if use_enc else raw_bytes
-            tmp = target_path + f".{os.getpid()}.tmp"
-            with open(tmp, "wb") as fp:
-                fp.write(out_bytes)
-                fp.flush()
-                os.fsync(fp.fileno())
-            os.replace(tmp, target_path)
-            if use_enc and target_path != self.queue_path and os.path.isfile(self.queue_path):
-                try:
-                    os.remove(self.queue_path)
-                except OSError:
-                    pass
+            with self._io_lock:
+                tmp = f"{target_path}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}.tmp"
+                with open(tmp, "wb") as fp:
+                    fp.write(out_bytes)
+                    fp.flush()
+                    os.fsync(fp.fileno())
+                os.replace(tmp, target_path)
+                if use_enc and target_path != self.queue_path and os.path.isfile(self.queue_path):
+                    try:
+                        os.remove(self.queue_path)
+                    except OSError:
+                        pass
             return True
         except Exception:
+            if tmp and os.path.exists(tmp):
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
             return False
 
     def load_pending_queue(self) -> int:
@@ -736,7 +752,9 @@ class OversightController:
 
         if approved:
             with self._lock:
-                self._pending.pop(proposal_id, None)
+                popped = self._pending.pop(proposal_id, None)
+                if popped is None:
+                    return False, "Proposal already resolved.", None
                 count = len(self._pending)
             self.save_pending_queue()
             if self.queue_changed_cb:
@@ -744,12 +762,34 @@ class OversightController:
                     self.queue_changed_cb(count)
                 except Exception:
                     pass
-            if prop.on_commit:
+            if popped.on_commit:
                 try:
-                    prop.on_commit(prop.candidate_text)
+                    popped.on_commit(popped.candidate_text)
                 except Exception as err:
                     return False, f"Commit callback failed: {err}", None
-            return True, f"Approved (Confidence C={new_c:.2f}).", prop.candidate_text
+            else:
+                commit_target = popped.sidecar_path or popped.source_path
+                if commit_target:
+                    tmp_commit = None
+                    try:
+                        parent_dir = os.path.dirname(os.path.abspath(commit_target))
+                        if parent_dir:
+                            os.makedirs(parent_dir, exist_ok=True)
+                        with self._io_lock:
+                            tmp_commit = f"{commit_target}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}.tmp"
+                            with open(tmp_commit, "w", encoding="utf-8") as fp:
+                                fp.write(popped.candidate_text)
+                                fp.flush()
+                                os.fsync(fp.fileno())
+                            os.replace(tmp_commit, commit_target)
+                    except Exception as err:
+                        if tmp_commit and os.path.exists(tmp_commit):
+                            try:
+                                os.remove(tmp_commit)
+                            except OSError:
+                                pass
+                        return False, f"Fallback commit failed: {err}", None
+            return True, f"Approved (Confidence C={new_c:.2f}).", popped.candidate_text
 
         if pts and trimmer_fn is not None:
             combined_pts = self.confidence_state.get_pinned_terms() + pts
@@ -764,7 +804,8 @@ class OversightController:
                 return False, "Re-trimmed with improvement points; awaiting approval.", retrimmed
 
         with self._lock:
-            self._pending.pop(proposal_id, None)
+            if self._pending.pop(proposal_id, None) is None:
+                return False, "Proposal already resolved.", None
             count = len(self._pending)
         self.save_pending_queue()
         if self.queue_changed_cb:

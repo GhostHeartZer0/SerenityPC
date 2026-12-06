@@ -279,7 +279,42 @@ class KVBranchManager:
 
 # Thought-channel patterns used so Lean logit bias never fires while reasoning
 _THOUGHT_OPEN_RE = re.compile(r"(?:<think>|<thought>|<\|think\|>|<\|thought\|>|<\|channel>thought|<\|content_thinking\|>)", re.IGNORECASE)
-_THOUGHT_CLOSE_RE = re.compile(r"(?:</think>|</thought>|</\|think\|>|</\|thought\|>|<channel\|>|<\|channel>text|<\|content_text\|>|<\|end_message\|>)", re.IGNORECASE)
+_THOUGHT_CLOSE_RE = re.compile(
+    r"(?:</think>|</thought>|</\|think\|>|</\|thought\|>|<channel\|>|<\|channel>text|<\|channel\|>final|<\|channel\|>text|<\|channel>assistant|</channel\|>|\[/thought\]|<\|content_text\|>|<\|end_message\|>)",
+    re.IGNORECASE,
+)
+_STATE_TOKEN_RE = re.compile(
+    r"```([a-zA-Z0-9_-]*)|" + _THOUGHT_OPEN_RE.pattern + "|" + _THOUGHT_CLOSE_RE.pattern,
+    re.IGNORECASE,
+)
+_PARTIAL_MARKER_TAIL_RE = re.compile(r"(?:```[a-zA-Z0-9_-]*|<[^>]*|\[[^\]]*)$")
+
+
+def _scan_fence_thought_state(
+    text: str,
+    in_thought: bool = False,
+    in_fence: bool = False,
+    is_lean: bool = False,
+) -> Tuple[bool, bool, bool]:
+    """Advances (in_thought, in_fence, is_lean) across `text`."""
+    if not text:
+        return in_thought, in_fence, is_lean
+    for m in _STATE_TOKEN_RE.finditer(text):
+        tok = m.group(0)
+        if tok.startswith("```"):
+            if not in_thought:
+                lang = (m.group(1) or "").strip().lower()
+                if not in_fence:
+                    in_fence = True
+                    is_lean = lang in ("lean", "lean4", "")
+                else:
+                    in_fence = False
+                    is_lean = False
+        elif _THOUGHT_OPEN_RE.fullmatch(tok):
+            in_thought = True
+        else:
+            in_thought = False
+    return in_thought, in_fence, is_lean
 
 
 def is_inside_lean_code_fence(tail_text: str) -> bool:
@@ -289,24 +324,8 @@ def is_inside_lean_code_fence(tail_text: str) -> bool:
     """
     if not tail_text:
         return False
-    # Ignore if currently inside an unclosed thought block
-    last_open_t = max([m.end() for m in _THOUGHT_OPEN_RE.finditer(tail_text)] or [-1])
-    last_close_t = max([m.end() for m in _THOUGHT_CLOSE_RE.finditer(tail_text)] or [-1])
-    if last_open_t > last_close_t:
-        return False
-
-    fences = list(re.finditer(r"```([a-zA-Z0-9_-]*)", tail_text))
-    in_fence = False
-    is_lean = False
-    for m in fences:
-        lang = (m.group(1) or "").strip().lower()
-        if not in_fence:
-            in_fence = True
-            is_lean = lang in ("lean", "lean4", "")
-        else:
-            in_fence = False
-            is_lean = False
-    return in_fence and is_lean
+    in_thought, in_fence, is_lean = _scan_fence_thought_state(tail_text)
+    return (not in_thought) and in_fence and is_lean
 
 
 def _resolve_single_token_bans(model: Any, words: Sequence[str]) -> List[int]:
@@ -340,12 +359,37 @@ def build_lean_fence_logits_processor(
     if not banned_ids or not hasattr(model, "detokenize"):
         return None
 
+    prev_ids: List[int] = []
+    in_thought = False
+    in_fence = False
+    is_lean = False
+    carry = ""
+
     def _processor(input_ids: Any, scores: Any) -> Any:
+        nonlocal prev_ids, in_thought, in_fence, is_lean, carry
         try:
-            seq = list(input_ids[-tail_token_window:]) if hasattr(input_ids, "__len__") else []
-            raw = model.detokenize(seq)
-            tail = raw.decode("utf-8", errors="ignore") if isinstance(raw, (bytes, bytearray)) else str(raw)
-            if is_inside_lean_code_fence(tail):
+            seq_all = list(input_ids) if hasattr(input_ids, "__len__") else []
+            if len(seq_all) <= len(prev_ids) or (prev_ids and seq_all[:len(prev_ids)] != prev_ids):
+                prev_ids = []
+                in_thought = False
+                in_fence = False
+                is_lean = False
+                carry = ""
+            delta_ids = seq_all[len(prev_ids):]
+            if delta_ids:
+                raw = model.detokenize(delta_ids)
+                delta = raw.decode("utf-8", errors="ignore") if isinstance(raw, (bytes, bytearray)) else str(raw)
+                prev_ids = seq_all
+                carry += delta
+                pm = _PARTIAL_MARKER_TAIL_RE.search(carry)
+                if pm and (len(carry) - pm.start()) <= 32:
+                    ready, carry = carry[:pm.start()], carry[pm.start():]
+                else:
+                    ready, carry = carry, ""
+                if ready:
+                    in_thought, in_fence, is_lean = _scan_fence_thought_state(ready, in_thought, in_fence, is_lean)
+            cur_thought, cur_fence, cur_lean = _scan_fence_thought_state(carry, in_thought, in_fence, is_lean)
+            if (not cur_thought) and cur_fence and cur_lean:
                 for tid in banned_ids:
                     if 0 <= tid < len(scores):
                         scores[tid] = -100.0
@@ -631,6 +675,10 @@ class LevelProfileManager:
             sys_p = str(cfg.get("custom_system_prompt") or cfg.get("system_prompt") or "").strip()
             if not sys_p and role_id in DEFAULT_RESEARCH_ROLES:
                 sys_p = DEFAULT_RESEARCH_ROLES[role_id]["system_prompt"]
+            try:
+                req_tier = AccessTier(int(acc.get("autonomy_tier", cfg.get("required_tier", 2))))
+            except (ValueError, TypeError):
+                req_tier = AccessTier.VERIFIED_COMPUTE
             roles[role_id] = LevelProfile(
                 level_id=role_id,
                 display_name=str(cfg.get("display_name", role_id.title())),
@@ -639,7 +687,7 @@ class LevelProfileManager:
                 top_p=float(samp.get("top_p", cfg.get("top_p", 0.9))),
                 max_tokens=int(tokp.get("max_tokens", cfg.get("max_tokens", 4096))),
                 overfill_mode=str(tokp.get("overfill_mode", cfg.get("overfill_mode", "autocont"))),
-                required_tier=AccessTier(int(acc.get("autonomy_tier", cfg.get("required_tier", 2)))),
+                required_tier=req_tier,
                 positive_only_lean_guard=(role_id == "prover"),
             )
         return roles
