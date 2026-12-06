@@ -1,6 +1,8 @@
 # System/network_guard.py
 # Offline Mode Network Interceptor & Traffic Guard for SerenityPC.
 
+import errno
+import ipaddress
 import socket
 import sys
 
@@ -21,21 +23,37 @@ def _is_loopback(address):
             host = address
         else:
             return False
-        return isinstance(host, str) and (host.lower() in _LOOPBACK_HOSTS or host.startswith("127."))
+        if not isinstance(host, str):
+            return False
+        if host.lower() == "localhost":
+            return True
+        ip = ipaddress.ip_address(host.split("%", 1)[0])
+        if getattr(ip, "ipv4_mapped", None) is not None:
+            ip = ip.ipv4_mapped
+        return ip.is_loopback
     except Exception:
         return False
 
+def _is_unix_socket(sock):
+    return hasattr(socket, "AF_UNIX") and getattr(sock, "family", None) == socket.AF_UNIX
+
 def _guarded_connect(self, address):
+    if _is_unix_socket(self):
+        return _ORIGINAL_SOCKET_CONNECT(self, address)
     if _OFFLINE_MODE_ACTIVE and not _is_loopback(address):
         raise PermissionError(f"[OFFLINE MODE] External network connection to {address} blocked by policy.")
     return _ORIGINAL_SOCKET_CONNECT(self, address)
 
 def _guarded_connect_ex(self, address):
+    if _is_unix_socket(self):
+        return _ORIGINAL_SOCKET_CONNECT_EX(self, address)
     if _OFFLINE_MODE_ACTIVE and not _is_loopback(address):
-        raise PermissionError(f"[OFFLINE MODE] External network connect_ex to {address} blocked by policy.")
+        return errno.EACCES
     return _ORIGINAL_SOCKET_CONNECT_EX(self, address)
 
 def _guarded_sendto(self, data, *args):
+    if _is_unix_socket(self):
+        return _ORIGINAL_SOCKET_SENDTO(self, data, *args)
     if _OFFLINE_MODE_ACTIVE and args:
         address = args[-1]
         if address is not None and not _is_loopback(address):

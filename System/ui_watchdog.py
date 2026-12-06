@@ -15,34 +15,44 @@ class UIWatchdog(threading.Thread):
         self.root = root
         self.timeout = timeout
         self.check_interval = check_interval
-        self.last_heartbeat = time.time()
+        self._hb_lock = threading.Lock()
+        self.last_heartbeat = time.monotonic()
         self.stop_event = threading.Event()
         self.freeze_count = 0
+        self._after_id = None
         self.log_file = os.path.join(os.path.dirname(os.path.dirname(__file__)), "Logs", "freeze_debug.txt")
+        self._schedule_heartbeat()
+
+    def _schedule_heartbeat(self):
+        try:
+            interval_ms = max(100, int(self.check_interval * 1000))
+            self._after_id = self.root.after(interval_ms, self._heartbeat_tick)
+        except Exception:
+            self._after_id = None
+
+    def _heartbeat_tick(self):
+        if self.stop_event.is_set():
+            return
+        self._update_heartbeat()
+        self._schedule_heartbeat()
 
     def run(self):
         print(f"[WATCHDOG] UI Watchdog active (Timeout: {self.timeout}s).")
-        while not self.stop_event.is_set():
-            # Signal the main thread to update the heartbeat via after_idle
-            try:
-                self.root.after_idle(self._update_heartbeat)
-            except Exception as e:
-                print(f"[WATCHDOG] Could not signal main thread: {e}")
-                break
-            
-            time.sleep(self.check_interval)
-            
-            # Check if we've exceeded the timeout since the last heartbeat
-            elapsed = time.time() - self.last_heartbeat
+        while not self.stop_event.wait(self.check_interval):
+            with self._hb_lock:
+                last_hb = self.last_heartbeat
+            elapsed = time.monotonic() - last_hb
             if elapsed > self.timeout:
                 self.freeze_count += 1
                 self._report_freeze(elapsed)
                 # Avoid spamming multiple reports for the same long freeze
-                time.sleep(self.timeout)
+                if self.stop_event.wait(self.timeout):
+                    break
 
     def _update_heartbeat(self):
         """Called by the main thread to prove it is still alive and processing events."""
-        self.last_heartbeat = time.time()
+        with self._hb_lock:
+            self.last_heartbeat = time.monotonic()
 
     def _report_freeze(self, duration):
         """Dumps current stack traces for all threads to help identify the block."""

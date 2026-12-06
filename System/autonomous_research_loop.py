@@ -15,6 +15,7 @@ Features:
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
 import os
@@ -29,7 +30,7 @@ import urllib.request
 import uuid
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
 try:
     from System.autonomy_core import (
@@ -204,10 +205,15 @@ class ResearchStateLedger:
         os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
         self._init_schema()
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextlib.contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(self.db_path, timeout=15.0)
         conn.row_factory = sqlite3.Row
-        return conn
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
 
     def _init_schema(self) -> None:
         with self._connect() as conn:
@@ -519,22 +525,21 @@ class ResearchStateLedger:
         sandbox_turns_without_lean: Optional[int] = None,
         last_reset_cycle: Optional[int] = None,
     ) -> None:
-        cur = self.get_gate_state(session_id)
-        nxt_arxiv = cur["awaiting_post_reset_arxiv"] if awaiting_post_reset_arxiv is None else int(awaiting_post_reset_arxiv)
-        nxt_sbx = cur["sandbox_turns_without_lean"] if sandbox_turns_without_lean is None else int(sandbox_turns_without_lean)
-        nxt_rst = cur["last_reset_cycle"] if last_reset_cycle is None else int(last_reset_cycle)
+        p_arxiv = None if awaiting_post_reset_arxiv is None else int(awaiting_post_reset_arxiv)
+        p_sbx = None if sandbox_turns_without_lean is None else int(sandbox_turns_without_lean)
+        p_rst = None if last_reset_cycle is None else int(last_reset_cycle)
         with self._connect() as conn:
             conn.execute(
                 """
                 INSERT INTO session_gate_state (session_id, awaiting_post_reset_arxiv, sandbox_turns_without_lean, last_reset_cycle, updated_at)
-                VALUES (?, ?, ?, ?, ?)
+                VALUES (?, COALESCE(?, 0), COALESCE(?, 0), COALESCE(?, 0), ?)
                 ON CONFLICT(session_id) DO UPDATE SET
-                    awaiting_post_reset_arxiv = excluded.awaiting_post_reset_arxiv,
-                    sandbox_turns_without_lean = excluded.sandbox_turns_without_lean,
-                    last_reset_cycle = excluded.last_reset_cycle,
+                    awaiting_post_reset_arxiv = COALESCE(?, session_gate_state.awaiting_post_reset_arxiv),
+                    sandbox_turns_without_lean = COALESCE(?, session_gate_state.sandbox_turns_without_lean),
+                    last_reset_cycle = COALESCE(?, session_gate_state.last_reset_cycle),
                     updated_at = excluded.updated_at
                 """,
-                (session_id, nxt_arxiv, nxt_sbx, nxt_rst, time.time()),
+                (session_id, p_arxiv, p_sbx, p_rst, time.time(), p_arxiv, p_sbx, p_rst),
             )
 
     def format_tool_and_syntax_ledger(self, session_id: str, max_items: int = 8) -> str:
@@ -609,9 +614,20 @@ class ResearchKnowledgeBase:
     def __init__(self, db_path: str = DEFAULT_KNOWLEDGE_FTS5_DB) -> None:
         self.db_path = db_path
 
+    @contextlib.contextmanager
+    def _connect(self, timeout: float = 15.0, row_factory: Any = None) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(self.db_path, timeout=timeout)
+        if row_factory is not None:
+            conn.row_factory = row_factory
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
     def ensure_schema(self) -> None:
         os.makedirs(os.path.dirname(os.path.abspath(self.db_path)), exist_ok=True)
-        with sqlite3.connect(self.db_path, timeout=15.0) as conn:
+        with self._connect(timeout=15.0) as conn:
             conn.executescript(
                 """
                 CREATE VIRTUAL TABLE IF NOT EXISTS papers_fts USING fts5(
@@ -644,8 +660,7 @@ class ResearchKnowledgeBase:
             return []
         hits: List[Dict[str, str]] = []
         per_table = max(2, limit // 2)
-        with sqlite3.connect(self.db_path, timeout=10.0) as conn:
-            conn.row_factory = sqlite3.Row
+        with self._connect(timeout=10.0, row_factory=sqlite3.Row) as conn:
             tables = [
                 ("barriers_fts", lambda r: ("BARRIER", r["citation"], r["name"], f"{r['formal_statement']} | Blocked: {r['blocked_techniques']} | Escape: {r['escape_routes']}")),
                 ("classes_fts", lambda r: ("ZOO", f"Zoo:{r['class_name']}", r["class_name"], f"{r['definition']} | Inclusions: {r['inclusions']} | Separations: {r['separations']}")),
@@ -720,13 +735,11 @@ class ResearchKnowledgeBase:
             return 0
         self.ensure_schema()
         added = 0
-        with sqlite3.connect(self.db_path, timeout=15.0) as conn:
+        with self._connect(timeout=15.0) as conn:
+            existing_ids = {r[0] for r in conn.execute("SELECT source_id FROM papers_fts").fetchall()}
             for p in papers:
                 sid = str(p.get("source_id", "")).strip()
-                if not sid:
-                    continue
-                exists = conn.execute("SELECT 1 FROM papers_fts WHERE source_id = ? LIMIT 1", (sid,)).fetchone()
-                if exists:
+                if not sid or sid in existing_ids:
                     continue
                 conn.execute(
                     "INSERT INTO papers_fts (source_id, source_type, title, authors, published, categories, summary, url) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -736,6 +749,7 @@ class ResearchKnowledgeBase:
                         p.get("categories", ""), p.get("summary", ""), p.get("url", ""),
                     ),
                 )
+                existing_ids.add(sid)
                 added += 1
         return added
 
@@ -1058,7 +1072,7 @@ class AutonomousResearchOrchestrator:
                 raw = self.app._run_blocking_inference(msgs, params)
         else:
             raw = self.app._run_blocking_inference(msgs, params)
-        est_tok = max(1, (len(system_prompt) + len(user_prompt) + len(raw)) // 4)
+        est_tok = max(1, len(raw or "") // 4)
         return raw, est_tok
 
     def request_pause_and_steer(self, steering_note: Optional[str] = None, session_id: Optional[str] = None) -> None:
@@ -1270,7 +1284,7 @@ class AutonomousResearchOrchestrator:
             thought, raw_t, answer = ThoughtIsolation().isolate_stages("", accumulated)
             if thought.strip():
                 thought_parts.append(thought.strip())
-            clean_step = (answer or raw_t or accumulated).strip()
+            clean_step = (answer or raw_t or ("" if thought.strip() else accumulated)).strip()
 
             parsed_calls: List[Tuple[str, Dict[str, Any]]] = []
             if tools_active and clean_step:
@@ -1625,6 +1639,7 @@ class AutonomousResearchOrchestrator:
             use_adversary = bool(preset_cfg.get("use_adversary", True))
             require_barriers = bool(preset_cfg.get("require_barriers", False))
             require_lean = bool(preset_cfg.get("require_lean", False))
+            seed_kb_cache: Dict[Tuple[bool, Optional[Tuple[str, ...]]], str] = {}
 
             for _ in range(eff_max_cycles):
                 if self.hard_abort_event.is_set():
@@ -1645,10 +1660,13 @@ class AutonomousResearchOrchestrator:
 
                 net_ok, _ = check_access_tier(AccessTier.RESEARCH_NET, self.max_access_tier, self.app, require_network=True)
                 kb_cats = ("cs.CC", "cs.LO", "math.LO") if active_preset in ("complexity_frontier", "p_vs_np_barriers") else None
-                kb_ctx = truncate_tool_output(
-                    self.kb.query_all(f"{problem_title} {initial_goal}", app=self.app, allow_live_fetch=net_ok, categories=kb_cats),
-                    self.budget.tool_output_token_cap,
-                )
+                kb_cache_key = (net_ok, kb_cats)
+                if kb_cache_key not in seed_kb_cache:
+                    seed_kb_cache[kb_cache_key] = truncate_tool_output(
+                        self.kb.query_all(f"{problem_title} {initial_goal}", app=self.app, allow_live_fetch=net_ok, categories=kb_cats),
+                        self.budget.tool_output_token_cap,
+                    )
+                kb_ctx = seed_kb_cache[kb_cache_key]
 
                 # 1. Simmer / Auditor Proposal
                 gate_state = self.ledger.get_gate_state(session_id)
@@ -1789,8 +1807,13 @@ class AutonomousResearchOrchestrator:
                             f"Attempt {attempt} compiler diagnostics (first error line {first_err_line}):\n{capped_diag}\n\n"
                             f"Previous Code:\n```lean4\n{lean_code}\n```\nRevise the proof tactics cleanly so every goal closes."
                         )
-                    if not lean_verified:
-                        self.kv_branch.rollback_branch_checkpoint(active_model, ckpt)
+                    aborted = self.hard_abort_event.is_set() or self.wrapup_interrupt_event.is_set()
+                    if lean_verified or aborted:
+                        self.kv_branch._active_checkpoint = None
+                    else:
+                        cur_model = getattr(self.app, "model", None) if self.app is not None else None
+                        rollback_model = active_model if (self.model_routing != "per_role" and cur_model is active_model) else None
+                        self.kv_branch.rollback_branch_checkpoint(rollback_model, ckpt)
                         kv_rolled_back = True
                         self.ledger.log_dead_end(session_id, cycle_num, "lean_failed", f"{proposal[:220]} -> {lean_diag[:300]}")
                 elif barrier_passed and is_long_form and cycle_tokens < self.budget.max_tokens_per_cycle and not self.hard_abort_event.is_set() and not self.wrapup_interrupt_event.is_set():
@@ -1838,7 +1861,7 @@ class AutonomousResearchOrchestrator:
                 # 4. Bake / Meta-Synthesis (runs at all tiers for SQLite/RAM digest; SemanticVault write stays Tier 3 gated)
                 trailing_kills = self.ledger.count_trailing_kills(session_id)
                 hard_reset_due = (not barrier_passed) and (trailing_kills >= 3) and (trailing_kills % 3 == 0)
-                if cycle_tokens < self.budget.max_tokens_per_cycle and not self.hard_abort_event.is_set() and not self.wrapup_interrupt_event.is_set():
+                if not self.hard_abort_event.is_set() and not self.wrapup_interrupt_event.is_set():
                     if hard_reset_due:
                         seed_query, seed_cats = self._select_hard_reset_seed_query(
                             active_preset, preset_cfg, problem_title, initial_goal, trailing_kills // 3
@@ -1851,6 +1874,7 @@ class AutonomousResearchOrchestrator:
                                     papers = self.kb.fetch_arxiv(seed_query, max_results=4)
                                 if papers:
                                     self.kb.index_papers(papers)
+                                    seed_kb_cache.clear()
                                     self.ledger.record_tool_execution(
                                         session_id,
                                         cycle_num,
@@ -1908,7 +1932,7 @@ class AutonomousResearchOrchestrator:
                         active_digest = ResearchStateLedger.attach_tool_ledger_block(active_digest, tool_ledger_blk)
                         cycle_tokens += tok
                         self._compact_into_semantic_vault(active_digest, session_id)
-                    else:
+                    elif cycle_tokens < self.budget.max_tokens_per_cycle:
                         tool_ledger_blk = self.ledger.format_tool_and_syntax_ledger(session_id)
                         clean_prior_digest = ResearchStateLedger.strip_tool_ledger_block(active_digest)
                         synth_prompt = (

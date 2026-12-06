@@ -120,6 +120,14 @@ def detect_running_game(
     return None
 
 
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _resolve_repo_path(p_str: str) -> Path:
+    p = Path(p_str)
+    return p if p.is_absolute() else (_REPO_ROOT / p)
+
+
 def resolve_game_model(
     game_key: str,
     cfg_path: str = "Training Station/station_config.json",
@@ -129,16 +137,18 @@ def resolve_game_model(
     key = str(game_key or "").strip().lower()
     if not key:
         return None
-    cp = Path(cfg_path)
+    cp = _resolve_repo_path(cfg_path)
     if cp.exists():
         try:
             cfg = json.loads(cp.read_text(encoding="utf-8"))
             mapped = ((cfg.get("models") or {}).get("gamerenity_active_models") or {}).get(key)
-            if mapped and Path(mapped).exists():
-                return str(Path(mapped))
+            if mapped:
+                mp = _resolve_repo_path(str(mapped))
+                if mp.exists():
+                    return str(mp)
         except Exception:
             pass
-    gf = Path(gguforge_root)
+    gf = _resolve_repo_path(gguforge_root)
     if not gf.exists():
         return None
     cands = [
@@ -243,10 +253,19 @@ def build_layer2_prompt(
 def _strip_thoughts(raw_text: str) -> str:
     if not raw_text:
         return ""
-    cleaned = re.sub(r"(?is)<\|channel>thought.*?(?:<channel\|>|$)", "", raw_text)
-    cleaned = re.sub(r"(?is)<(?:think|thought|\|thought\|)>.*?</(?:think|thought|\|thought\|)>", "", cleaned)
-    from System.thought_isolation import ThoughtIsolation
-    return ThoughtIsolation.strip_control_tags(cleaned)
+    cleaned = re.sub(
+        r"(?is)(?:<\|channel\|?>|<channel\|>)\s*(?:thought|analysis|reasoning).*?(?:<\|channel\|?>\s*(?:final|text|assistant)|<channel\|>|</channel\|?>|$)",
+        "",
+        raw_text,
+    )
+    cleaned = re.sub(r"(?is)<(?:think|thought|\|thought\|)>.*?(?:</(?:think|thought|\|thought\|)>|$)", "", cleaned)
+    try:
+        from System.thought_isolation import ThoughtIsolation
+        return ThoughtIsolation.strip_control_tags(cleaned)
+    except ImportError:
+        cleaned = re.sub(r"(?is)</?(?:think|thought|\|thought\|)>", "", cleaned)
+        cleaned = re.sub(r"(?is)</?\|?channel\|?>\s*(?:thought|text|final|assistant|analysis|reasoning)?", "", cleaned)
+        return cleaned.strip()
 
 
 def _lookup_fts5(query: str, domain: str, fts_db: Optional[str]) -> List[Dict[str, str]]:
@@ -278,7 +297,9 @@ def run_cascade_query(
         temperature=0.15,
     )
     l1_ms = round((time.perf_counter() - t1) * 1000.0, 1)
-    l1_raw = str((l1_out.get("choices") or [{}])[0].get("message", {}).get("content") or "")
+    l1_choice = (l1_out.get("choices") or [{}])[0] if isinstance(l1_out, dict) else {}
+    l1_msg = l1_choice.get("message") if isinstance(l1_choice, dict) else {}
+    l1_raw = str(l1_msg.get("content") or "") if isinstance(l1_msg, dict) else ""
     distilled = parse_distilled_instruction(l1_raw, fallback_query=raw_query, domain_hint=domain_hint)
 
     fts_hits: List[Dict[str, str]] = []
@@ -295,7 +316,9 @@ def run_cascade_query(
     )
     l2_dt = max(1e-4, time.perf_counter() - t2)
     l2_ms = round(l2_dt * 1000.0, 1)
-    l2_raw = str((l2_out.get("choices") or [{}])[0].get("message", {}).get("content") or "")
+    l2_choice = (l2_out.get("choices") or [{}])[0] if isinstance(l2_out, dict) else {}
+    l2_msg = l2_choice.get("message") if isinstance(l2_choice, dict) else {}
+    l2_raw = str(l2_msg.get("content") or "") if isinstance(l2_msg, dict) else ""
     response = _strip_thoughts(l2_raw)
     comp_toks = int((l2_out.get("usage") or {}).get("completion_tokens") or max(1, len(response.split())))
     comp_ratio = round(len(raw_query.split()) / max(1, len(distilled["cmd"].split())), 2)

@@ -2,7 +2,7 @@ import importlib
 import tkinter as tk
 from tkinter import scrolledtext, simpledialog, messagebox, filedialog, ttk
 import tkinter.font as tkFont
-import threading, traceback, sys, os, shutil, json, zlib, time, queue, subprocess, re, atexit, webbrowser, io, faulthandler, struct, random, difflib, ipaddress, socket, urllib.parse
+import threading, traceback, sys, os, shutil, json, zlib, time, queue, subprocess, re, atexit, webbrowser, io, faulthandler, struct, random, difflib, ipaddress, socket, urllib.parse, weakref, contextlib, ctypes
 try:
     import numpy as np
 except ImportError:
@@ -392,11 +392,20 @@ def _configure_mm_chat_handler(chat_handler, model_path):
 def _enable_inkling_control_detokenize(model):
     """Preserves Inkling-2 CONTROL channel tags (<|content_thinking|>, <|content_text|>, <|end_message|>) during detokenize."""
     arch = str((getattr(model, "metadata", None) or {}).get("general.architecture", "")).lower()
-    if arch.startswith("inkling") and hasattr(model, "detokenize") and not getattr(model, "_inkling_detok_patched", False):
-        _orig_detok = model.detokenize
-        model.detokenize = lambda tokens, prev_tokens=None, special=True: _orig_detok(
-            tokens, prev_tokens=prev_tokens, special=special
-        )
+    if arch.startswith("inkling") and hasattr(type(model), "detokenize") and not getattr(model, "_inkling_detok_patched", False):
+        orig_detok = type(model).detokenize
+        try:
+            mdl_ref = weakref.ref(model)
+            def _detok(tokens, prev_tokens=None, special=True, _ref=mdl_ref, _orig=orig_detok):
+                m = _ref()
+                if m is None:
+                    raise RuntimeError("Model closed")
+                return _orig(m, tokens, prev_tokens=prev_tokens, special=special)
+        except TypeError:
+            _orig_bound = model.detokenize
+            def _detok(tokens, prev_tokens=None, special=True, _orig=_orig_bound):
+                return _orig(tokens, prev_tokens=prev_tokens, special=special)
+        model.detokenize = _detok
         setattr(model, "_inkling_detok_patched", True)
 
 class _ChatStreamDemux:
@@ -494,6 +503,33 @@ class _ChatStreamDemux:
                 self._pq.put({"status": "streaming", "content": delta})
                 self.streamed_visible = True
             self._visible_pos = len(self._buf)
+
+
+# --- Precompiled Streaming & Repetition Regexes (Wave 2 P2) ---
+_STREAM_CLOSERS_RE = re.compile(
+    r'(?:<\/think>|<\/thought>|<\/\|think\|>|<\|channel>text|<\|channel>assistant|<\|channel\|>final|<\|channel\|>text|<\|channel\|>assistant|<channel\|>|<\/channel\|>|\[\/DRAFT\]|\[\/thinking\]|\[\/thought\]|\[\/reasoning\]|[\u27e7⟧]\s*<\/think>|[\u27e7⟧]|<\|start\|>assistant\s+to=user(?:<\|message\|>)?|to=user<\|message\|>|(?:<\|end_message\|>\s*)?(?:<\|message_model\|>)?<\|content_text\|>)',
+    re.IGNORECASE,
+)
+_STREAM_TRANSITION_HEADER_RE = re.compile(
+    r'^\s*(?:<\|start\|>assistant\s+to=user(?:<\|message\|>)?|<\|channel\|?>\s*(?:final|text|assistant)|to=user<\|message\|>|<channel\|>|<\/channel\|?>|<\|message\|>|(?:<\|end_message\|>\s*)?(?:<\|message_model\|>)?<\|content_text\|>)+'
+)
+_STREAM_THOUGHT_OPENERS_CLEAN_RE = re.compile(
+    r"(?i)<think>|<thought>|<\|think\|>|<\|channel>thought|<channel\|thought>|<\|channel\|?>analysis|<\|channel\|?>thought|<\|channel\|?>reasoning|<\|im_start\|>thought|(?:<\|message_model\>)?<\|content_thinking\>|<\|message_model\>|<\|end_message\>|<\|content_model_end_sampling\>|to=self<\|message\|>|<\|start\|>assistant to=self|to=self|\[draft\]|\[thinking\]|\[thought\]|\[reasoning\]|^thought[\s:]+|here's a thinking process:?|here is a thinking process:?|^thinking process:?|[\u27e6⟦]"
+)
+_STREAM_LITERAL_NL_RE = re.compile(r'(?<![a-zA-Z0-9_:\\/])(?:/n)+(?![a-z][a-z0-9_]*)')
+_DC_TAG_RE = re.compile(r'<[^>]+>')
+
+_REP_CODE_BLOCK_RE = re.compile(r'```[\s\S]*?```')
+_REP_XML_TOOL_RE = re.compile(r'<(?:tool_call|function_calls?)[\s\S]*?(?:<\/(?:tool_call|function_calls?)>|$)', re.IGNORECASE)
+_REP_BRACKET_TOOL_RE = re.compile(r'\[TOOL_CALLS\][\s\S]*?(?=\n\n|$)', re.IGNORECASE)
+_REP_CALL_TOOL_RE = re.compile(
+    r'(?:<ctrl42>call:|<\|tool_call>call:|<\|tool_call\|>call:|<\|tool>call:|call:|action:|<(?:channel\|)?(?:execute_tool|executetool)>)[\s\S]*?(?:<\/(?:execute_tool|executetool)>|\}|\n|$)',
+    re.IGNORECASE,
+)
+_REP_FN_TOOL_RE = re.compile(
+    r'\b(?:web_search|read_file|read_file_range|write_file|list_directory|organize_files|control_serenitydev|run_terminal_command|get_system_stats|control_rgb|generate_image|generate_video|send_peer_message|send_peer_mail|check_serenity_mailbox|manage_quarantine_mail|share_chat_with_peer|pair_serenity_peer|delegate_to_serenitydev|delegate_subtask|exact_circuit_sandbox)\s*\([\s\S]*?\)',
+    re.IGNORECASE,
+)
 
 
 class ChatbotApp:
@@ -700,9 +736,12 @@ class ChatbotApp:
 
         self.stop_process = threading.Event()
         self.process_queue = queue.Queue()
+        self._queue_poll_after_id = None
         
         # Core Objects
         self.model = None
+        self._model_load_lock = threading.RLock()
+        self._load_gen = 0
         self.model_path = ""
         self.media_processor = MediaProcessor(self)
         self.system_monitor = SystemMonitor(self)
@@ -895,7 +934,8 @@ class ChatbotApp:
             "video_progress": lambda msg: self._set_progress(msg.get("content", 0)),
             "stt_transcript": lambda msg: self._handle_stt_result(msg.get("content", ""), msg.get("error", None)),
             "error": lambda msg: self._handle_session_finished({"user_msg": self.last_user_message, "final_answer": msg.get("content", ""), "is_error": True}),
-            "cleanup": lambda msg: self._run_hygiene_on_main_thread()
+            "cleanup": lambda msg: self._run_hygiene_on_main_thread(),
+            "ui_callback": lambda msg: msg["fn"]()
         }
         try:
             from System.serenity_p2p_ui_wiring import wire_serenity_app
@@ -1726,11 +1766,22 @@ class ChatbotApp:
                 return None
         except Exception:
             return None
-        def _count_tokens(text: str) -> int:
-            if not text:
-                return 0
-            return len(mdl.tokenize(text.encode("utf-8", errors="replace"), add_bos=False))
-        return _count_tokens
+        try:
+            mdl_ref = weakref.ref(mdl)
+            def _count_tokens(text: str) -> int:
+                if not text:
+                    return 0
+                m = mdl_ref()
+                if m is None:
+                    return max(1, len(text) // 4)
+                return len(m.tokenize(text.encode("utf-8", errors="replace"), add_bos=False))
+            return _count_tokens
+        except TypeError:
+            def _count_tokens(text: str) -> int:
+                if not text:
+                    return 0
+                return len(mdl.tokenize(text.encode("utf-8", errors="replace"), add_bos=False))
+            return _count_tokens
 
     def _get_model_tokenize_fn(self) -> Optional[Any]:
         return ChatbotApp._get_model_tokenize_fn_for(getattr(self, "model", None))
@@ -1803,7 +1854,13 @@ class ChatbotApp:
                 finally:
                     ask_ev.set()
 
-            if getattr(self, "root", None) and hasattr(self.root, "after"):
+            if getattr(self, "process_queue", None) is not None:
+                try:
+                    self.process_queue.put({"status": "ui_callback", "fn": _prompt_user})
+                    ask_ev.wait(timeout=60.0)
+                except Exception:
+                    approved[0] = False
+            elif getattr(self, "root", None) and hasattr(self.root, "after"):
                 try:
                     self.root.after(0, _prompt_user)
                     ask_ev.wait(timeout=60.0)
@@ -1829,10 +1886,7 @@ class ChatbotApp:
 
         if getattr(self, "model", None) is not None and getattr(self, "model_path", None) and os.path.exists(str(self.model_path)):
             try:
-                if "model" in getattr(self, "__dict__", {}):
-                    del self.model
-                self.model = None
-                ChatbotApp._flush_cuda_gc()
+                ChatbotApp._evacuate_model_vram(self)
                 reloaded = self._load_model_worker(lvl, t, is_subagent_swap=True)
                 if reloaded is not None:
                     self.model = reloaded
@@ -4062,7 +4116,11 @@ class ChatbotApp:
         """Flushes stale worker messages from the queue to prevent cross-session congestion."""
         try:
             while not self.process_queue.empty():
-                self.process_queue.get_nowait()
+                item = self.process_queue.get_nowait()
+                if isinstance(item, dict) and item.get("status") == "load_success":
+                    stale_model = item.get("model")
+                    if stale_model is not None and stale_model is not getattr(self, "model", None):
+                        ChatbotApp._close_model_instance(stale_model)
                 self.process_queue.task_done()
         except Exception:
             pass
@@ -4225,7 +4283,7 @@ class ChatbotApp:
         if not queue: queue = [staged["path"]]
         
         threading.Thread(target=self._vision_deep_worker, args=(staged, user_msg), daemon=True).start()
-        self.root.after(100, self.check_process_queue)
+        ChatbotApp._schedule_queue_poll(self, 100)
 
     def _vision_deep_worker(self, staged, user_msg):
         """Simulation of deep vision steps for Auditor."""
@@ -4472,14 +4530,153 @@ class ChatbotApp:
             except Exception:
                 pass
 
+    @staticmethod
+    def _get_nvml_free_vram_mib(app: Any = None) -> Optional[float]:
+        """Return free VRAM in MiB via app.gpu_handle/nvidia_ml or pynvml if available, else None."""
+        try:
+            gpu_h = getattr(app, "gpu_handle", None) or getattr(getattr(app, "system_monitor", None), "gpu_handle", None)
+            if SYSTEM_MONITOR_LOADED and nvidia_ml is not None and gpu_h is not None:
+                info = nvidia_ml.nvmlDeviceGetMemoryInfo(gpu_h)
+                return round(info.free / (1024 * 1024), 1)
+            import pynvml
+            pynvml.nvmlInit()
+            handle = pynvml.nvmlDeviceGetHandleByIndex(0)
+            info = pynvml.nvmlDeviceGetMemoryInfo(handle)
+            return round(info.free / (1024 * 1024), 1)
+        except Exception:
+            return None
+
+    @staticmethod
+    def _get_process_rss_mib() -> Optional[float]:
+        """Return current process RSS in MiB via psutil if available, else None."""
+        try:
+            if psutil is not None:
+                return round(psutil.Process().memory_info().rss / (1024 * 1024), 1)
+        except Exception:
+            pass
+        return None
+
+    @staticmethod
+    def _close_and_clear_handler(obj: Any) -> None:
+        """Safely close clip_ctx and chat_handler references if present."""
+        if obj is None:
+            return
+        ctx = getattr(obj, "clip_ctx", None)
+        if ctx is not None:
+            try:
+                if callable(getattr(ctx, "close", None)):
+                    ctx.close()
+            except Exception:
+                pass
+            try:
+                obj.clip_ctx = None
+            except Exception:
+                pass
+        try:
+            if callable(getattr(obj, "close", None)):
+                obj.close()
+        except Exception:
+            pass
+
+    @staticmethod
+    def _close_model_instance(mdl: Any) -> None:
+        """Deterministically close a Llama/wrapper model and nested drafter/projector resources."""
+        if mdl is None:
+            return
+        try:
+            draft = getattr(mdl, "draft_model", None)
+            if draft is not None:
+                try:
+                    dllm = getattr(draft, "draft_llm", None)
+                    if callable(getattr(dllm, "close", None)):
+                        dllm.close()
+                except Exception:
+                    pass
+                try:
+                    if callable(getattr(draft, "close", None)):
+                        draft.close()
+                except Exception:
+                    pass
+                try:
+                    mdl.draft_model = None
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        try:
+            ch = getattr(mdl, "chat_handler", None)
+            if ch is not None:
+                ChatbotApp._close_and_clear_handler(ch)
+                try:
+                    mdl.chat_handler = None
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        try:
+            if callable(getattr(mdl, "close", None)):
+                mdl.close()
+        except Exception:
+            pass
+        for _attr in (
+            "tokenizer_",
+            "_chat_handlers",
+            "scores",
+            "_scores",
+            "input_ids",
+            "eval_tokens",
+            "eval_logits",
+            "cache",
+            "_c_buft_overrides_keepalive",
+        ):
+            try:
+                if hasattr(mdl, _attr):
+                    setattr(mdl, _attr, None)
+            except Exception:
+                pass
+
     def _evacuate_model_vram(self, reason: Optional[str] = None, sleep_sec: float = 0.0) -> None:
-        """Unload self.model, clear CUDA cache, and wait if driver sync is needed."""
-        if self.model:
+        """Unload self.model, clear strong refs & CUDA cache, and log NVML free VRAM."""
+        kv_mgr = getattr(self, "kv_manager", None)
+        if kv_mgr is not None and callable(getattr(kv_mgr, "set_tokenizer", None)):
+            try:
+                kv_mgr.set_tokenizer(None)
+            except Exception:
+                pass
+        self._last_moe_plan = None
+
+        for attr in ("_cached_chat_handler", "chat_handler"):
+            cached_ch = getattr(self, attr, None)
+            if cached_ch is not None:
+                ChatbotApp._close_and_clear_handler(cached_ch)
+                try:
+                    setattr(self, attr, None)
+                except Exception:
+                    pass
+
+        mdl = getattr(self, "model", None)
+        if mdl is not None:
             if reason:
                 print(reason)
-            del self.model
+            vram_before = ChatbotApp._get_nvml_free_vram_mib(self)
+            rss_before = ChatbotApp._get_process_rss_mib()
+
+            if "model" in getattr(self, "__dict__", {}):
+                del self.model
             self.model = None
+            ChatbotApp._close_model_instance(mdl)
+            mdl = None
             ChatbotApp._flush_cuda_gc()
+
+            vram_after = ChatbotApp._get_nvml_free_vram_mib(self)
+            if vram_before is not None and vram_after is not None:
+                delta = round(vram_after - vram_before, 1)
+                print(f"[APEX] NVML Free VRAM: {vram_before:.1f} MiB -> {vram_after:.1f} MiB (freed {delta:+.1f} MiB)")
+            rss_after = ChatbotApp._get_process_rss_mib()
+            if rss_before is not None and rss_after is not None:
+                rss_delta = round(rss_after - rss_before, 1)
+                print(f"[APEX] Process RAM RSS: {rss_before:.1f} MiB -> {rss_after:.1f} MiB (delta {rss_delta:+.1f} MiB)")
+
             if sleep_sec > 0:
                 time.sleep(sleep_sec)
         else:
@@ -4590,6 +4787,8 @@ class ChatbotApp:
             return
 
         if self.model: self.save_history()
+        if getattr(self, "model_path", None) != path:
+            self.state["vram_layer_offset"] = 0
         self.model_path = path
         self.current_model_tier = target_tier
         self.active_persona_level = int(level)
@@ -4608,8 +4807,10 @@ class ChatbotApp:
 
         self.set_avatar_state("subdued")
 
-        threading.Thread(target=self._load_model_worker, args=(level, target_tier), daemon=True).start()
-        self.root.after(100, self.check_process_queue)
+        self._load_gen = getattr(self, "_load_gen", 0) + 1
+        gen = self._load_gen
+        threading.Thread(target=self._load_model_worker, args=(level, target_tier, False, gen), daemon=True).start()
+        ChatbotApp._schedule_queue_poll(self, 100)
 
     def _parse_and_stage_filename_imports(self, user_msg):
         """Parses @[filepath], @filepath, and file:///filepath syntax in user messages and stages valid files with ReDoS protection."""
@@ -5046,9 +5247,12 @@ class ChatbotApp:
                 res = self._run_testbank_command(tb_arg)
                 if hasattr(self, "process_queue") and self.process_queue:
                     self.process_queue.put({"status": "log_update", "content": f"\n{res}\n"})
-                if hasattr(self, "root") and self.root:
+                _tb_cb = lambda r=res: self._append_to_chat(f"\n[SYSTEM] {r}\n", "system") if getattr(self, "chat_history", None) else None
+                if getattr(self, "process_queue", None) is not None:
+                    self.process_queue.put({"status": "ui_callback", "fn": _tb_cb})
+                elif hasattr(self, "root") and self.root:
                     try:
-                        self.root.after(0, lambda r=res: self._append_to_chat(f"\n[SYSTEM] {r}\n", "system") if getattr(self, "chat_history", None) else None)
+                        self.root.after(0, _tb_cb)
                     except Exception:
                         pass
             threading.Thread(target=_tb_worker, daemon=True).start()
@@ -5265,7 +5469,7 @@ class ChatbotApp:
                     ctx_msgs = self._get_contextual_history_messages()
                     temp_msgs = ctx_msgs + [{"role": "user", "content": content_list}]
                     threading.Thread(target=self._generation_worker, args=(user_msg, temp_msgs), daemon=True).start()
-                    self.root.after(100, self.check_process_queue)
+                    ChatbotApp._schedule_queue_poll(self, 100)
                     return
 
                 if use_vision:
@@ -5323,7 +5527,7 @@ class ChatbotApp:
         ctx_msgs = self._get_contextual_history_messages()
         temp_msgs = ctx_msgs + [{"role": "user", "content": user_msg}]
         threading.Thread(target=self._generation_worker, args=(user_msg, temp_msgs), daemon=True).start()
-        self.root.after(100, self.check_process_queue)
+        ChatbotApp._schedule_queue_poll(self, 100)
 
     def send_deep_cook_message(self, msg_override=None, skip_swap_check=False):
         if self.state["running"]: return
@@ -5359,7 +5563,7 @@ class ChatbotApp:
         
         self._prep_generation()
         threading.Thread(target=self._generation_worker_deep_cook, args=(user_msg,), daemon=True).start()
-        self.root.after(100, self.check_process_queue)
+        ChatbotApp._schedule_queue_poll(self, 100)
 
     def _prep_generation(self):
         self.set_ui_state(model_loaded=True, generating=True)
@@ -5367,105 +5571,253 @@ class ChatbotApp:
         self.text_buffer, self.last_update_time = "", 0
         self.state["running"] = True
 
+    @staticmethod
+    def _read_gguf_header_meta(model_path: str) -> Dict[str, Any]:
+        """Read block_count, expert_count, expert_used_count, and sliding_window from GGUF header without mmap."""
+        meta: Dict[str, Any] = {
+            "block_count": 0,
+            "expert_count": 0,
+            "expert_used_count": 0,
+            "sliding_window": 0,
+            "non_exp_mb": 0.0,
+            "exp_mb": 0.0,
+            "exp_block_count": 0,
+            "header_parsed": False,
+        }
+        if not model_path or not os.path.exists(model_path):
+            return meta
+
+        def _unpack_gguf_int(file_obj, vt):
+            if vt == 4:
+                return struct.unpack("<I", file_obj.read(4))[0]
+            if vt == 5:
+                return struct.unpack("<i", file_obj.read(4))[0]
+            if vt == 10:
+                return struct.unpack("<Q", file_obj.read(8))[0]
+            if vt == 11:
+                return struct.unpack("<q", file_obj.read(8))[0]
+            return None
+
+        try:
+            file_size = os.path.getsize(model_path)
+            alignment = 32
+            with open(model_path, "rb") as f:
+                magic = f.read(4)
+                if magic == b"GGUF":
+                    _version = struct.unpack("<I", f.read(4))[0]
+                    tensor_count = struct.unpack("<Q", f.read(8))[0]
+                    kv_count = struct.unpack("<Q", f.read(8))[0]
+
+                    def read_str(file_obj):
+                        length = struct.unpack("<Q", file_obj.read(8))[0]
+                        return file_obj.read(length).decode("utf-8", errors="ignore")
+
+                    def skip_value(file_obj, val_type):
+                        if val_type in (0, 1, 7):
+                            file_obj.read(1)
+                        elif val_type in (2, 3):
+                            file_obj.read(2)
+                        elif val_type in (4, 5, 6):
+                            file_obj.read(4)
+                        elif val_type in (10, 11, 12):
+                            file_obj.read(8)
+                        elif val_type == 8:
+                            length = struct.unpack("<Q", file_obj.read(8))[0]
+                            file_obj.read(length)
+                        elif val_type == 9:
+                            item_type = struct.unpack("<I", file_obj.read(4))[0]
+                            array_len = struct.unpack("<Q", file_obj.read(8))[0]
+                            for _ in range(array_len):
+                                skip_value(file_obj, item_type)
+                        else:
+                            raise ValueError(f"Unknown GGUF type: {val_type}")
+
+                    for _ in range(kv_count):
+                        key = read_str(f).rstrip("\x00")
+                        val_type = struct.unpack("<I", f.read(4))[0]
+                        if key == "general.alignment":
+                            val = _unpack_gguf_int(f, val_type)
+                            if val and val > 0:
+                                alignment = int(val)
+                            elif val is None:
+                                skip_value(f, val_type)
+                        elif key.endswith(".block_count"):
+                            val = _unpack_gguf_int(f, val_type)
+                            if val is not None:
+                                meta["block_count"] = int(val)
+                            else:
+                                skip_value(f, val_type)
+                        elif key.endswith(".expert_count"):
+                            val = _unpack_gguf_int(f, val_type)
+                            if val is not None:
+                                meta["expert_count"] = int(val)
+                            else:
+                                skip_value(f, val_type)
+                        elif key.endswith(".expert_used_count"):
+                            val = _unpack_gguf_int(f, val_type)
+                            if val is not None:
+                                meta["expert_used_count"] = int(val)
+                            else:
+                                skip_value(f, val_type)
+                        elif key.endswith(".attention.sliding_window"):
+                            val = _unpack_gguf_int(f, val_type)
+                            if val is not None:
+                                meta["sliding_window"] = int(val)
+                            else:
+                                skip_value(f, val_type)
+                        else:
+                            skip_value(f, val_type)
+                    if tensor_count > 0:
+                        t_entries = []
+                        for _ in range(tensor_count):
+                            t_name = read_str(f).rstrip("\x00")
+                            n_dims = struct.unpack("<I", f.read(4))[0]
+                            f.read(8 * n_dims)
+                            _t_type, t_off = struct.unpack("<IQ", f.read(12))
+                            t_entries.append((t_off, t_name))
+                        data_start = ((f.tell() + alignment - 1) // alignment) * alignment
+                        t_entries.sort()
+                        exp_bytes = 0
+                        non_exp_bytes = 0
+                        exp_blks = set()
+                        for idx, (t_off, t_name) in enumerate(t_entries):
+                            nxt_off = t_entries[idx + 1][0] if idx + 1 < len(t_entries) else max(t_off, file_size - data_start)
+                            sz = max(0, nxt_off - t_off)
+                            if "exps" in t_name:
+                                exp_bytes += sz
+                                parts = t_name.split(".")
+                                if len(parts) > 1 and parts[0] == "blk" and parts[1].isdigit():
+                                    exp_blks.add(int(parts[1]))
+                            else:
+                                non_exp_bytes += sz
+                        meta["non_exp_mb"] = non_exp_bytes / (1024 * 1024)
+                        meta["exp_mb"] = exp_bytes / (1024 * 1024)
+                        meta["exp_block_count"] = len(exp_blks)
+                    meta["header_parsed"] = True
+        except Exception as e:
+            print(f"[DYNAMIC AUTO-OFFLOAD] Binary header parser failed: {e}")
+        return meta
+
+    _KV_TYPE_BPE = {
+        "f32": 4.0, "f16": 2.0, "fp16": 2.0,
+        "q8_0": 1.0625, "q6_0": 0.82, "q5_1": 0.75, "q5_0": 0.6875,
+        "q4_1": 0.625, "q4_0": 0.5625, "iq4_nl": 0.5625,
+        "turbo3_tcq": 0.45, "turbo2_tcq": 0.35,
+    }
+
+    @staticmethod
+    def _estimate_kv_cache_vram_mb(
+        ctx_size: int,
+        sliding_window: int = 0,
+        k_fmt: str = "q8_0",
+        v_fmt: str = "q8_0",
+        n_ubatch: int = 512,
+        swa_full: bool = False,
+    ) -> float:
+        """Estimate KV cache VRAM footprint in MiB for quantized KV and hybrid SWA models (e.g. Gemma-4)."""
+        bpe_k = ChatbotApp._KV_TYPE_BPE.get(str(k_fmt or "q8_0").lower(), 1.0625)
+        bpe_v = ChatbotApp._KV_TYPE_BPE.get(str(v_fmt or "q8_0").lower(), 1.0625)
+        kv_scale = (bpe_k + bpe_v) / 2.125
+        if sliding_window > 0 and not swa_full:
+            swa_cells = sliding_window + max(512, int(n_ubatch or 512))
+            return max(200.0, ((swa_cells / 1536.0) * 160.0 + (ctx_size / 262144.0) * 2720.0) * kv_scale)
+        return max(250.0, (ctx_size / 49152.0) * 900.0 * kv_scale)
+
+    @staticmethod
+    def _compute_moe_gpu_exp_layers(
+        vram_budget_mb: float,
+        spine_mb: float,
+        kv_mb: float,
+        per_layer_exp_mb: float,
+        total_blocks: int,
+        n_ubatch: int = 512,
+        vram_floor_mb: float = 550.0,
+        layer_offset: int = 0,
+    ) -> tuple:
+        """Compute safe GPU-resident MoE expert layer count and leftover VRAM without WDDM spill."""
+        compute_ctx_mb = max(400.0, float(n_ubatch or 512) * 1.05) + 125.0
+        leftover_mb = vram_budget_mb - spine_mb - kv_mb - compute_ctx_mb - vram_floor_mb
+        if leftover_mb <= 0 or per_layer_exp_mb <= 0 or total_blocks <= 0:
+            return 0, 0
+        raw_layers = int(leftover_mb // per_layer_exp_mb)
+        adj_layers = raw_layers + min(0, int(layer_offset or 0))
+        return max(0, min(total_blocks, adj_layers)), int(leftover_mb)
+
+    @staticmethod
+    def _build_partial_moe_exps_override(total_blocks: int, gpu_exp_layers: int) -> List[str]:
+        """Keep layers 0..(gpu_exp_layers-1) experts in CUDA0 VRAM; send remaining experts to CPU_REPACK RAM."""
+        k = max(0, min(total_blocks, int(gpu_exp_layers)))
+        if k <= 0:
+            return ["exps=CPU"]
+        if k >= total_blocks:
+            return []
+        cpu_blocks = "|".join(str(i) for i in range(k, total_blocks))
+        return [rf"blk\.({cpu_blocks})\.ffn_.*_exps=CPU"]
+
     def calculate_dynamic_gpu_layers(self, model_path, ctx_size, targeted_reserve_vram_mb=5400):
         if not model_path or not os.path.exists(model_path):
             return 0
         
-        # 1. Try to read the block count and MoE metadata
-        total_layers = 0
-        expert_count = 0
-        expert_used_count = 0
-        
-        # Method A: Try gguf / llama_cpp GGUFReader
-        try:
+        # 1. Read block count, MoE metadata, and sliding_window (header-only binary parser first; zero memmap)
+        meta = ChatbotApp._read_gguf_header_meta(model_path)
+        total_layers = meta["block_count"]
+        expert_count = meta["expert_count"]
+        expert_used_count = meta["expert_used_count"]
+        sliding_window = meta["sliding_window"]
+        header_parsed = meta["header_parsed"]
+
+        # Method B: Fallback to GGUFReader only if binary parser did not find block_count
+        if total_layers == 0:
+            reader = None
             try:
-                from gguf import GGUFReader
-                reader = GGUFReader(model_path)
-            except Exception:
-                from llama_cpp.llama_speculative import LlamaGGUFReader
-                reader = LlamaGGUFReader(model_path)
-            
-            fields = reader.fields.values() if isinstance(getattr(reader, 'fields', None), dict) else getattr(reader, 'fields', [])
-            for field in fields:
-                field_name = getattr(field, 'name', '') or getattr(field, 'key', '')
-                parts = getattr(field, 'parts', [])
-                if field_name.endswith(".block_count") and parts:
-                    total_layers = int(parts[0][0] if isinstance(parts[0], (list, tuple, np.ndarray)) else parts[0])
-                elif field_name.endswith(".expert_count") and parts:
-                    expert_count = int(parts[0][0] if isinstance(parts[0], (list, tuple, np.ndarray)) else parts[0])
-                elif field_name.endswith(".expert_used_count") and parts:
-                    expert_used_count = int(parts[0][0] if isinstance(parts[0], (list, tuple, np.ndarray)) else parts[0])
-        except Exception as e:
-            print(f"[DYNAMIC AUTO-OFFLOAD] GGUFReader failed: {e}. Falling back to binary parser.")
-            
-        # Method B: Fallback to binary parser (robust for any Python environment/LlamaCpp-python version)
-        if total_layers == 0 or expert_count == 0:
-            try:
-                with open(model_path, "rb") as f:
-                    magic = f.read(4)
-                    if magic == b"GGUF":
-                        version = struct.unpack("<I", f.read(4))[0]
-                        tensor_count = struct.unpack("<Q", f.read(8))[0]
-                        kv_count = struct.unpack("<Q", f.read(8))[0]
-                        
-                        def read_str(file_obj):
-                            length = struct.unpack("<Q", file_obj.read(8))[0]
-                            return file_obj.read(length).decode("utf-8", errors="ignore")
-                            
-                        def skip_value(file_obj, val_type):
-                            if val_type in [0, 1, 7]: # uint8, int8, bool
-                                file_obj.read(1)
-                            elif val_type in [2, 3]: # uint16, int16
-                                file_obj.read(2)
-                            elif val_type in [4, 5, 6]: # uint32, int32, float32
-                                file_obj.read(4)
-                            elif val_type in [10, 11, 12]: # uint64, int64, float64
-                                file_obj.read(8)
-                            elif val_type == 8: # string
-                                length = struct.unpack("<Q", file_obj.read(8))[0]
-                                file_obj.read(length)
-                            elif val_type == 9: # array
-                                item_type = struct.unpack("<I", file_obj.read(4))[0]
-                                array_len = struct.unpack("<Q", file_obj.read(8))[0]
-                                for _ in range(array_len):
-                                    skip_value(file_obj, item_type)
-                            else:
-                                raise ValueError(f"Unknown GGUF type: {val_type}")
-                                
-                        for _ in range(kv_count):
-                            key = read_str(f).rstrip("\x00")
-                            val_type = struct.unpack("<I", f.read(4))[0]
-                            if key.endswith(".block_count"):
-                                if val_type == 4:
-                                    total_layers = struct.unpack("<I", f.read(4))[0]
-                                elif val_type == 5:
-                                    total_layers = struct.unpack("<i", f.read(4))[0]
-                                elif val_type == 10:
-                                    total_layers = struct.unpack("<Q", f.read(8))[0]
-                                elif val_type == 11:
-                                    total_layers = struct.unpack("<q", f.read(8))[0]
-                            elif key.endswith(".expert_count"):
-                                if val_type == 4:
-                                    expert_count = struct.unpack("<I", f.read(4))[0]
-                                elif val_type == 5:
-                                    expert_count = struct.unpack("<i", f.read(4))[0]
-                                elif val_type == 10:
-                                    expert_count = struct.unpack("<Q", f.read(8))[0]
-                                elif val_type == 11:
-                                    expert_count = struct.unpack("<q", f.read(8))[0]
-                            elif key.endswith(".expert_used_count"):
-                                if val_type == 4:
-                                    expert_used_count = struct.unpack("<I", f.read(4))[0]
-                                elif val_type == 5:
-                                    expert_used_count = struct.unpack("<i", f.read(4))[0]
-                                elif val_type == 10:
-                                    expert_used_count = struct.unpack("<Q", f.read(8))[0]
-                                elif val_type == 11:
-                                    expert_used_count = struct.unpack("<q", f.read(8))[0]
-                            else:
-                                skip_value(f, val_type)
+                try:
+                    from gguf import GGUFReader
+                    reader = GGUFReader(model_path)
+                except Exception:
+                    from llama_cpp.llama_speculative import LlamaGGUFReader
+                    reader = LlamaGGUFReader(model_path)
+
+                fields = reader.fields.values() if isinstance(getattr(reader, "fields", None), dict) else getattr(reader, "fields", [])
+                for field in fields:
+                    field_name = getattr(field, "name", "") or getattr(field, "key", "")
+                    if not (
+                        field_name.endswith(".block_count")
+                        or field_name.endswith(".expert_count")
+                        or field_name.endswith(".expert_used_count")
+                        or field_name.endswith(".attention.sliding_window")
+                    ):
+                        continue
+                    val = None
+                    if callable(getattr(field, "contents", None)):
+                        val = field.contents()
+                    else:
+                        parts = getattr(field, "parts", [])
+                        data_idx = getattr(field, "data", None)
+                        if parts and data_idx:
+                            idx = data_idx[0]
+                            raw_p = parts[idx]
+                            val = raw_p[0] if isinstance(raw_p, (list, tuple, np.ndarray)) else raw_p
+                    if val is None:
+                        continue
+                    if field_name.endswith(".block_count"):
+                        total_layers = int(val)
+                    elif field_name.endswith(".expert_count"):
+                        expert_count = int(val)
+                    elif field_name.endswith(".expert_used_count"):
+                        expert_used_count = int(val)
+                    elif field_name.endswith(".attention.sliding_window"):
+                        sliding_window = int(val)
             except Exception as e:
-                print(f"[DYNAMIC AUTO-OFFLOAD] Custom binary parser failed: {e}")
+                print(f"[DYNAMIC AUTO-OFFLOAD] GGUFReader fallback failed: {e}")
+            finally:
+                if reader is not None:
+                    try:
+                        mm = getattr(getattr(reader, "data", None), "_mmap", None)
+                        if mm is not None:
+                            mm.close()
+                    except Exception:
+                        pass
+                    del reader
 
         # Fallback to standard 32 if block_count metadata key differs by architecture
         if total_layers == 0:
@@ -5478,40 +5830,87 @@ class ChatbotApp:
 
         hao_preset = str(self.config.get("hao_preset", "Auto") or "Auto")
         fname_l = os.path.basename(model_path).lower()
-        is_moe = expert_count > 0 or any(k in fname_l for k in ("a4b", "a3b", "moe", "26b"))
-        exps_to_cpu = is_moe and hao_preset in ("exps=CPU", "Auto")
+        is_moe = (expert_count > 0) if header_parsed else any(k in fname_l for k in ("a4b", "a3b", "moe", "26b"))
+        if expert_count > 0:
+            is_moe = True
+        exps_to_cpu = is_moe and hao_preset in ("exps=CPU", "Auto", "CUDA_Host")
 
-        # When routed experts stay in System RAM, only the non-expert spine
-        # (attention, norms, router ffn_gate_inp, embeddings, shared dense, LM head)
-        # occupies VRAM (~15-20% of total GGUF size on 128-expert MoE models).
-        effective_weight_vram_mb = (model_base_vram_mb * 0.20) if exps_to_cpu else model_base_vram_mb
+        # When routed experts stay in System RAM, only the non-expert spine + output projection
+        # occupies VRAM (exact from GGUF tensor table, or ~12% fallback on header-only fixtures).
+        exact_spine_mb = float(meta.get("non_exp_mb", 0.0) or 0.0)
+        exact_exp_mb = float(meta.get("exp_mb", 0.0) or 0.0)
+        exp_blocks = int(meta.get("exp_block_count", 0) or 0) or total_layers
+        effective_weight_vram_mb = (
+            (exact_spine_mb if exact_spine_mb > 0 else (model_base_vram_mb * 0.12))
+            if exps_to_cpu
+            else model_base_vram_mb
+        )
         vram_per_layer = effective_weight_vram_mb / total_layers
 
         # 3. Dynamic KV Cache Footprint Estimation (Adjusted for Quantized KV / SWA / Flash Attention)
-        # 8-bit/4-bit quantized KV cache and SWA reduce footprint dramatically vs legacy FP16 estimates (~900MB per 48k tokens on q8)
-        raw_kv_est = (ctx_size / 49152) * 900.0
-        kv_cache_vram_mb = max(250.0, raw_kv_est)
+        cfg = getattr(self, "config", {}) or {}
+        k_fmt_est = str(cfg.get("k_cache_type", "q8_0") or "q8_0").lower()
+        v_fmt_est = str(cfg.get("v_cache_type", "q8_0") or "q8_0").lower()
+        swa_full_est = str(cfg.get("swa_kv_cache", "Auto") or "Auto") == "Full"
+        kv_cache_vram_mb = ChatbotApp._estimate_kv_cache_vram_mb(
+            ctx_size, sliding_window, k_fmt=k_fmt_est, v_fmt=v_fmt_est, n_ubatch=512, swa_full=swa_full_est
+        )
 
-        # 4. Math: Allocate remaining VRAM budget to layers, then leftover to MoE expert cache
+        # 4. Math: Allocate remaining VRAM budget to layers, then leftover to MoE GPU-resident experts / cache
         available_weight_vram = targeted_reserve_vram_mb - kv_cache_vram_mb
 
         if available_weight_vram <= 0:
-            self._last_moe_plan = {"is_moe": is_moe, "exps_to_cpu": exps_to_cpu, "moe_cache_mib": 0, "moe_cache_cpu_share": 0.0}
+            self._last_moe_plan = {
+                "model_path": os.path.abspath(model_path),
+                "is_moe": is_moe,
+                "exps_to_cpu": exps_to_cpu,
+                "total_blocks": total_layers,
+                "gpu_exp_layers": 0,
+                "moe_cache_mib": 0,
+                "moe_cache_cpu_share": 0.0,
+                "sliding_window": sliding_window,
+            }
             print(f"[WARN] Cache footprint ({kv_cache_vram_mb:.1f}MB) saturates VRAM. Offloading 0 layers.")
             return 0
 
         safe_layers = int(available_weight_vram // vram_per_layer)
-        final_layers = max(0, min(total_layers, safe_layers))
+        fitted_blocks = max(0, min(total_layers, safe_layers))
+        # llama.cpp counts total_layers repeating blocks + 1 output/LM-head layer
+        final_layers = (total_layers + 1) if fitted_blocks >= total_layers else fitted_blocks
 
-        leftover_vram_mb = max(0, int(available_weight_vram - (final_layers * vram_per_layer) - 350))
-        moe_cache_mib = leftover_vram_mb if (exps_to_cpu and final_layers >= total_layers and leftover_vram_mb >= 256) else 0
+        per_layer_exp_mb = (
+            ((exact_exp_mb if exact_exp_mb > 0 else (model_base_vram_mb * 0.88)) / exp_blocks)
+            if (exps_to_cpu and exp_blocks > 0)
+            else 0.0
+        )
+        if exps_to_cpu and hao_preset in ("Auto", "CUDA_Host") and fitted_blocks >= total_layers and per_layer_exp_mb > 0:
+            gpu_exp_layers, leftover_vram_mb = ChatbotApp._compute_moe_gpu_exp_layers(
+                vram_budget_mb=float(targeted_reserve_vram_mb),
+                spine_mb=effective_weight_vram_mb,
+                kv_mb=kv_cache_vram_mb,
+                per_layer_exp_mb=per_layer_exp_mb,
+                total_blocks=total_layers,
+                n_ubatch=512,
+                vram_floor_mb=550.0,
+                layer_offset=int(getattr(self, "state", {}).get("vram_layer_offset", 0) or 0),
+            )
+        else:
+            gpu_exp_layers = 0
+            leftover_vram_mb = max(0, int(available_weight_vram - (fitted_blocks * vram_per_layer) - 650))
+        moe_cache_mib = leftover_vram_mb if (exps_to_cpu and fitted_blocks >= total_layers and leftover_vram_mb >= 256) else 0
         # High CPU miss-share on tight VRAM caches (<= 2 GiB, e.g. 6GB cards), low share on large caches
         moe_cache_cpu_share = 0.90 if moe_cache_mib <= 2048 else 0.15
         self._last_moe_plan = {
+            "model_path": os.path.abspath(model_path),
             "is_moe": is_moe,
             "exps_to_cpu": exps_to_cpu,
+            "total_blocks": total_layers,
+            "gpu_exp_layers": gpu_exp_layers,
             "moe_cache_mib": moe_cache_mib,
             "moe_cache_cpu_share": moe_cache_cpu_share,
+            "sliding_window": sliding_window,
+            "non_exp_mb": effective_weight_vram_mb,
+            "per_layer_exp_mb": per_layer_exp_mb,
         }
 
         print("--- DYNAMIC VRAM REPORT ---")
@@ -5520,17 +5919,21 @@ class ChatbotApp:
             print(f"Model Type:       Mixture of Experts (MoE) | HAO={hao_preset} | Experts->RAM={exps_to_cpu}")
             if expert_count > 0:
                 print(f"MoE Router Map:   {expert_used_count}/{expert_count} experts active per token")
+            if exps_to_cpu:
+                _tgt_tag = "CUDA_Host" if hao_preset == "CUDA_Host" else "CPU_REPACK"
+                print(f"GPU Expert Split: {gpu_exp_layers}/{total_layers} layers in VRAM (~{gpu_exp_layers * per_layer_exp_mb:.0f} MiB), rest -> {_tgt_tag}")
         else:
             print(f"Model Type:       Dense")
-        print(f"Total Layers:     {total_layers}")
+        print(f"Total Blocks:     {total_layers} (+1 output = {total_layers + 1})")
         print(f"File/Weight Size: {model_base_vram_mb:.1f} MiB (VRAM spine est: {effective_weight_vram_mb:.1f} MiB, ~{vram_per_layer:.1f} MiB/layer)")
         print(f"Est. KV Cache:    {kv_cache_vram_mb:.1f} MiB")
         if moe_cache_mib > 0:
             print(f"MoE GPU Cache:    {moe_cache_mib} MiB (cpu_share={moe_cache_cpu_share:.2f}, if supported by wheel)")
-        print(f"Action:           Offloading {final_layers}/{total_layers} layers to GPU")
+        print(f"Action:           Offloading {final_layers}/{total_layers + 1} layers to GPU")
         print("----------------------------")
 
         return final_layers
+
 
     # ================= WORKERS =================
     def _auto_tune_params(self, level: int, tier: str) -> Dict[str, Any]:
@@ -5631,24 +6034,238 @@ class ChatbotApp:
         except Exception as sc_err:
             print(f"[ENGINE] BatchRelativeScoresView attach note: {sc_err}")
 
-    def _load_model_worker(self, target_level, target_tier, is_subagent_swap=False):
+    class _LlamaTensorBuftOverride(ctypes.Structure):
+        _fields_ = [("pattern", ctypes.c_char_p), ("buft", ctypes.c_void_p)]
+
+    _LLAMA_OVERRIDE_TLS = threading.local()
+    _LLAMA_OVERRIDE_LOCK = threading.Lock()
+
+    @staticmethod
+    def _build_tensor_buft_overrides(override_specs):
+        """Build a NULL-terminated Ctypes llama_model_tensor_buft_override array for CPU offloading."""
+        entries = []
+        for spec in (override_specs or []):
+            s = str(spec).strip()
+            if "=" not in s:
+                continue
+            pat, target = s.split("=", 1)
+            pat = pat.strip()
+            if pat and target.strip().upper() == "CPU":
+                entries.append(pat)
+        if not entries:
+            return None, []
+
+        from llama_cpp import llama_cpp as lcpp
+        lib_dir = os.path.dirname(lcpp._lib._name)
+        cpu_buft = None
+        for cand_name in ("ggml-base.dll", "ggml.dll", "libggml-base.so", "libggml-base.dylib"):
+            cand_path = os.path.join(lib_dir, cand_name)
+            if os.path.exists(cand_path):
+                try:
+                    g_lib = ctypes.CDLL(cand_path)
+                    if hasattr(g_lib, "ggml_backend_cpu_buffer_type"):
+                        g_lib.ggml_backend_cpu_buffer_type.restype = ctypes.c_void_p
+                        g_lib.ggml_backend_cpu_buffer_type.argtypes = []
+                        cpu_buft = g_lib.ggml_backend_cpu_buffer_type()
+                        if cpu_buft:
+                            break
+                except Exception:
+                    pass
+        if not cpu_buft and hasattr(lcpp._lib, "ggml_backend_cpu_buffer_type"):
+            lcpp._lib.ggml_backend_cpu_buffer_type.restype = ctypes.c_void_p
+            lcpp._lib.ggml_backend_cpu_buffer_type.argtypes = []
+            cpu_buft = lcpp._lib.ggml_backend_cpu_buffer_type()
+        if not cpu_buft:
+            return None, []
+
+        arr = (ChatbotApp._LlamaTensorBuftOverride * (len(entries) + 1))()
+        keepalive = []
+        for idx, pat in enumerate(entries):
+            pat_bytes = pat.encode("utf-8")
+            keepalive.append(pat_bytes)
+            arr[idx].pattern = pat_bytes
+            arr[idx].buft = cpu_buft
+        arr[len(entries)].pattern = None
+        arr[len(entries)].buft = None
+        return arr, keepalive
+
+    @staticmethod
+    def _create_llama_instance(**llama_kwargs):
+        """Instantiate Llama, bridging override_tensors to model_params.tensor_buft_overrides via Ctypes when unsupported by wheel."""
+        use_cuda_host = bool(llama_kwargs.pop("use_cuda_host", False))
+        override_tensors = llama_kwargs.get("override_tensors")
+        try:
+            import inspect as _inspect
+            _sig_params = _inspect.signature(Llama.__init__).parameters
+        except Exception:
+            _sig_params = {}
+
+        if (
+            override_tensors
+            and "override_tensors" not in _sig_params
+            and llama_cpp is not None
+            and Llama is getattr(llama_cpp, "Llama", None)
+        ):
+            c_arr, keepalive = ChatbotApp._build_tensor_buft_overrides(override_tensors)
+            if c_arr is not None:
+                from llama_cpp import _internals as _lcpp_internals
+                with ChatbotApp._LLAMA_OVERRIDE_LOCK:
+                    if not getattr(_lcpp_internals.LlamaModel.__init__, "_serenity_buft_wrapped", False):
+                        _orig_lm_init = _lcpp_internals.LlamaModel.__init__
+
+                        def _wrapped_lm_init(self_lm, *args, **kwargs):
+                            pending = getattr(ChatbotApp._LLAMA_OVERRIDE_TLS, "pending_buft", None)
+                            if pending is not None:
+                                p_arr, _p_keep, p_cuda_host = pending
+                                mparams = kwargs.get("params")
+                                if mparams is not None and hasattr(mparams, "tensor_buft_overrides"):
+                                    mparams.tensor_buft_overrides = ctypes.cast(p_arr, ctypes.c_void_p)
+                                    self_lm._c_buft_overrides_keepalive = (p_arr, _p_keep)
+                                # Default no_host=True routes CPU-overridden MoE experts to CPU_REPACK RAM
+                                # (avoids Windows WDDM Shared VRAM); opt-in CUDA_Host keeps no_host=False.
+                                if mparams is not None and hasattr(mparams, "no_host"):
+                                    mparams.no_host = not bool(p_cuda_host)
+                            return _orig_lm_init(self_lm, *args, **kwargs)
+
+                        _wrapped_lm_init._serenity_buft_wrapped = True
+                        _lcpp_internals.LlamaModel.__init__ = _wrapped_lm_init
+
+                ChatbotApp._LLAMA_OVERRIDE_TLS.pending_buft = (c_arr, keepalive, use_cuda_host)
+                try:
+                    if "mtp_model_path" not in _sig_params:
+                        llama_kwargs.pop("mtp_model_path", None)
+                    if "n_mtp_steps" not in _sig_params:
+                        llama_kwargs.pop("n_mtp_steps", None)
+                    mdl = Llama(**llama_kwargs)
+                finally:
+                    ChatbotApp._LLAMA_OVERRIDE_TLS.pending_buft = None
+                mdl._c_buft_overrides_keepalive = (c_arr, keepalive)
+                _host_label = "CUDA_Host (no_host=False)" if use_cuda_host else "CPU_REPACK (no_host=True)"
+                print(f"[ENGINE] Applied Ctypes tensor_buft_overrides: {override_tensors} -> {_host_label}")
+                return mdl
+
+        if "mtp_model_path" not in _sig_params:
+            llama_kwargs.pop("mtp_model_path", None)
+        if "n_mtp_steps" not in _sig_params:
+            llama_kwargs.pop("n_mtp_steps", None)
+        return Llama(**llama_kwargs)
+
+    def _resolve_moe_override_config(
+        self,
+        model_path: str,
+        n_ctx: int = 8192,
+        k_fmt: Optional[str] = None,
+        v_fmt: Optional[str] = None,
+        n_ubatch: int = 512,
+        swa_full: bool = False,
+    ):
+        """Resolve MoE partial GPU + CPU_REPACK overrides and use_mmap strictly for MoE models matching model_path."""
+        cfg = getattr(self, "config", {}) or {}
+        hao_preset = str(cfg.get("hao_preset", "Auto") or "Auto")
+        k_fmt_use = str(k_fmt or cfg.get("k_cache_type", "q8_0") or "q8_0").lower()
+        v_fmt_use = str(v_fmt or cfg.get("v_cache_type", "q8_0") or "q8_0").lower()
+        abs_path = os.path.abspath(model_path) if model_path else ""
+        raw_plan = getattr(self, "_last_moe_plan", None) or {}
+        matching_plan = raw_plan if (abs_path and raw_plan.get("model_path") == abs_path) else {}
+
+        total_blocks = 0
+        sliding_window = 0
+        exact_spine_mb = 0.0
+        exact_exp_mb = 0.0
+        exp_block_count = 0
+        if matching_plan:
+            is_moe_model = bool(matching_plan.get("is_moe"))
+            total_blocks = int(matching_plan.get("total_blocks", 0) or 0)
+            sliding_window = int(matching_plan.get("sliding_window", 0) or 0)
+            exact_spine_mb = float(matching_plan.get("non_exp_mb", 0.0) or 0.0)
+        else:
+            meta = ChatbotApp._read_gguf_header_meta(model_path)
+            total_blocks = int(meta.get("block_count", 0) or 0)
+            sliding_window = int(meta.get("sliding_window", 0) or 0)
+            exact_spine_mb = float(meta.get("non_exp_mb", 0.0) or 0.0)
+            exact_exp_mb = float(meta.get("exp_mb", 0.0) or 0.0)
+            exp_block_count = int(meta.get("exp_block_count", 0) or 0)
+            if meta["header_parsed"]:
+                is_moe_model = meta["expert_count"] > 0
+            else:
+                is_moe_model = any(
+                    k in os.path.basename(model_path).lower() for k in ("a4b", "a3b", "moe", "26b")
+                )
+
+        if is_moe_model and hao_preset == "exps=CPU":
+            override_tensors = ["exps=CPU"]
+        elif is_moe_model and hao_preset in ("Auto", "CUDA_Host"):
+            gpu_exp_layers = 0
+            if matching_plan and "gpu_exp_layers" in matching_plan:
+                gpu_exp_layers = int(matching_plan.get("gpu_exp_layers", 0) or 0)
+            elif total_blocks > 0 and model_path and os.path.exists(model_path):
+                free_vram_mb = ChatbotApp._get_nvml_free_vram_mib(self)
+                if free_vram_mb is None:
+                    virt_vram = float(getattr(self, "state", {}).get("virtual_vram", 0) or 0)
+                    # virtual_vram represents total card VRAM; subtract ~500 MiB desktop overhead
+                    free_vram_mb = max(0.0, virt_vram - 500.0) if virt_vram > 0 else 0.0
+                if free_vram_mb and free_vram_mb > 0:
+                    file_mb = os.path.getsize(model_path) / (1024 * 1024)
+                    spine_mb = exact_spine_mb if exact_spine_mb > 0 else (file_mb * 0.12)
+                    exp_blocks = exp_block_count or total_blocks
+                    per_layer_exp_mb = (exact_exp_mb if exact_exp_mb > 0 else (file_mb * 0.88)) / exp_blocks
+                    kv_mb = ChatbotApp._estimate_kv_cache_vram_mb(
+                        n_ctx, sliding_window, k_fmt=k_fmt_use, v_fmt=v_fmt_use, n_ubatch=n_ubatch, swa_full=swa_full
+                    )
+                    st = getattr(self, "state", {}) or {}
+                    extra_safety = max(0.0, float(st.get("safety_margin_mb", 200) or 200) - 200.0)
+                    gpu_exp_layers, _ = ChatbotApp._compute_moe_gpu_exp_layers(
+                        vram_budget_mb=float(free_vram_mb),
+                        spine_mb=spine_mb,
+                        kv_mb=kv_mb,
+                        per_layer_exp_mb=per_layer_exp_mb,
+                        total_blocks=total_blocks,
+                        n_ubatch=n_ubatch,
+                        vram_floor_mb=550.0 + extra_safety,
+                        layer_offset=int(st.get("vram_layer_offset", 0) or 0),
+                    )
+                    print(
+                        f"[ENGINE] MoE Auto Split: {gpu_exp_layers}/{total_blocks} expert layers in VRAM "
+                        f"(free={free_vram_mb:.0f} MiB, spine={spine_mb:.0f} MiB, kv={kv_mb:.0f} MiB, exp/blk={per_layer_exp_mb:.0f} MiB)"
+                    )
+            override_tensors = (
+                ChatbotApp._build_partial_moe_exps_override(total_blocks, gpu_exp_layers)
+                if total_blocks > 0
+                else ["exps=CPU"]
+            )
+        else:
+            override_tensors = []
+
+        use_mmap_val = False if (override_tensors and HardwareProfile.get_total_ram_gb() >= 20) else True
+        return override_tensors, use_mmap_val, matching_plan, is_moe_model
+
+    def _load_model_worker(self, target_level, target_tier, is_subagent_swap=False, load_gen=None):
+        lock = getattr(self, "_model_load_lock", None)
+        with (lock if lock is not None else contextlib.nullcontext()):
+            if not is_subagent_swap:
+                if (load_gen is not None and load_gen != getattr(self, "_load_gen", load_gen)) or (
+                    getattr(self, "stop_process", None) and self.stop_process.is_set()
+                ):
+                    return None
+            if getattr(self, "model", None) is not None:
+                ChatbotApp._evacuate_model_vram(self, "[APEX] Evacuating leftover model inside load lock...")
+            return self._load_model_worker_locked(target_level, target_tier, is_subagent_swap=is_subagent_swap, load_gen=load_gen)
+
+    def _load_model_worker_locked(self, target_level, target_tier, is_subagent_swap=False, load_gen=None):
         try:
             if not self.model_path or not os.path.exists(self.model_path): raise FileNotFoundError(f"No file: {self.model_path}")
             specs = self._auto_tune_params(target_level, target_tier)
             n_layers = specs["n_gpu_layers"]; n_ctx = specs["n_ctx"]; extra = specs["extra_args"]
             
             if self.config.get("auto_vram_offload", False):
-                vram_target = self.state.get("virtual_vram", 0)
-                if vram_target <= 0:
-                    if SYSTEM_MONITOR_LOADED and self.gpu_handle:
-                        try:
-                            mem = nvidia_ml.nvmlDeviceGetMemoryInfo(self.gpu_handle)
-                            # Convert total to MB and subtract 1.2GB safe system overhead
-                            vram_target = int((mem.total / 1024**2) - 1200)
-                        except:
-                            vram_target = 5400
-                    else:
-                        vram_target = 5400
+                live_free = ChatbotApp._get_nvml_free_vram_mib(self)
+                virt_vram = self.state.get("virtual_vram", 0)
+                if live_free is not None and live_free > 0:
+                    vram_target = int(min(live_free, virt_vram) if virt_vram > 0 else live_free)
+                elif virt_vram > 0:
+                    vram_target = max(512, int(virt_vram - 500))
+                else:
+                    vram_target = 5400
                 
                 n_layers = self.calculate_dynamic_gpu_layers(self.model_path, n_ctx, targeted_reserve_vram_mb=vram_target)
                 specs["n_gpu_layers"] = n_layers
@@ -5846,30 +6463,38 @@ class ChatbotApp:
             print(f"[ENGINE] Final Attention Configuration: Flash Attention = {use_flash} | KV: K={k_fmt}, V={v_fmt}")
 
             
-            hao_preset = str(self.config.get("hao_preset", "Auto") or "Auto")
-            moe_plan = getattr(self, "_last_moe_plan", None) or {}
-            is_moe_model = bool(moe_plan.get("is_moe")) or any(
-                k in os.path.basename(self.model_path).lower() for k in ("a4b", "a3b", "moe", "26b")
-            )
-            if hao_preset == "exps=CPU" or (hao_preset == "Auto" and is_moe_model):
-                override_tensors = ["exps=CPU"]
-            else:
-                override_tensors = []
+            swa_kv = self.config.get("swa_kv_cache", "Auto")
+            no_kv_offload = True if swa_kv == "CPU Only" else False
+            try:
+                import inspect as _inspect_swa
+                _llama_sig_params = _inspect_swa.signature(Llama.__init__).parameters
+            except Exception:
+                _llama_sig_params = {}
+            swa_full_val = True
+            if "swa_full" in _llama_sig_params and swa_kv != "Full" and n_ctx > 2048:
+                params["swa_full"] = False
+                swa_full_val = False
 
-            # Pass llama.cpp v1.0.0 GPU MoE expert cache flags only if supported by installed llama-cpp-python wheel
+            resolved_n_ubatch = 512
+            override_tensors, use_mmap_val, moe_plan, _is_moe_model = self._resolve_moe_override_config(
+                self.model_path,
+                n_ctx=n_ctx,
+                k_fmt=k_fmt,
+                v_fmt=v_fmt,
+                n_ubatch=resolved_n_ubatch,
+                swa_full=swa_full_val,
+            )
+            resolved_n_batch = max(2048 if override_tensors else 1024, self.n_batch_config.get(target_tier, 512))
+            use_cuda_host = bool(override_tensors and str(self.config.get("hao_preset", "Auto") or "Auto") == "CUDA_Host")
+
             if override_tensors and moe_plan.get("moe_cache_mib", 0) > 0:
                 try:
-                    import inspect as _inspect
-                    _llama_params = _inspect.signature(Llama.__init__).parameters
-                    if "moe_cache_mib" in _llama_params:
+                    if "moe_cache_mib" in _llama_sig_params:
                         params["moe_cache_mib"] = int(moe_plan["moe_cache_mib"])
-                    if "moe_cache_cpu_share" in _llama_params:
+                    if "moe_cache_cpu_share" in _llama_sig_params:
                         params["moe_cache_cpu_share"] = float(moe_plan.get("moe_cache_cpu_share", 0.90))
                 except Exception as _moe_cache_err:
                     print(f"[ENGINE] MoE cache capability check note: {_moe_cache_err}")
-            
-            swa_kv = self.config.get("swa_kv_cache", "Auto")
-            no_kv_offload = True if swa_kv == "CPU Only" else False
 
             # --- Hardware Priority Lock ---
             HardwareProfile.pin_to_p_cores()
@@ -6004,19 +6629,19 @@ class ChatbotApp:
                     print(f"[ENGINE] Diffusion model detected. Initializing DiffusionCLIWrapper with context={diffusion_ctx}.")
                 else:
                     try:
-                        model = Llama(
+                        model = ChatbotApp._create_llama_instance(
                             model_path=self.model_path, 
                             n_gpu_layers=n_layers,       # Dynamic HAO
                             n_ctx=n_ctx,                 # Dynamic Context Window
                             n_threads=HardwareProfile.get_optimal_threads(), # Dynamic physical/logical core allocation
-                            n_batch=max(1024, self.n_batch_config.get(target_tier, 512)),
-                            n_ubatch=512,                # Increased for Parallel Prefill performance on i7-12700KF
+                            n_batch=resolved_n_batch,
+                            n_ubatch=resolved_n_ubatch,  # 512 keeps CUDA0/CUDA_Host compute compact (~533/174 MiB) for extra GPU expert layers
                             n_keep=resolved_n_keep,      # FIXED: Preserves system prompt and visual structures in KV Cache
                             n_seq_max=1,                 # Explicit single sequence for max memory savings
                             chat_handler=chat_handler,
                             chat_format=resolved_format, # FIXED: Prevents template collisions on Gemma-4 structures
                             verbose=True, 
-                            use_mmap=True,               # i7 handles kernel mapping
+                            use_mmap=use_mmap_val,       # False when CPU_REPACK avoids double-mapping on 32GB+ RAM
                             flash_attn=use_flash,        # Dynamic Flash Attention
                             type_k=t_k, type_v=t_v,      # Dynamic KV Quantization
                             offload_kqv=not no_kv_offload,
@@ -6024,6 +6649,7 @@ class ChatbotApp:
                             tensor_split=None,
                             rpc_servers=None,
                             override_tensors=override_tensors,
+                            use_cuda_host=use_cuda_host,
                             draft_model=draft_model,      # Speculative GgufDraftModel or PromptLookup
                             mtp_model_path=mtp_model_path,
                             **params
@@ -6044,19 +6670,19 @@ class ChatbotApp:
                                 def to_chat_handler(self): return None
                             _lcf.Jinja2ChatFormatter = _SafeJ2
                             try:
-                                model = Llama(
+                                model = ChatbotApp._create_llama_instance(
                                     model_path=self.model_path,
                                     n_gpu_layers=n_layers,
                                     n_ctx=n_ctx,
                                     n_threads=HardwareProfile.get_optimal_threads(),
-                                    n_batch=max(1024, self.n_batch_config.get(target_tier, 512)),
-                                    n_ubatch=512,
+                                    n_batch=resolved_n_batch,
+                                    n_ubatch=resolved_n_ubatch,
                                     n_keep=resolved_n_keep,
                                     n_seq_max=1,
                                     chat_handler=chat_handler,
                                     chat_format=resolved_format or "gemma",
                                     verbose=True,
-                                    use_mmap=True,
+                                    use_mmap=use_mmap_val,
                                     flash_attn=use_flash,
                                     type_k=t_k, type_v=t_v,
                                     offload_kqv=not no_kv_offload,
@@ -6064,25 +6690,40 @@ class ChatbotApp:
                                     tensor_split=None,
                                     rpc_servers=None,
                                     override_tensors=override_tensors,
+                                    use_cuda_host=use_cuda_host,
                                     **params
                                 )
                             finally:
                                 _lcf.Jinja2ChatFormatter = _orig_j2
                         elif draft_model is not None or mtp_model_path is not None:
                             print(f"[ENGINE] Speculative drafter/MTP initialization failed ({init_err}). Retrying without drafter/MTP...")
-                            model = Llama(
+                            if draft_model is not None:
+                                try:
+                                    dllm = getattr(draft_model, "draft_llm", None)
+                                    if callable(getattr(dllm, "close", None)):
+                                        dllm.close()
+                                except Exception:
+                                    pass
+                                try:
+                                    if callable(getattr(draft_model, "close", None)):
+                                        draft_model.close()
+                                except Exception:
+                                    pass
+                                draft_model = None
+                                ChatbotApp._flush_cuda_gc()
+                            model = ChatbotApp._create_llama_instance(
                                 model_path=self.model_path, 
                                 n_gpu_layers=n_layers,
                                 n_ctx=n_ctx,
                                 n_threads=HardwareProfile.get_optimal_threads(),
-                                n_batch=max(1024, self.n_batch_config.get(target_tier, 512)),
-                                n_ubatch=512,
+                                n_batch=resolved_n_batch,
+                                n_ubatch=resolved_n_ubatch,
                                 n_keep=resolved_n_keep,
                                 n_seq_max=1,
                                 chat_handler=chat_handler,
                                 chat_format=resolved_format,
                                 verbose=True, 
-                                use_mmap=True,
+                                use_mmap=use_mmap_val,
                                 flash_attn=use_flash,
                                 type_k=t_k, type_v=t_v,
                                 offload_kqv=not no_kv_offload,
@@ -6090,6 +6731,7 @@ class ChatbotApp:
                                 tensor_split=None,
                                 rpc_servers=None,
                                 override_tensors=override_tensors,
+                                use_cuda_host=use_cuda_host,
                                 draft_model=None,
                                 mtp_model_path=None,
                                 **params
@@ -6109,7 +6751,7 @@ class ChatbotApp:
                                 chat_handler=chat_handler,
                                 chat_format=resolved_format,
                                 verbose=True,
-                                use_mmap=True,
+                                use_mmap=use_mmap_val,
                                 flash_attn=False,
                                 type_k=f16_t,
                                 type_v=f16_t,
@@ -6117,8 +6759,11 @@ class ChatbotApp:
                                 logits_all=False,
                                 tensor_split=None,
                                 override_tensors=override_tensors,
+                                use_cuda_host=use_cuda_host,
                             )
-                            model = Llama(**legacy_kwargs)
+                            if "swa_full" in _llama_sig_params and swa_kv != "Full" and n_ctx > 2048:
+                                legacy_kwargs["swa_full"] = False
+                            model = ChatbotApp._create_llama_instance(**legacy_kwargs)
             except Exception as e:
                 err_msg = f"CRITICAL: Llama initialization failed: {e}"
                 self.process_queue.put({"status": "diag_log_update", "content": err_msg})
@@ -6136,7 +6781,14 @@ class ChatbotApp:
                         self.state["vram_layer_offset"] = current_offset - 1
                         if not is_subagent_swap:
                             print(f"[APEX] VRAM floor breached. Cooling down before retry...")
-                            self.root.after(2000, lambda *args: self.model_swap(target_tier=self.current_model_tier))
+                            ChatbotApp._close_model_instance(model)
+                            del model
+                            ChatbotApp._flush_cuda_gc()
+                            _retry_cb = lambda *args: self.model_swap(target_tier=self.current_model_tier)
+                            if getattr(self, "process_queue", None) is not None:
+                                self.process_queue.put({"status": "ui_callback", "fn": lambda cb=_retry_cb: self.root.after(2000, cb) if getattr(self, "root", None) else None})
+                            elif getattr(self, "root", None) is not None:
+                                self.root.after(2000, _retry_cb)
                             return
                         print(f"[APEX] VRAM floor tight during sync/subagent load; keeping loaded model with reduced layer offset for next swap.")
                 except Exception as e:
@@ -6230,7 +6882,11 @@ class ChatbotApp:
 
             if is_subagent_swap:
                 return model
-            if self.stop_process.is_set(): return None
+            if self.stop_process.is_set() or (load_gen is not None and load_gen != getattr(self, "_load_gen", load_gen)):
+                ChatbotApp._close_model_instance(model)
+                del model
+                ChatbotApp._flush_cuda_gc()
+                return None
             self.process_queue.put({"status": "load_success", "model": model, "level": target_level, "tier": target_tier})
             return model
 
@@ -6272,7 +6928,11 @@ class ChatbotApp:
                         self.kv_manager.set_tokenizer(ChatbotApp._get_model_tokenize_fn_for(model))
                     if is_subagent_swap:
                         return model
-                    if self.stop_process.is_set(): return None
+                    if self.stop_process.is_set() or (load_gen is not None and load_gen != getattr(self, "_load_gen", load_gen)):
+                        ChatbotApp._close_model_instance(model)
+                        del model
+                        ChatbotApp._flush_cuda_gc()
+                        return None
                     self.process_queue.put({"status": "load_success", "model": model, "level": target_level, "tier": target_tier})
                     return model
                 except Exception as retry_e:
@@ -6685,7 +7345,7 @@ class ChatbotApp:
             streamed_draft_to_ui = False
             streamed_answer_chars = 0
             streamed_thought_chars = 0
-            closers_regex = r'(?:<\/think>|<\/thought>|<\/\|think\|>|<\|channel>text|<\|channel>assistant|<\|channel\|>final|<\|channel\|>text|<\|channel\|>assistant|<channel\|>|<\/channel\|>|\[\/DRAFT\]|\[\/thinking\]|\[\/thought\]|\[\/reasoning\]|[\u27e7⟧]\s*<\/think>|[\u27e7⟧]|<\|start\|>assistant\s+to=user(?:<\|message\|>)?|to=user<\|message\|>|(?:<\|end_message\|>\s*)?(?:<\|message_model\|>)?<\|content_text\|>)'
+            thought_end_pos = None
             openers_exact = (
                 "<think>", "<thought>", "<|think|>", "<|channel>thought", "<channel|thought>",
                 "<|channel|>analysis", "<|channel|>thought", "<|channel|>reasoning",
@@ -6701,8 +7361,7 @@ class ChatbotApp:
                 "<|content_text|>",
                 "<|start|>assistant to=user", "to=user<|message|>"
             ]
-            transition_header_regex = r'^\s*(?:<\|start\|>assistant\s+to=user(?:<\|message\|>)?|<\|channel\|?>\s*(?:final|text|assistant)|to=user<\|message\|>|<channel\|>|<\/channel\|?>|<\|message\|>|(?:<\|end_message\|>\s*)?(?:<\|message_model\|>)?<\|content_text\|>)+'
-            thought_openers_clean = r'(?i)<think>|<thought>|<\|think\|>|<\|channel>thought|<channel\|thought>|<\|channel\|?>analysis|<\|channel\|?>thought|<\|channel\|?>reasoning|<\|im_start\|>thought|(?:<\|message_model\>)?<\|content_thinking\>|<\|message_model\>|<\|end_message\>|<\|content_model_end_sampling\>|to=self<\|message\|>|<\|start\|>assistant to=self|to=self|\[draft\]|\[thinking\]|\[thought\]|\[reasoning\]|^thought[\s:]+|here\'s a thinking process:?|here is a thinking process:?|^thinking process:?|[\u27e6⟦]'
+
 
             def _is_thought_opening(text):
                 if not text: return False
@@ -6764,7 +7423,6 @@ class ChatbotApp:
                 if "content" in chunk["choices"][0]["delta"]:
                     txt = chunk["choices"][0]["delta"]["content"]
                     full_resp += txt
-                    lower_resp = full_resp.lower()
 
                     if not ttft_recorded:
                         ttft = time.time() - t_gen_start
@@ -6790,24 +7448,26 @@ class ChatbotApp:
                                 self.process_queue.put({"status": "streaming_replace", "content": ""})
                                 streamed_draft_to_ui = False
                             stream_lead_buffer = ""
-                            m_close = re.search(closers_regex, full_resp, flags=re.IGNORECASE)
+                            m_close = _STREAM_CLOSERS_RE.search(full_resp)
                             if m_close:
                                 in_thought_channel = False
+                                thought_end_pos = m_close.end()
                                 thought_part = full_resp[:m_close.start()]
-                                clean_t = re.sub(thought_openers_clean, '', thought_part).strip()
+                                clean_t = _STREAM_THOUGHT_OPENERS_CLEAN_RE.sub('', thought_part).strip()
                                 if clean_t and thinking_enabled:
                                     self.process_queue.put({"status": "thought_stream", "content": clean_t})
                                 streamed_thought_chars = len(thought_part)
-                                raw_ans = full_resp[m_close.end():]
-                                ans_after = re.sub(transition_header_regex, '', raw_ans).lstrip('\r\n')
-                                ans_after = re.sub(r'(?<![a-zA-Z0-9_:\\/])(?:/n)+(?![a-z][a-z0-9_]*)', lambda m: '\n' * (len(m.group(0)) // 2), ans_after)
+                                raw_ans = full_resp[thought_end_pos:]
+                                ans_after = _STREAM_TRANSITION_HEADER_RE.sub('', raw_ans).lstrip('\r\n')
+                                if '/n' in ans_after:
+                                    ans_after = _STREAM_LITERAL_NL_RE.sub(lambda m: '\n' * (len(m.group(0)) // 2), ans_after)
                                 _ans_s = ans_after.lstrip()
                                 _is_raw_tc = _ans_s.startswith(("<|tool_call", "<ctrl42>call:", "<|tool>call:", "<tool_call>", "[TOOL_CALLS]", "<function=", "<function_calls"))
                                 if ans_after and not _is_raw_tc and not (_ans_s.startswith(("<|", "to=", "<channel")) and len(_ans_s) < 50):
                                     self.process_queue.put({"status": "streaming", "content": ans_after})
                                     streamed_answer_chars = len(ans_after)
                             else:
-                                clean_t = re.sub(thought_openers_clean, '', full_resp)
+                                clean_t = _STREAM_THOUGHT_OPENERS_CLEAN_RE.sub('', full_resp)
                                 if clean_t and thinking_enabled:
                                     self.process_queue.put({"status": "thought_stream", "content": clean_t})
                                 streamed_thought_chars = len(full_resp)
@@ -6824,17 +7484,20 @@ class ChatbotApp:
                             streamed_draft_to_ui = True
                     else:
                         if in_thought_channel:
-                            m_close = re.search(closers_regex, full_resp, flags=re.IGNORECASE)
+                            m_close = _STREAM_CLOSERS_RE.search(full_resp, max(0, streamed_thought_chars - 64))
                             if m_close:
                                 in_thought_channel = False
+                                thought_end_pos = m_close.end()
                                 thought_part = full_resp[:m_close.start()]
                                 new_t = thought_part[streamed_thought_chars:]
-                                clean_new_t = re.sub(thought_openers_clean, '', new_t)
+                                clean_new_t = _STREAM_THOUGHT_OPENERS_CLEAN_RE.sub('', new_t)
                                 if clean_new_t and thinking_enabled:
                                     self.process_queue.put({"status": "thought_stream", "content": clean_new_t})
                                 streamed_thought_chars = len(thought_part)
-                                raw_ans = full_resp[m_close.end():]
-                                ans_after = re.sub(transition_header_regex, '', raw_ans).lstrip('\r\n')
+                                raw_ans = full_resp[thought_end_pos:]
+                                ans_after = _STREAM_TRANSITION_HEADER_RE.sub('', raw_ans).lstrip('\r\n')
+                                if '/n' in ans_after:
+                                    ans_after = _STREAM_LITERAL_NL_RE.sub(lambda m: '\n' * (len(m.group(0)) // 2), ans_after)
                                 _ans_s = ans_after.lstrip()
                                 _is_raw_tc = _ans_s.startswith(("<|tool_call", "<ctrl42>call:", "<|tool>call:", "<tool_call>", "[TOOL_CALLS]", "<function=", "<function_calls"))
                                 if ans_after and not _is_raw_tc and not (_ans_s.startswith(("<|", "to=", "<channel")) and len(_ans_s) < 50):
@@ -6845,11 +7508,13 @@ class ChatbotApp:
                                     self.process_queue.put({"status": "thought_stream", "content": txt})
                                 streamed_thought_chars += len(txt)
                         else:
-                            m_close = re.search(closers_regex, full_resp, flags=re.IGNORECASE)
-                            thought_end_pos = m_close.end() if m_close else 0
+                            if thought_end_pos is None:
+                                m_close = _STREAM_CLOSERS_RE.search(full_resp)
+                                thought_end_pos = m_close.end() if m_close else 0
                             raw_ans = full_resp[thought_end_pos:]
-                            clean_ans = re.sub(transition_header_regex, '', raw_ans).lstrip('\r\n')
-                            clean_ans = re.sub(r'(?<![a-zA-Z0-9_:\\/])(?:/n)+(?![a-z][a-z0-9_]*)', lambda m: '\n' * (len(m.group(0)) // 2), clean_ans)
+                            clean_ans = _STREAM_TRANSITION_HEADER_RE.sub('', raw_ans).lstrip('\r\n')
+                            if '/n' in clean_ans:
+                                clean_ans = _STREAM_LITERAL_NL_RE.sub(lambda m: '\n' * (len(m.group(0)) // 2), clean_ans)
                             _ans_s = clean_ans.lstrip()
                             if _ans_s.startswith(("<|tool_call", "<ctrl42>call:", "<|tool>call:", "<tool_call>", "[TOOL_CALLS]", "<function=", "<function_calls")):
                                 pass
@@ -6861,15 +7526,15 @@ class ChatbotApp:
                                     self.process_queue.put({"status": "streaming", "content": ans_chunk})
                                     streamed_answer_chars += len(ans_chunk)
 
-                time.sleep(0.001) # Heartbeat for UI
-
-                # Loop Mitigation: Check for infinite repetition loops
-                if len(full_resp) > 200 and self._detect_repetition(full_resp):
+                # Loop Mitigation: Check for infinite repetition loops (throttled every 16 tokens)
+                if token_count % 16 == 0 and len(full_resp) > 200 and self._detect_repetition(full_resp):
                     self.process_queue.put({"status": "diag_log_update", "content": "[RUNTIME] Repetition loop detected! Breaking inference stream to preserve sanity."})
                     print("[RUNTIME] Repetition loop detected! Breaking inference stream.")
                     break
 
             was_halted = bool(getattr(self, "stop_process", None) and self.stop_process.is_set() is True)
+            if not was_halted and token_count % 16 != 0 and len(full_resp) > 200 and self._detect_repetition(full_resp):
+                self.process_queue.put({"status": "diag_log_update", "content": "[RUNTIME] Repetition loop detected! Breaking inference stream to preserve sanity."})
             elapsed_total = max(0.001, time.time() - t_gen_start)
             final_speed = token_count / elapsed_total if token_count > 0 else 0.0
             self.process_queue.put({"status": "status_phase", "phase": "complete", "tokens": token_count, "speed": final_speed})
@@ -7286,6 +7951,7 @@ class ChatbotApp:
                 result_text = ""
                 last_finish_reason = "N/A"
                 tag_buffer = ""
+                dc_token_count = 0
                 for chunk in stream:
                     if self.stop_process.is_set(): raise InterruptedError()
                     ch = chunk.get('choices', [{}])[0]
@@ -7295,6 +7961,7 @@ class ChatbotApp:
                     if c: 
                         result_text += c
                         tag_buffer += c
+                        dc_token_count += 1
                         
                         # MISSION: Redirect tokens to specialized UI buckets for Deep Cook
                         if ctype:
@@ -7310,11 +7977,9 @@ class ChatbotApp:
                         else:
                             self.process_queue.put({"status": "streaming", "content": c})
                         
-                        time.sleep(0.001) # Heartbeat for UI
-                        
                         # --- REAL-TIME TAG CAPTURE ---
                         if '>' in tag_buffer:
-                            tags = re.findall(r'<[^>]+>', tag_buffer)
+                            tags = _DC_TAG_RE.findall(tag_buffer)
                             for t in tags:
                                 self.process_queue.put({"status": "diag_log_update", "content": f"[RUNTIME TAG] {t}"})
                             last_close = tag_buffer.rfind('>')
@@ -7328,11 +7993,13 @@ class ChatbotApp:
                             self.process_queue.put({"status": "thinking_status", "content": "Subconscious Reset: Identity Leakage Detected."})
                             raise InterruptedError("Subconscious Reset")
                         
-                        # Loop Mitigation: Check for infinite repetition loops
-                        if len(result_text) > 200 and self._detect_repetition(result_text):
+                        # Loop Mitigation: Check for infinite repetition loops (throttled every 16 tokens)
+                        if dc_token_count % 16 == 0 and len(result_text) > 200 and self._detect_repetition(result_text):
                             self.process_queue.put({"status": "diag_log_update", "content": "[RUNTIME] Repetition loop detected in Deep Cook step! Breaking stream."})
                             print("[RUNTIME] Repetition loop detected in Deep Cook step! Breaking stream.")
                             break
+                if dc_token_count % 16 != 0 and len(result_text) > 200 and self._detect_repetition(result_text):
+                    self.process_queue.put({"status": "diag_log_update", "content": "[RUNTIME] Repetition loop detected in Deep Cook step! Breaking stream."})
                 
                 # --- DIAGNOSTICS TELEMETRY ---
                 diag_msg = f"--- DEEP COOK DIAGNOSTICS ---\n"
@@ -8482,8 +9149,26 @@ class ChatbotApp:
         # Throttling maintenance
         #self.log_update_limit = 20
 
+    def _schedule_queue_poll(self, delay_ms: int = 100) -> None:
+        """Schedule a single check_process_queue callback, cancelling any pending timer first."""
+        root = getattr(self, "root", None)
+        if root is None:
+            return
+        pending = getattr(self, "_queue_poll_after_id", None)
+        if pending is not None:
+            try:
+                root.after_cancel(pending)
+            except Exception:
+                pass
+            self._queue_poll_after_id = None
+        try:
+            self._queue_poll_after_id = root.after(delay_ms, self.check_process_queue)
+        except Exception:
+            self._queue_poll_after_id = None
+
     def check_process_queue(self):
         """Apex Heartbeat: Processes worker messages with high-frequency UI safety."""
+        self._queue_poll_after_id = None
         try:
             now = time.time()
             processed_count = 0
@@ -8546,16 +9231,16 @@ class ChatbotApp:
             if is_busy:
                 # Optimized Heartbeat: 35ms gives the UI breathing room while maintaining perceived speed
                 interval = 35 if (processed_count >= self.log_update_limit or has_pending_logs) else 60
-                self.root.after(interval, self.check_process_queue)
+                ChatbotApp._schedule_queue_poll(self, interval)
             else:
                 # Idle mode: slow down the clock to save energy
-                self.root.after(150, self.check_process_queue)
+                ChatbotApp._schedule_queue_poll(self, 150)
 
         except Exception as e:
             err_tb = f"[APEX ERROR] Heartbeat failure: {e}\n{traceback.format_exc()}"
             print(err_tb, file=sys.stderr)
             self.process_queue.put({"status": "error_log_update", "content": err_tb})
-            self.root.after(500, self.check_process_queue) # Safety backup
+            ChatbotApp._schedule_queue_poll(self, 500) # Safety backup
 
     def _set_progress(self, val):
         if self.timeline_bar is None or not self.timeline_bar.winfo_exists(): return
@@ -9760,231 +10445,13 @@ class ChatbotApp:
             return False
 
         # Default / "lazy" mode:
-        # 1. Filter out code blocks and tool calls so repetitive code / tool queries don't trigger false positives
-        cleaned = re.sub(r'```[\s\S]*?```', ' [CODE_BLOCK] ', text)
-        cleaned = re.sub(r'<(?:tool_call|function_calls?)[\s\S]*?(?:<\/(?:tool_call|function_calls?)>|$)', ' [TOOL_CALL] ', cleaned, flags=re.IGNORECASE)
-        cleaned = re.sub(r'\[TOOL_CALLS\][\s\S]*?(?=\n\n|$)', ' [TOOL_CALL] ', cleaned, flags=re.IGNORECASE)
-        cleaned = re.sub(r'(?:<ctrl42>call:|<\|tool_call>call:|<\|tool_call\|>call:|<\|tool>call:|call:|action:|<(?:channel\|)?(?:execute_tool|executetool)>)[\s\S]*?(?:<\/(?:execute_tool|executetool)>|\}|\n|$)', ' [TOOL_CALL] ', cleaned, flags=re.IGNORECASE)
-        cleaned = re.sub(r'\b(?:web_search|read_file|read_file_range|write_file|list_directory|organize_files|control_serenitydev|run_terminal_command|get_system_stats|control_rgb|generate_image|generate_video|send_peer_message|send_peer_mail|check_serenity_mailbox|manage_quarantine_mail|share_chat_with_peer|pair_serenity_peer|delegate_to_serenitydev|delegate_subtask|exact_circuit_sandbox)\s*\([\s\S]*?\)', ' [TOOL_CALL] ', cleaned, flags=re.IGNORECASE)
-
-
-        recent = cleaned[-800:]
-        n = len(recent)
-
-        # Check for consecutive repeating identical lines (e.g. spamming the exact same sentence 5+ times)
-        lines = [line.strip() for line in recent.split('\n') if len(line.strip()) >= 15]
-        if len(lines) >= 5:
-            consecutive_count = 1
-            for j in range(1, len(lines)):
-                if lines[j] == lines[j - 1] and lines[j] not in ["[CODE_BLOCK]", "[TOOL_CALL]"]:
-                    consecutive_count += 1
-                    if consecutive_count >= 5:
-                        return True
-                else:
-                    consecutive_count = 1
-
-        min_len = 80
-        max_repeats = 4
-        if n < min_len * max_repeats:
-            return False
-
-        seen = set()
-        for i in range(n - min_len + 1):
-            sub = recent[i:i+min_len]
-            if sub in seen:
-                continue
-            seen.add(sub)
-            if not any(c.isalnum() for c in sub):
-                continue
-            if recent.count(sub) >= max_repeats:
-                return True
-        return False
-
-    def _clean_latex_artifacts(self, text):
-        """Pass-through hygiene: MarkdownEngine handles LaTeX and Math natively during markdown rendering, while cleaning stray literal '/n' tokens."""
-        if not text:
-            return ""
-        return re.sub(r'(?<=\s)/n(?=\s|$)|^/n(?=\s)', '\n', str(text))
-
-    @staticmethod
-    def _clean_deep_cook_step_text(raw_text: str) -> str:
-        """Strips only XML/channel control tags while preserving 100% of a Deep Cook step's prose and math."""
-        if not raw_text:
-            return ""
-        cleaned = re.sub(
-            r'(?i)<\/?think>|<\/?thought>|<\/?\|think\|>|<\|channel\|?>(?:thought|analysis|reasoning|final|text|assistant)|<\/?channel\|>|<\|start\|>assistant\s+to=(?:self|user)(?:<\|message\|>)?|to=(?:self|user)<\|message\|>|<\|eom\|>|<\|eot\|>|<\|im_start\|?>thought|<\|im_end\|?>',
-            '',
-            raw_text
-        )
-        return cleaned.strip()
-
-    @staticmethod
-    def _split_deep_cook_thought_and_output(raw_text: str) -> Tuple[str, str]:
-        """Separates internal thought channel content from visible step output when a closer tag is followed by content."""
-        if not raw_text:
-            return "", ""
-        closers = (
-            r'<\/think>', r'<\/thought>', r'<\/\|think\|>', r'<channel\|>', r'<\/channel\|>',
-            r'<\|channel>text', r'<\|channel>assistant', r'<\|channel\|>final',
-            r'<\|channel\|>text', r'<\|channel\|>assistant',
-            r'<\|start\|>assistant\s+to=user(?:<\|message\|>)?', r'to=user<\|message\|>',
-        )
-        last_end = -1
-        for pat in closers:
-            for m in re.finditer(pat, raw_text, re.IGNORECASE):
-                if m.end() > last_end:
-                    last_end = m.end()
-        if last_end != -1:
-            post_clean = ChatbotApp._clean_deep_cook_step_text(raw_text[last_end:])
-            if post_clean:
-                pre_clean = ChatbotApp._clean_deep_cook_step_text(raw_text[:last_end])
-                return pre_clean, post_clean
-        return "", ChatbotApp._clean_deep_cook_step_text(raw_text)
-
-    @staticmethod
-    def _extract_cycle_plan_points(plan_txt: str, current_cycle: int, min_p: int = 2, max_p: int = 5) -> list:
-        """
-        Extracts actionable Cycle Plan points from `plan_txt`, autonomously supporting
-        between `min_p` (2) and `max_p` (5) steps based on the model's cycle plan while
-        ignoring horizontal rules (`---`) and standalone bold section headers (`**Header:**`).
-        """
-        if not plan_txt or not plan_txt.strip():
-            return [
-                f"1. Establish core parameters and primary derivations for Cycle {current_cycle}.",
-                f"2. Verify boundary conditions and synthesize findings for Cycle {current_cycle}."
-            ]
-
-        target_section = plan_txt
-        plan_header_matches = list(re.finditer(r'(?im)^(?:\*\*|#+\s*)?(?:Cycle\s*\d+\s*Plan|Execution\s*Plan|Action\s*Plan|Plan\s*for\s*Cycle).*$', plan_txt))
-        if plan_header_matches:
-            target_section = plan_txt[plan_header_matches[-1].end():]
-
-        def _scan_lines(text_block: str):
-            numbered = []
-            bullets = []
-            for raw_line in text_block.splitlines():
-                s = raw_line.strip()
-                if not s:
-                    continue
-                if re.match(r'^[-*_]{3,}$', s):
-                    continue
-                if re.match(r'^\*\*[^*]+:\*\*$', s):
-                    continue
-                m_num = re.match(r'^(\d+)[\.\)]\s+(.+)$', s)
-                if m_num and len(m_num.group(2).strip()) > 8:
-                    numbered.append(s)
-                    continue
-                m_bul = re.match(r'^[-*]\s+(.+)$', s)
-                if m_bul and len(m_bul.group(1).strip()) > 8:
-                    bullets.append(s)
-            return numbered if numbered else bullets
-
-        candidates = _scan_lines(target_section)
-        if not candidates and target_section != plan_txt:
-            candidates = _scan_lines(plan_txt)
-        if not candidates:
-            return [
-                f"1. Establish core parameters and primary derivations for Cycle {current_cycle}.",
-                f"2. Verify boundary conditions and synthesize findings for Cycle {current_cycle}."
-            ]
-        if len(candidates) > max_p and target_section == plan_txt:
-            selected = candidates[-max_p:]
-        else:
-            selected = candidates[:max_p]
-        if len(selected) < min_p:
-            selected.append(f"{len(selected)+1}. Verify constraints, edge cases, and quantitative implications for Cycle {current_cycle}.")
-        return selected
-
-    def _handle_deep_cook_ui_start(self, msg):
-        """Initializes a new dropdown block for streaming Deep Cook tokens."""
-        hist = self.chat_history
-        if hist is None: return
-        
-        ctype = msg.get("ctype")
-        cnum = msg.get("cnum", 1)
-        default_dnum = 0 if ctype in ("cycle", "memory") else 1
-        dnum = msg.get("dnum", default_dnum)
-        title = msg.get("title", "")
-        
-        tag = f"dc_{ctype}_{cnum}_{dnum}"
-        body_tag = f"dc_body_{ctype}_{cnum}_{dnum}"
-        self.state["current_deep_cook_active_tag"] = tag
-        self.state["current_deep_cook_active_body_tag"] = body_tag
-        
-        lock_scroll, saved_y0, saved_top = self._capture_scroll_anchor(hist)
-        hist.config(state='normal')
-        
-        if ctype == "cycle":
-            self.state["current_deep_cook_cyc_tag"] = tag
-            def toggle_cyc(t=tag, b=None, c=cnum):
-                self.toggle_cyc_tag(t, b, c)
-            
-            btn = tk.Button(hist, text=f"[+] View Cycle {cnum}", bg="#202020", fg="#888888", relief=tk.FLAT, font=self.fonts["stats"])
-            btn.config(command=lambda t=tag, b=btn, c=cnum: toggle_cyc(t, b, c))
-            
-            hist.insert(tk.END, "\n", ("ai",))
-            hist.window_create(tk.END, window=btn)
-            hist.insert(tk.END, "\n", ("ai",))
-            hist.insert(tk.END, f"{title}\n", (body_tag, tag, "ai"))
-            hist.tag_config(tag, elide=True, foreground="#808080", font=self.fonts["log"])
-            self.state[f"nested_tags_{tag}"] = []
-
-        elif ctype == "draft":
-            cyc_tag = self.state.get("current_deep_cook_cyc_tag")
-            if not cyc_tag:
-                cyc_tag = f"dc_cycle_{cnum}_0"
-                self.state["current_deep_cook_cyc_tag"] = cyc_tag
-            if f"nested_tags_{cyc_tag}" not in self.state: self.state[f"nested_tags_{cyc_tag}"] = []
-            if tag not in self.state[f"nested_tags_{cyc_tag}"]:
-                self.state[f"nested_tags_{cyc_tag}"].append(tag)
-            m_sub = re.search(r'(\[Lvl\s+\d+:[^\]]+\])', str(title or ""))
-            sub_lbl = f" {m_sub.group(1)}" if m_sub else ""
-            step_lbl = f"Step {dnum}{sub_lbl}"
-            def toggle_draft(t=tag, b=None, sl=step_lbl):
-                is_elided = str(hist.tag_cget(t, "elide")) in ["1", "True", "true"]
-                new_state = not is_elided
-                hist.tag_config(t, elide=new_state)
-                if b: b.config(text=f"{'[-]' if not new_state else '[+]'} {sl}")
-
-            btn = tk.Button(hist, text=f"[+] {step_lbl}", bg="#151515", fg="#777777", relief=tk.FLAT, font=self.fonts["stats"])
-            btn.config(command=lambda t=tag, b=btn, sl=step_lbl: toggle_draft(t, b, sl))
-            self.state[f"draft_btn_{tag}"] = (btn, step_lbl)
-            
-            hist.insert(tk.END, "  ", (cyc_tag, "ai"))
-            hist.window_create(tk.END, window=btn)
-            hist.tag_add(cyc_tag, "end-2c", "end-1c")
-            hist.tag_add("ai", "end-2c", "end-1c")
-            hist.insert(tk.END, "\n", (cyc_tag, "ai"))
-            hist.insert(tk.END, f"  --- {title} ---\n  ", (body_tag, tag, "ai"))
-            hist.tag_config(tag, elide=True, foreground="#707070", font=self.fonts["log"])
-
-        elif ctype == "memory":
-            def toggle_mem(t=tag, b=None):
-                is_elided = str(hist.tag_cget(t, "elide")) in ["1", "True", "true"]
-                new_state = not is_elided
-                hist.tag_config(t, elide=new_state)
-                if b: b.config(text=f"{'[+]' if new_state else '[-]'} {title or 'Context Assessment'}")
-
-            btn = tk.Button(hist, text=f"[+] {title or 'Context Assessment'}", bg="#1a1a2e", fg="#ababab", relief=tk.FLAT, font=self.fonts["stats"])
-            btn.config(command=lambda t=tag, b=btn: toggle_mem(t, b))
-            
-            hist.insert(tk.END, "\n", ("ai",))
-            hist.window_create(tk.END, window=btn)
-            hist.insert(tk.END, "\n", ("ai",))
-            hist.insert(tk.END, f"--- {title or 'Context Assessment'} ---\n", (body_tag, tag, "ai"))
-            hist.tag_config(tag, elide=True, foreground="#ababab", font=self.fonts["log"])
-
-        hist.config(state='disabled')
-        self._restore_or_scroll_bottom(hist, lock_scroll, saved_y0, saved_top, target=tk.END)
-
-    def _handle_deep_cook_ui_stream(self, msg):
-        """Appends tokens to the currently active Deep Cook UI block."""
-        hist = self.chat_history
-        if hist is None: return
-        
-        content = msg.get("content", "")
-        cleaned = re.sub(r'(?:<ctrl42>call:|<\|tool_call>call:|<\|tool_call\|>call:|<\|tool>call:|call:|action:|<(?:channel\|)?(?:execute_tool|executetool)>)[\s\S]*?(?:<\/(?:execute_tool|executetool)>|\}|\n|$)', ' [TOOL_CALL] ', cleaned, flags=re.IGNORECASE)
-        cleaned = re.sub(r'\b(?:web_search|read_file|read_file_range|write_file|list_directory|organize_files|control_serenitydev|run_terminal_command|get_system_stats|control_rgb|generate_image|generate_video|send_peer_message|send_peer_mail|check_serenity_mailbox|manage_quarantine_mail|share_chat_with_peer|pair_serenity_peer|delegate_to_serenitydev|delegate_subtask|exact_circuit_sandbox)\s*\([\s\S]*?\)', ' [TOOL_CALL] ', cleaned, flags=re.IGNORECASE)
+        # 1. Slice tail and filter out code blocks / tool calls so repetitive code / tool queries don't trigger false positives
+        tail = text[-2400:]
+        cleaned = _REP_CODE_BLOCK_RE.sub(' [CODE_BLOCK] ', tail)
+        cleaned = _REP_XML_TOOL_RE.sub(' [TOOL_CALL] ', cleaned)
+        cleaned = _REP_BRACKET_TOOL_RE.sub(' [TOOL_CALL] ', cleaned)
+        cleaned = _REP_CALL_TOOL_RE.sub(' [TOOL_CALL] ', cleaned)
+        cleaned = _REP_FN_TOOL_RE.sub(' [TOOL_CALL] ', cleaned)
 
 
         recent = cleaned[-800:]
@@ -11233,7 +11700,7 @@ class ChatbotApp:
         
         self._log_and_display(f"Batch analysis in progress...")
         threading.Thread(target=self._batch_vision_worker, args=(mode, queue, user_msg, False), daemon=True).start()
-        self.root.after(100, lambda *args: self.check_process_queue())
+        ChatbotApp._schedule_queue_poll(self, 100)
 
     def _batch_vision_worker(self, mode, file_queue, user_msg, is_deep_cook):
         """Sequential batch logic for multi-media processing."""
@@ -11551,12 +12018,11 @@ class ChatbotApp:
         # --- APEX VRAM EVACUATION ---
         if self.model and self.model != msg["model"]:
             print("[APEX] Evacuating old model VRAM...")
-            del self.model
+            old = self.model
             self.model = None
-            import gc
-            gc.collect()
-            if TORCH_AVAILABLE and torch.cuda.is_available():
-                torch.cuda.empty_cache()
+            ChatbotApp._close_model_instance(old)
+            del old
+            ChatbotApp._flush_cuda_gc()
 
         self.model = msg["model"]
         self.active_persona_level = msg["level"]
@@ -11604,7 +12070,8 @@ class ChatbotApp:
                  threading.Thread(target=self._synthesis_worker, args=(t,), daemon=True).start()
 
     def _handle_load_error(self, msg):
-        self.state["running"] = False; self.model = None
+        self.state["running"] = False
+        ChatbotApp._evacuate_model_vram(self, reason="[APEX] Load failed; evacuating partial VRAM/RAM...")
         self.pending_task = None # Clear pending task to prevent ghost triggers
         self.set_ui_state(model_loaded=False)
         self.set_avatar_state("apologetic")
@@ -12760,14 +13227,37 @@ class ChatbotApp:
             self.save_history()
         
         # Clear Model and Multimodal Resources
+        kvm = getattr(self, "kv_manager", None)
+        if kvm is not None and callable(getattr(kvm, "set_tokenizer", None)):
+            try:
+                kvm.set_tokenizer(None)
+            except Exception:
+                pass
+        old = getattr(self, "model", None)
         self.model = None
+        ChatbotApp._close_model_instance(old)
+        del old
         self.model_path = ""
         self.messages = []
         self.current_model_tier = None
         
         # Explicitly clear Vision Chat Handler
         if hasattr(self, 'chat_handler'):
+            ch = getattr(self, 'chat_handler', None)
+            if ch is not None:
+                try:
+                    if callable(getattr(ch, "close", None)):
+                        ch.close()
+                except Exception:
+                    pass
             self.chat_handler = None
+        cch = getattr(self, '_cached_chat_handler', None)
+        if cch is not None:
+            try:
+                if callable(getattr(cch, "close", None)):
+                    cch.close()
+            except Exception:
+                pass
         self._cached_chat_handler = None
             
         # Trigger Hygiene Gate for VRAM Flush
@@ -12776,7 +13266,8 @@ class ChatbotApp:
         if TORCH_AVAILABLE and torch.cuda.is_available():
             try: torch.cuda.empty_cache()
             except: pass
-        VisionHandler.hygiene_gate()
+        if VisionHandler is not None:
+            VisionHandler.hygiene_gate()
         
         # --- Level 7 Auto-Hide on Offload (unless show_cecilia_slider is active) ---
         show_cecilia = bool(self.config.get("show_cecilia_slider", False)) if hasattr(self, 'config') and self.config else False
@@ -13096,9 +13587,11 @@ class ChatbotApp:
             self.save_config()
         except Exception:
             pass
+        self.state["running"] = False
         self.stop_process.set()
         if self.model and self.config.get("history_autosave_mode", "End") in ("End", "Close"):
             self.save_history()
+        ChatbotApp._evacuate_model_vram(self, reason="[APEX] Shutting down; evacuating VRAM/RAM...")
         if self.live_agent_process: self.live_agent_process.terminate()
         if SYSTEM_MONITOR_LOADED: 
             try: nvidia_ml.nvmlShutdown()
@@ -13466,7 +13959,7 @@ class ChatbotApp:
             "history_lookup_mode": "targeted",
             "k_cache_type": "q8_0",
             "v_cache_type": "q4_0",
-            "hao_preset": "exps=CPU",
+            "hao_preset": "Auto",
             "swa_kv_cache": "Auto",
             "media_rendering": 2,
             "history_usage": "all",
@@ -13962,7 +14455,7 @@ class ChatbotApp:
             'history_lookup_mode': self.config.get("history_lookup_mode", "targeted"),
             'k_cache_type': self.config.get("k_cache_type", "q8_0"),
             'v_cache_type': self.config.get("v_cache_type", "q4_0"),
-            'hao_preset': self.config.get("hao_preset", "exps=CPU"),
+            'hao_preset': self.config.get("hao_preset", "Auto"),
             'swa_kv_cache': self.config.get("swa_kv_cache", "Auto"),
             'media_rendering': self.config.get("media_rendering", 2),
             'history_usage': self.config.get("history_usage", "all"),

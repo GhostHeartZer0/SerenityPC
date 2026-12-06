@@ -1,4 +1,5 @@
 # CODENAME W A I A
+- [ ] Add & sync to main SerenityPC graph lines for telemetry that appear behind the text and can be toggled.
 - [ ] Re-run `wsp_autodoctor_probe.py --tags Cecilia 26B` (baseline/eval) and `wsp_loop_wringer.py` / `Wringer.py` to verify `H1` pass + thought separation with `enable_thinking=True` and `--max-tokens 2048`.
 - [ ] WSP AutoDoctor v2: Cecilia (scale=0.0, 4/6, Eff 84.4) and 26B (scale=0.75, 4/6, Eff 84.4) missed convergence targets (pass>=0.833, eff>=90.0; H1 & I2 still fail).
 - [ ] Commit staged `git rm Misc/609dd27a49f4.htm` (and optionally rewrite git history to purge commit `0a7eb40` if removing `SNlM0e` session token / `S06Grb` Gaia ID from repo history is desired).
