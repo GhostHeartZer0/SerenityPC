@@ -1,0 +1,17 @@
+requests
+psutil
+speechrecognition
+pyttsx3
+pystray
+Pillow
+fastapi
+uvicorn
+pydantic
+transformers
+sounddevice
+beautifulsoup4
+playwright
+chromadb
+cryptography>=49.0.0
+opencv-python
+nvidia-ml-py

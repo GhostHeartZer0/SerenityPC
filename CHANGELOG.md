@@ -1,5 +1,16 @@
 # Changelog
 
+## [2026-12-06] — Wave 1 PQC v2 Migration (`System/pqc_crypto.py`, Vault, Mail/Courier, Semantic Vault, UI)
+### Added & Changed
+- **`System/pqc_crypto.py` & `Docs/pqc_test_vectors.json`**: Ported PQC v2 module (byte-identical to `SerenityPC`) with `IdentityPublicV2`/`IdentityPrivateV2`, Hybrid KEM (`X25519+ML-KEM-768` -> `HKDF-SHA256`), Hybrid Sig (`Ed25519+ML-DSA-65`), `Argon2id` (`65536,3,4` / `32768,3,2`), `SERENITY_ENCZ_V2`, `SERENITY_SMP_V2`, `SERENITY_JSON_V2`, Windows DPAPI `pqc_v2:` secrets, SQLite `seal_column`/`unseal_column`, and `X-PQC-Sig-V2` HTTP auth helpers.
+- **`System/vault_manager.py`**: Ported `argon2id-v2-std` + `HMAC-SHA256` `verifier_v2`, `SERENITY_ENCZ_V2` (read-only V1), atomic v1 PBKDF2 -> v2 Argon2id migration on unlock, and DPAPI `pqc_v2:` `.env` storage key support.
+- **`System/history_oversight.py`**: Updated `BackupGuard` V2/V1 header check and `TrimProposalQueue` (`context_id="trim_pending_queue"`).
+- **`System/serenity_mail_courier.py`**: Ported `SerenityMailCrypto` v2 identities/hybrid sigs/`SERENITY_SMP_V2` (read-only V1 & `.bmb`), `CrossStateP2PTransport` `serenity-peer://v2/`, `SerenityMailboxVault` DPAPI-sealed SQLite columns, and `SerenityDevMCPClient` `X-PQC-Sig-V2` (preserving `Level2CourierAgent` persona/routing/influence).
+- **`System/semantic_vault.py`**: Ported DPAPI-sealed SQLite columns (`interaction_history`, `distilled_insights`) with legacy plaintext read compatibility (preserving `simmer()`).
+- **`System/tool_registry.py`, `System/serenity_p2p_ui_wiring.py`, `System/settings_tabs.py`, `System/settings_ui.py`**: Ported mailbox row unsealing and PQC v2 / Argon2id UI labels while preserving EnvM-specific autonomy/research code.
+- **`requirements.txt` & `Tools/pre_commit_secret_check.py`**: Populated `requirements.txt` (including `cryptography>=49.0.0`) and synced `BLOCKED_FILES` (`vault_state\.json`, `\.encz`, `\.p2p\.bak`, `\.dpapi$`).
+- **`System/tests/test_pqc_crypto_v2.py` & `System/tests/test_security_audit_v190.py`**: Ported PQC v2 test suite and updated invite v2 assertion (`49 passed, 1 warning in 14.52s`).
+
 ## [2026-12-06] — Security/Monitor Test Alignment & Repo Hygiene (`System/agentic_monitor.py`, `System/tests/test_security_audit_v190.py`, `.gitignore`)
 ### Fixed
 - **`System/tests/test_security_audit_v190.py`**: Aligned `connect_ex` assertion at line 89 with Wave 1's `errno.EACCES` return on blocked non-loopback addresses.
