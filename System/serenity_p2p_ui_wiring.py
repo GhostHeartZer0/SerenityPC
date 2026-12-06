@@ -769,7 +769,7 @@ def open_peer_pairing_dialog(parent_win: tk.Widget, app: Any, on_close=None) -> 
 
     tk.Label(
         my_lf,
-        text=f"Peer ID: {ident['peer_id']}   |   Ed25519/X25519 Fingerprint: {ident['fingerprint']}",
+        text=f"Peer ID: {ident['peer_id']}   |   PQC v2 (X25519+ML-KEM-768 / Ed25519+ML-DSA-65) FP: {ident.get('fp_v2') or ident['fingerprint']}",
         bg=THEME["bg_color"],
         fg=THEME["fg_color"],
         font=f_sm,
@@ -810,12 +810,12 @@ def open_peer_pairing_dialog(parent_win: tk.Widget, app: Any, on_close=None) -> 
         _regen_invite(False)
         dlg.clipboard_clear()
         dlg.clipboard_append(invite_var.get())
-        messagebox.showinfo("Copied", "Your signed 'serenity-peer://' Invite URI has been copied to the clipboard!", parent=dlg)
+        messagebox.showinfo("Copied", "Your signed 'serenity-peer://v2/' PQC Invite URI has been copied to the clipboard!", parent=dlg)
 
     tk.Button(my_lf, text="📋 Copy My Invite URI to Clipboard", command=_copy_invite, bg=THEME["widget_bg_color"], fg="#00ffcc", font=f_lbl).pack(anchor="w", pady=2)
 
     # Section 2: Accept Friend's Invite URI
-    pair_lf = tk.LabelFrame(dlg, text="2. Pair a Friend's Serenity Node (Paste 'serenity-peer://' URI)", bg=THEME["bg_color"], fg=THEME["electric_blue"], font=f_bold, padx=8, pady=6)
+    pair_lf = tk.LabelFrame(dlg, text="2. Pair a Friend's Serenity Node (Paste 'serenity-peer://v2/' URI)", bg=THEME["bg_color"], fg=THEME["electric_blue"], font=f_bold, padx=8, pady=6)
     pair_lf.pack(fill=tk.X, padx=10, pady=6)
 
     paste_var = tk.StringVar(value="")
@@ -840,7 +840,7 @@ def open_peer_pairing_dialog(parent_win: tk.Widget, app: Any, on_close=None) -> 
     def _do_pair():
         raw = paste_var.get().strip()
         if not raw:
-            messagebox.showwarning("Missing URI", "Paste a 'serenity-peer://' invite URI first.", parent=dlg)
+            messagebox.showwarning("Missing URI", "Paste a 'serenity-peer://v2/' invite URI first.", parent=dlg)
             return
         try:
             peer = courier.mailbox.register_peer_from_invite(raw)
@@ -913,7 +913,7 @@ def open_serenity_mailbox_dialog(parent_win: tk.Widget, app: Any, on_close=None)
                 rows = conn.execute(
                     "SELECT * FROM quarantine_sandbox WHERE status='quarantined' ORDER BY quarantined_at DESC LIMIT 50"
                 ).fetchall()
-                current_items = [dict(r) for r in rows]
+                current_items = [courier.mailbox.unseal_quarantine_row(dict(r)) for r in rows]
                 for r in current_items:
                     item_list.insert(
                         tk.END,
@@ -934,7 +934,7 @@ def open_serenity_mailbox_dialog(parent_win: tk.Widget, app: Any, on_close=None)
                     "SELECT * FROM mailbox_messages WHERE folder=? ORDER BY timestamp DESC LIMIT 50",
                     (folder,),
                 ).fetchall()
-                current_items = [dict(r) for r in rows]
+                current_items = [courier.mailbox.unseal_message_row(dict(r)) for r in rows]
                 for r in current_items:
                     item_list.insert(
                         tk.END,

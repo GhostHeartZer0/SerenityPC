@@ -41,7 +41,8 @@ except ImportError:
     )
 
 
-ENCZ_MAGIC = b"SERENITY_ENCZ_V1"
+ENCZ_MAGIC = b"SERENITY_ENCZ_V2"
+ENCZ_MAGICS = (b"SERENITY_ENCZ_V2", b"SERENITY_ENCZ_V1")
 VALID_SERENITY_MODES = ("off", "cecilia", "both", "user")
 
 
@@ -172,8 +173,9 @@ class BackupGuard:
                 return False, "Backup SHA-256 verification mismatch."
             if src_path.lower().endswith(".encz"):
                 with open(final_path, "rb") as chk:
-                    if not chk.read(len(ENCZ_MAGIC)).startswith(ENCZ_MAGIC):
-                        return False, "Encrypted backup failed SERENITY_ENCZ_V1 header check."
+                    hdr = chk.read(16)
+                    if not hdr.startswith(ENCZ_MAGICS):
+                        return False, "Encrypted backup failed SERENITY_ENCZ_V2/V1 header check."
             return True, final_path
         except Exception as err:
             return False, f"File backup failed: {err}"
@@ -534,7 +536,13 @@ class OversightController:
             raw_bytes = json.dumps({"pending": items, "updated_at": time.time()}, indent=2).encode("utf-8")
             target_path = self._encrypted_queue_path() if use_enc else self.queue_path
             os.makedirs(os.path.dirname(target_path), exist_ok=True)
-            out_bytes = vm.encrypt_data(zlib.compress(raw_bytes)) if use_enc else raw_bytes
+            if use_enc:
+                try:
+                    out_bytes = vm.encrypt_data(zlib.compress(raw_bytes), context_id="trim_pending_queue")
+                except TypeError:
+                    out_bytes = vm.encrypt_data(zlib.compress(raw_bytes))
+            else:
+                out_bytes = raw_bytes
             with self._io_lock:
                 tmp = f"{target_path}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}.tmp"
                 with open(tmp, "wb") as fp:
@@ -569,7 +577,12 @@ class OversightController:
             if use_enc and enc_path and os.path.isfile(enc_path):
                 with open(enc_path, "rb") as fp:
                     raw_enc = fp.read()
-                dec = vm.decrypt_data(raw_enc)
+                try:
+                    dec = vm.decrypt_data(raw_enc, context_id="trim_pending_queue")
+                except TypeError:
+                    dec = vm.decrypt_data(raw_enc)
+                except Exception:
+                    dec = vm.decrypt_data(raw_enc)
                 try:
                     from System.vault_manager import safe_zlib_decompress
                 except ImportError:
