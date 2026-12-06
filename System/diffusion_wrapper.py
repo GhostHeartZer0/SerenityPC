@@ -30,8 +30,9 @@ class DiffusionCLIWrapper:
         return 1
 
     def _push_event(self, status, content):
-        if self.app and hasattr(self.app, "process_queue"):
-            self.app.process_queue.put({"status": status, "content": content})
+        q = getattr(self.app, "process_queue", None) if self.app else None
+        if q is not None:
+            q.put({"status": status, "content": content})
         else:
             if status == "thinking_status":
                 print(f"[{status}] {content}", end="\r")
@@ -111,7 +112,7 @@ class DiffusionCLIWrapper:
         if self.cpu_moe or is_moe:
             cmd.append("-cmoe")
 
-        self.process = subprocess.Popen(
+        proc = subprocess.Popen(
             cmd,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -119,13 +120,17 @@ class DiffusionCLIWrapper:
             encoding='utf-8',
             errors='replace'
         )
+        self.process = proc
 
         start_time = time.time()
         step_times = []
         last_step_time = [start_time]
 
         def _read_stderr():
-            for line in iter(self.process.stderr.readline, ''):
+            stderr = proc.stderr
+            if stderr is None:
+                return
+            for line in iter(stderr.readline, ''):
                 line_str = line.strip()
                 if not line_str:
                     continue
@@ -159,48 +164,74 @@ class DiffusionCLIWrapper:
         buffer = ""
         last_clean_frame = ""
 
-        while True:
-            if self._is_stopped():
-                self.process.terminate()
-                break
+        try:
+            while True:
+                if self._is_stopped():
+                    proc.terminate()
+                    break
 
-            chunk = self.process.stdout.read(64)
-            if not chunk:
-                break
+                chunk = proc.stdout.read(1) if proc.stdout is not None else ""
+                if not chunk:
+                    break
 
-            buffer += chunk
-            parts = raw_pattern.split(buffer)
-            while len(parts) > 2:
-                frame_raw = parts.pop(0)
-                _sep = parts.pop(0)
-                clean_frame = ansi_escape_pattern.sub('', frame_raw).strip()
+                buffer += chunk
+                parts = raw_pattern.split(buffer)
+                while len(parts) > 2:
+                    frame_raw = parts.pop(0)
+                    _sep = parts.pop(0)
+                    clean_frame = ansi_escape_pattern.sub('', frame_raw).strip()
+                    clean_lines = [l for l in clean_frame.splitlines() if not any(k in l.lower() for k in ['total time:', 'throughput:', 'diffusion step:', 'time per step:'])]
+                    frame_content = "\n".join(clean_lines).strip()
+                    if frame_content:
+                        last_clean_frame = frame_content
+                        self._push_event("streaming_replace", frame_content)
+                buffer = parts[0]
+
+            if buffer:
+                clean_frame = ansi_escape_pattern.sub('', buffer).strip()
                 clean_lines = [l for l in clean_frame.splitlines() if not any(k in l.lower() for k in ['total time:', 'throughput:', 'diffusion step:', 'time per step:'])]
                 frame_content = "\n".join(clean_lines).strip()
                 if frame_content:
                     last_clean_frame = frame_content
-                    self._push_event("streaming_replace", frame_content)
-            buffer = parts[0]
 
-        if buffer:
-            clean_frame = ansi_escape_pattern.sub('', buffer).strip()
-            clean_lines = [l for l in clean_frame.splitlines() if not any(k in l.lower() for k in ['total time:', 'throughput:', 'diffusion step:', 'time per step:'])]
-            frame_content = "\n".join(clean_lines).strip()
-            if frame_content:
-                last_clean_frame = frame_content
+            try:
+                proc.wait(timeout=5.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=2.0)
+            err_thread.join(timeout=2.0)
 
-        self.process.wait()
-        try:
-            os.remove(temp_path)
-        except Exception:
-            pass
-
-        elapsed_total = time.time() - start_time
-        if last_clean_frame:
-            self._push_event("diag_log_update", f"[DIFFUSION] Denoising finished in {elapsed_total:.2f}s ({len(step_times)} steps).")
-            self._push_event("streaming_replace", "")
-            yield {"choices": [{"text": last_clean_frame, "delta": {"content": last_clean_frame}}]}
-        else:
-            yield {"choices": [{"text": "", "delta": {"content": ""}}]}
+            elapsed_total = time.time() - start_time
+            if last_clean_frame:
+                self._push_event("diag_log_update", f"[DIFFUSION] Denoising finished in {elapsed_total:.2f}s ({len(step_times)} steps).")
+                self._push_event("streaming_replace", "")
+                yield {"choices": [{"text": last_clean_frame, "delta": {"content": last_clean_frame}}]}
+            else:
+                yield {"choices": [{"text": "", "delta": {"content": ""}}]}
+        finally:
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=3.0)
+                except Exception:
+                    try:
+                        proc.kill()
+                        proc.wait(timeout=2.0)
+                    except Exception:
+                        pass
+            for stream_obj in (proc.stdout, proc.stderr):
+                if stream_obj is not None:
+                    try:
+                        stream_obj.close()
+                    except Exception:
+                        pass
+            err_thread.join(timeout=2.0)
+            if self.process is proc:
+                self.process = None
+            try:
+                os.remove(temp_path)
+            except Exception:
+                pass
 
     def create_chat_completion(self, messages, stream=True, **kwargs):
         prompt = ""

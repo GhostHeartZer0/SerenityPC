@@ -72,36 +72,42 @@ class AgenticMonitor:
             self.workspace_dir, "benchmarks", "wringer", "custom_test_banks"
         )
         self.poll_interval_sec = max(2.0, float(poll_interval_sec))
+        self._state_lock = threading.Lock()
         self.running = False
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self.last_report: Optional[Dict[str, Any]] = None
         self.history: List[Dict[str, Any]] = []
+        self._bank_cache: Dict[str, Tuple[int, int, bool]] = {}
 
     def start(self) -> bool:
         """Starts the periodic background monitor thread."""
-        if self.running and self._thread and self._thread.is_alive():
-            return False
-        self._stop_event.clear()
-        self.running = True
-        self._thread = threading.Thread(target=self._run_loop, daemon=True)
-        self._thread.start()
-        return True
+        with self._state_lock:
+            if self.running and self._thread and self._thread.is_alive():
+                return False
+            self._stop_event.set()
+            stop_ev = threading.Event()
+            self._stop_event = stop_ev
+            self.running = True
+            self._thread = threading.Thread(target=self._run_loop, args=(stop_ev,), daemon=True)
+            self._thread.start()
+            return True
 
     def stop(self) -> bool:
         """Signals the background monitor thread to stop."""
-        was_running = self.running
-        self.running = False
-        self._stop_event.set()
-        return was_running
+        with self._state_lock:
+            was_running = self.running
+            self.running = False
+            self._stop_event.set()
+            return was_running
 
-    def _run_loop(self) -> None:
-        while self.running and not self._stop_event.is_set():
+    def _run_loop(self, stop_event: threading.Event) -> None:
+        while not stop_event.is_set():
             try:
                 self.scan_once()
             except Exception:
                 pass
-            self._stop_event.wait(self.poll_interval_sec)
+            stop_event.wait(self.poll_interval_sec)
 
     def scan_once(self) -> Dict[str, Any]:
         """Performs a synchronous health & asset scan and records the report."""
@@ -116,8 +122,11 @@ class AgenticMonitor:
             err_log = os.path.join(self.workspace_dir, "System", "error_log.txt")
         if err_log and os.path.isfile(err_log):
             try:
-                with open(err_log, "r", encoding="utf-8", errors="replace") as f:
-                    tail = f.read()[-16000:]
+                with open(err_log, "rb") as f:
+                    f.seek(0, os.SEEK_END)
+                    size = f.tell()
+                    f.seek(max(0, size - 16000), os.SEEK_SET)
+                    tail = f.read().decode("utf-8", errors="replace")
                 err_count = tail.count("Traceback (most recent call last):")
             except OSError:
                 pass
@@ -130,6 +139,16 @@ class AgenticMonitor:
                     continue
                 fp = os.path.join(self.custom_banks_dir, fn)
                 try:
+                    st = os.stat(fp)
+                    sig = (st.st_mtime_ns, st.st_size)
+                    with self._state_lock:
+                        cached = self._bank_cache.get(fp)
+                    if cached and cached[0] == sig[0] and cached[1] == sig[1]:
+                        if cached[2]:
+                            valid_banks.append(fn)
+                        else:
+                            corrupt_banks.append(fn)
+                        continue
                     with open(fp, "r", encoding="utf-8") as f:
                         data = json.load(f)
                     items: List[Any] = []
@@ -140,20 +159,27 @@ class AgenticMonitor:
                             for k, v in data.items():
                                 if re.match(r"^lvl\d+$", str(k)) and isinstance(v, list):
                                     items.extend(v)
+                            if not items:
+                                for v in data.values():
+                                    if isinstance(v, list) and any(isinstance(q, dict) and ("prompt" in q or "question" in q) for q in v):
+                                        items.extend(v)
                     elif isinstance(data, list):
                         items = data
                     if not items:
-                        corrupt_banks.append(fn)
-                        continue
-                    bad_q = any(
-                        not is_text_readable(str(q.get("prompt") or q.get("question") or ""))
-                        for q in items[:40]
-                        if isinstance(q, dict)
-                    )
-                    if bad_q:
-                        corrupt_banks.append(fn)
+                        is_valid = False
                     else:
+                        bad_q = any(
+                            not is_text_readable(str(q.get("prompt") or q.get("question") or ""))
+                            for q in items[:40]
+                            if isinstance(q, dict)
+                        )
+                        is_valid = not bad_q
+                    with self._state_lock:
+                        self._bank_cache[fp] = (sig[0], sig[1], is_valid)
+                    if is_valid:
                         valid_banks.append(fn)
+                    else:
+                        corrupt_banks.append(fn)
                 except Exception:
                     corrupt_banks.append(fn)
 
@@ -175,16 +201,18 @@ class AgenticMonitor:
             f"Valid Banks: {len(valid_banks)}, Corrupt Banks: {len(corrupt_banks)} | "
             f"Recent Tracebacks: {err_count}"
         )
-        self.last_report = report
-        self.history.append(report)
-        if len(self.history) > 50:
-            self.history = self.history[-50:]
+        with self._state_lock:
+            self.last_report = report
+            self.history.append(report)
+            if len(self.history) > 50:
+                self.history = self.history[-50:]
         return report
 
     def status(self) -> Dict[str, Any]:
         """Returns current monitor daemon state and latest scan summary."""
-        return {
-            "running": self.running,
-            "checks_count": len(self.history),
-            "last_report": self.last_report,
-        }
+        with self._state_lock:
+            return {
+                "running": self.running,
+                "checks_count": len(self.history),
+                "last_report": self.last_report,
+            }

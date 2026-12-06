@@ -55,7 +55,17 @@ class TriAttentionScorer:
             score = self._trig_score(i, total)
             
             # Semantic weight: Penalize 'hollow' short AI acknowledgments
-            content = msg.get("content", "")
+            raw_content = msg.get("content")
+            if raw_content is None:
+                content = ""
+            elif isinstance(raw_content, list):
+                content = " ".join(
+                    part.get("text", "") if isinstance(part, dict) else str(part)
+                    for part in raw_content
+                    if part is not None
+                )
+            else:
+                content = str(raw_content)
             if msg.get("role") == "assistant" and len(content) < 50:
                 score *= 0.5
                 

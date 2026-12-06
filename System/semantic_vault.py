@@ -34,6 +34,8 @@ class SemanticVault:
     def _get_connection(self):
         conn = sqlite3.connect(self.db_path, timeout=10.0)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=5000")
         try:
             yield conn
         finally:
@@ -123,6 +125,45 @@ class SemanticVault:
         "i cannot fulfill",
     )
 
+    def _store_insight_with_cursor(
+        self,
+        cursor: sqlite3.Cursor,
+        insight: str,
+        emotional_shift: Optional[Dict[str, Any]] = None,
+        world_delta: Optional[Dict[str, Any]] = None,
+        concept_family: str = "general",
+        importance_weight: float = 1.0,
+        dominance_weight: float = 0.8
+    ) -> int:
+        """Persists a distilled DMN essence node using an existing cursor."""
+        clean_insight = str(insight or "").strip()
+        if len(clean_insight) < 10:
+            return -1
+        low_insight = clean_insight.lower()
+        if any(pat in low_insight for pat in self.SLOP_PATTERNS):
+            return -1
+        last_row = cursor.execute(
+            "SELECT insight FROM distilled_insights ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        if last_row and str(last_row[0] or "").strip().lower() == low_insight:
+            return -1
+        cursor.execute("""
+            INSERT INTO distilled_insights (
+                insight, emotional_shift, world_delta, concept_family,
+                importance_weight, dominance_weight, timestamp
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, (
+            clean_insight,
+            json.dumps(emotional_shift or {}),
+            json.dumps(world_delta or {}),
+            concept_family,
+            float(importance_weight),
+            float(dominance_weight),
+            int(time.time() * 1000)
+        ))
+        return cursor.lastrowid
+
     def store_insight(
         self,
         insight: str,
@@ -133,36 +174,20 @@ class SemanticVault:
         dominance_weight: float = 0.8
     ) -> int:
         """Persists a distilled DMN essence node into the long-term vault."""
-        clean_insight = str(insight or "").strip()
-        if len(clean_insight) < 10:
-            return -1
-        low_insight = clean_insight.lower()
-        if any(pat in low_insight for pat in self.SLOP_PATTERNS):
-            return -1
         with self._get_connection() as conn:
             cursor = conn.cursor()
-            last_row = cursor.execute(
-                "SELECT insight FROM distilled_insights ORDER BY id DESC LIMIT 1"
-            ).fetchone()
-            if last_row and str(last_row[0] or "").strip().lower() == low_insight:
-                return -1
-            cursor.execute("""
-                INSERT INTO distilled_insights (
-                    insight, emotional_shift, world_delta, concept_family,
-                    importance_weight, dominance_weight, timestamp
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-            """, (
-                clean_insight,
-                json.dumps(emotional_shift or {}),
-                json.dumps(world_delta or {}),
-                concept_family,
-                float(importance_weight),
-                float(dominance_weight),
-                int(time.time() * 1000)
-            ))
-            conn.commit()
-            return cursor.lastrowid
+            row_id = self._store_insight_with_cursor(
+                cursor,
+                insight=insight,
+                emotional_shift=emotional_shift,
+                world_delta=world_delta,
+                concept_family=concept_family,
+                importance_weight=importance_weight,
+                dominance_weight=dominance_weight,
+            )
+            if row_id != -1:
+                conn.commit()
+            return row_id
 
     def get_recent_grounding(self, limit: int = 6) -> List[Dict[str, Any]]:
         """Retrieves most recent distilled worldview anchors for cognitive grounding."""
@@ -300,8 +325,8 @@ class SemanticVault:
 
             distilled_count = 0
             for row in unsimmered:
-                u_in = self.trim_fluff(row["user_input"].strip())
-                resp = self.trim_fluff(row["final_response"].strip())
+                u_in = self.trim_fluff((row["user_input"] or "").strip())
+                resp = self.trim_fluff((row["final_response"] or "").strip())
                 t_stream = row["thought_stream"] or ""
 
                 if model_distill_func:
@@ -309,7 +334,8 @@ class SemanticVault:
                         insight_txt = model_distill_func(u_in, resp, t_stream)
                         if insight_txt:
                             family, dom = self.suggest_concept_family(insight_txt)
-                            self.store_insight(
+                            self._store_insight_with_cursor(
+                                cursor,
                                 insight=insight_txt,
                                 concept_family=family,
                                 dominance_weight=max(0.8, dom)
@@ -322,7 +348,8 @@ class SemanticVault:
                     insight_candidate = self._heuristic_extract_essence(u_in, resp, t_stream)
                     if insight_candidate:
                         family, dom = self.suggest_concept_family(insight_candidate)
-                        self.store_insight(
+                        self._store_insight_with_cursor(
+                            cursor,
                             insight=insight_candidate,
                             concept_family=family,
                             dominance_weight=dom

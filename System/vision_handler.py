@@ -4,10 +4,16 @@ except ImportError:
     cv2 = None
 import base64
 import os
+import re
 import glob
 import math
 import tempfile
+import threading
 import numpy as np
+try:
+    import torch
+except ImportError:
+    torch = None
 try:
     import psutil
 except ImportError:
@@ -31,6 +37,11 @@ except ImportError:
 class VisionHandler:
     """Handles multimodal query formulation and context injection for Serenity."""
     SUB_CHUNK_SIZE = 8
+    _thread_local = threading.local()
+
+    @staticmethod
+    def get_last_cleaned_tags():
+        return list(getattr(VisionHandler._thread_local, "last_cleaned_tags", []))
 
     def __init__(self, model_path=None):
         self.model_path = model_path
@@ -41,6 +52,11 @@ class VisionHandler:
         # 1. REQUIRE self.llm to be None
         if self.llm is not None:
             print("[APEX] Bouncer: LLM detected. Executing disposal...")
+            if hasattr(self.llm, "close"):
+                try:
+                    self.llm.close()
+                except Exception:
+                    pass
             del self.llm
             self.llm = None
             
@@ -54,7 +70,11 @@ class VisionHandler:
         
         print(f"[APEX] Initialization starting for {layers} layers...")
 
-        
+        if Llama is None:
+            raise RuntimeError("llama_cpp.Llama is not installed.")
+        if not self.model_path or not isinstance(self.model_path, str):
+            raise ValueError("VisionHandler.model_path must be a non-empty path.")
+
         # [VRAM SCOUT] Reserved for dynamic 1.5GB landing zone
         params = getattr(self, 'params', {}).copy()
         use_flash = params.pop('flash_attn', True) # KW_ARGS COLLISION FIX
@@ -84,45 +104,61 @@ class VisionHandler:
         
         # 1. Kill the object
         if self.llm:
+            if hasattr(self.llm, "close"):
+                try:
+                    self.llm.close()
+                except Exception:
+                    pass
             del self.llm
             self.llm = None
         
         # 2. Force System & GPU to breathe
         import gc
         import time
+        nvml_initialized = False
+        nvidia_ml = None
+        handle = None
         try:
             import pynvml as nvidia_ml
             nvidia_ml.nvmlInit()
+            nvml_initialized = True
             handle = nvidia_ml.nvmlDeviceGetHandleByIndex(0)
-        except:
+        except Exception:
             handle = None
 
         start_wait = time.time()
-        while True:
-            gc.collect()
-            
-            # 3. VERIFICATION GATE: Confirm 2.2GB floor (Allow OS/Display overhead)
-            # A 6GB card usually idles at 1.5GB - 1.8GB on Windows with dual displays.
-            if handle:
+        try:
+            while True:
+                gc.collect()
+                
+                # 3. VERIFICATION GATE: Confirm 2.2GB floor (Allow OS/Display overhead)
+                # A 6GB card usually idles at 1.5GB - 1.8GB on Windows with dual displays.
+                if handle:
+                    try:
+                        mem = nvidia_ml.nvmlDeviceGetMemoryInfo(handle)
+                        used_mb = mem.used / (1024**2)
+                        print(f"[APEX] VRAM Monitor: {used_mb:.0f}MB / 2200MB threshold.")
+                        if used_mb < 2200:
+                            break
+                    except Exception:
+                        break # Safety escape if NVML fails
+                else:
+                    time.sleep(2.0) # Fallback breathing room
+                    break
+
+                # Hard timeout to prevent "Lockout"
+                if time.time() - start_wait > 10.0:
+                    print("[APEX] Bouncer: VRAM clearing timed out. Proceeding with caution...")
+                    break
+
+                print("[APEX] Waiting for PCIe 'Ghosting' to settle...")
+                time.sleep(1.0)
+        finally:
+            if nvml_initialized and nvidia_ml is not None:
                 try:
-                    mem = nvidia_ml.nvmlDeviceGetMemoryInfo(handle)
-                    used_mb = mem.used / (1024**2)
-                    print(f"[APEX] VRAM Monitor: {used_mb:.0f}MB / 2200MB threshold.")
-                    if used_mb < 2200:
-                        break
-                except:
-                    break # Safety escape if NVML fails
-            else:
-                time.sleep(2.0) # Fallback breathing room
-                break
-
-            # Hard timeout to prevent "Lockout"
-            if time.time() - start_wait > 10.0:
-                print("[APEX] Bouncer: VRAM clearing timed out. Proceeding with caution...")
-                break
-
-            print("[APEX] Waiting for PCIe 'Ghosting' to settle...")
-            time.sleep(1.0) 
+                    nvidia_ml.nvmlShutdown()
+                except Exception:
+                    pass 
         
         # FINAL BREATH after verify loop
         time.sleep(3.0)
@@ -133,10 +169,13 @@ class VisionHandler:
     @staticmethod
     def _check_hardware_guards():
         """Monitor VRAM and PCIe power draw for safety."""
+        nvml_initialized = False
+        nvidia_ml = None
         try:
             import pynvml as nvidia_ml
             import time
             nvidia_ml.nvmlInit()
+            nvml_initialized = True
             handle = nvidia_ml.nvmlDeviceGetHandleByIndex(0)
             
             # --- 1. BUS SATURATION GUARD (The 75W Limit) ---
@@ -154,70 +193,75 @@ class VisionHandler:
             used_mb = mem.used / (1024**2)
             if used_mb > 4800:
                 print(f"[APEX] Landing Zone Saturated: {used_mb:.0f}MB > 4800MB. Evacuation required.")
-        except: pass
+        except Exception:
+            pass
+        finally:
+            if nvml_initialized and nvidia_ml is not None:
+                try:
+                    nvidia_ml.nvmlShutdown()
+                except Exception:
+                    pass
 
     @staticmethod
     def get_chunked_frames(video_path, chunk_size=5):
         """
         Apex Strategic Staging:
-        1. Fully decodes video into a NumPy array in System DRAM (GB-Scale Buffer).
+        1. Streams video frames in bounded chunk_size bursts (avoiding holding all raw frames in RAM).
         2. Yields bursts with PCIe bus hygiene.
         """
-        import numpy as np
+        if cv2 is None:
+            return
+        import gc
         import time
         video = cv2.VideoCapture(video_path, cv2.CAP_FFMPEG)
-        original_fps = video.get(cv2.CAP_PROP_FPS)
-        if original_fps <= 0:
+        try:
+            original_fps = video.get(cv2.CAP_PROP_FPS)
+            if original_fps <= 0:
+                return
+
+            frame_step = max(int(original_fps / 5.0), 1)
+            print(f"[APEX] DRAM PRE-PROCESSING: Streaming {os.path.basename(video_path)} in chunks of {chunk_size}...")
+            if HardwareProfile: HardwareProfile.pin_to_e_cores() # Decoding on E-Cores
+
+            target_res = (854, 480)
+            burst = []
+            count = 0
+
+            def _encode_burst(frames_batch):
+                VisionHandler._check_hardware_guards()
+                prep_start = time.time()
+                b64_burst = []
+                for frm in frames_batch:
+                    _, buffer = cv2.imencode(".jpg", frm, [cv2.IMWRITE_JPEG_QUALITY, 75])
+                    b64_burst.append(base64.b64encode(buffer).decode("utf-8"))
+                prep_ms = (time.time() - prep_start) * 1000
+                print(f"[APEX] Swap Jig Prep Latency: {prep_ms:.1f}ms (Bus/CPU)")
+                return b64_burst
+
+            while True:
+                success, frame = video.read()
+                if not success:
+                    break
+
+                if count % frame_step == 0:
+                    resized = cv2.resize(frame, target_res, interpolation=cv2.INTER_AREA)
+                    burst.append(resized)
+                    if len(burst) >= chunk_size:
+                        yield _encode_burst(burst)
+                        burst.clear()
+                        gc.collect()
+                        if torch is not None and torch.cuda.is_available():
+                            torch.cuda.empty_cache()
+                count += 1
+
+            if burst:
+                yield _encode_burst(burst)
+                burst.clear()
+                gc.collect()
+                if torch is not None and torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+        finally:
             video.release()
-            return
-
-        frame_step = max(int(original_fps / 5.0), 1)
-        
-        # --- DRAM PRE-PROCESSING (The GB-Scale NumPy Landing Dock) ---
-        print(f"[APEX] DRAM PRE-PROCESSING: Buffering {os.path.basename(video_path)} to System RAM...")
-        if HardwareProfile: HardwareProfile.pin_to_e_cores() # Decoding on E-Cores
-        
-        raw_frames = []
-        count = 0
-        while True:
-            success, frame = video.read()
-            if not success: break
-                
-            if count % frame_step == 0:
-                # 480p Shift Tactical Scaling
-                target_res = (854, 480)
-                resized = cv2.resize(frame, target_res, interpolation=cv2.INTER_AREA)
-                raw_frames.append(resized)
-            count += 1
-        video.release()
-        
-        if not raw_frames: return
-
-        # MISSION: Land payload in a NumPy array buffer
-        dram_buffer = np.stack(raw_frames, axis=0) 
-        print(f"[APEX] DRAM Staging Complete: {len(dram_buffer)} frames buffered in System RAM ({dram_buffer.nbytes/1024**2:.1f} MB).")
-
-        # Yield in bursts
-        current_res = (1280, 720)
-        for i in range(0, len(dram_buffer), chunk_size):
-            VisionHandler._check_hardware_guards()
-            burst = dram_buffer[i : i + chunk_size]
-            
-            # Convert NumPy burst to B64 for llama-cpp-python injection
-            prep_start = time.time()
-            b64_burst = []
-            for frame in burst:
-                _, buffer = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
-                b64_burst.append(base64.b64encode(buffer).decode("utf-8"))
-            prep_ms = (time.time() - prep_start) * 1000
-            print(f"[APEX] Swap Jig Prep Latency: {prep_ms:.1f}ms (Bus/CPU)")
-            
-            yield b64_burst
-            
-            import gc
-            gc.collect()
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
     
     # Prompt for standard 'Send' button (Phase 1: Silent Scout)
     SILENT_SCOUT_UNIVERSAL_PROMPT = (
@@ -532,7 +576,7 @@ class VisionHandler:
         # Get duration
         try:
             cmd = ['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', audio_path]
-            duration_str = subprocess.check_output(cmd).decode('utf-8').strip()
+            duration_str = subprocess.check_output(cmd, timeout=30).decode('utf-8').strip()
             duration = float(duration_str)
         except Exception:
             duration = chunk_length_s 
@@ -543,12 +587,13 @@ class VisionHandler:
         
         for i in range(num_chunks):
             start_time = i * chunk_length_s
-            temp_wav = os.path.join(tempfile.gettempdir(), f"serenity_audio_chunk_{i}.wav")
+            fd, temp_wav = tempfile.mkstemp(prefix=f"serenity_audio_chunk_{i}_", suffix=".wav")
+            os.close(fd)
             
             # Create a 16kHz mono WAV chunk (standard for ASR)
             cmd = ['ffmpeg', '-y', '-i', audio_path, '-ss', str(start_time), '-t', str(chunk_length_s), '-ar', '16000', '-ac', '1', temp_wav]
             try:
-                subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+                subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=60)
                 with open(temp_wav, "rb") as f:
                     b64 = base64.b64encode(f.read()).decode("utf-8")
                 chunks.append(b64)
@@ -605,7 +650,8 @@ class VisionHandler:
         Dynamically samples frames at the target rate (default 1 fps) up to 60 seconds limit.
         Scale resolution up to 1024px for budget >= 1120 or zoom mode, plus optional 2x center crop zoom.
         """
-        import cv2
+        if cv2 is None:
+            return []
         import base64
         import numpy as np
 
@@ -614,46 +660,87 @@ class VisionHandler:
             jpeg_quality = max(jpeg_quality, 92)
 
         video = cv2.VideoCapture(video_path)
-        total_frames = int(video.get(cv2.CAP_PROP_FRAME_COUNT))
-        fps = video.get(cv2.CAP_PROP_FPS)
-
-        if total_frames <= 0 or fps <= 0:
-            video.release()
-            return []
-
-        step = max(1, int(round(fps / target_fps)))
         sampled = []
-        count = 0
-        while True:
-            success, frame = video.read()
-            if not success:
-                break
-            if count % step == 0:
-                h, w = frame.shape[:2]
-                resized_frame = frame
-                if max(h, w) > max_dim:
-                    scale = max_dim / max(h, w)
-                    resized_frame = cv2.resize(frame, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
-                _, buffer = cv2.imencode(".jpg", resized_frame, [cv2.IMWRITE_JPEG_QUALITY, jpeg_quality])
-                sampled.append(base64.b64encode(buffer).decode("utf-8"))
+        try:
+            total_frames = int(video.get(cv2.CAP_PROP_FRAME_COUNT))
+            fps = video.get(cv2.CAP_PROP_FPS)
 
-                if zoom:
-                    # Append 2x center zoom crop for extreme detail resolution
-                    ch, cw = h // 4, w // 4
-                    crop = frame[ch:h-ch, cw:w-cw]
-                    if crop.shape[0] > 0 and crop.shape[1] > 0:
-                        ch_h, ch_w = crop.shape[:2]
-                        if max(ch_h, ch_w) > max_dim:
-                            scale = max_dim / max(ch_h, ch_w)
-                            crop = cv2.resize(crop, (int(ch_w * scale), int(ch_h * scale)), interpolation=cv2.INTER_AREA)
-                        _, crop_buf = cv2.imencode(".jpg", crop, [cv2.IMWRITE_JPEG_QUALITY, jpeg_quality])
-                        sampled.append(base64.b64encode(crop_buf).decode("utf-8"))
+            if total_frames <= 0 or fps <= 0:
+                return []
 
-                if len(sampled) >= 60:  # Max 60 frames limit per Gemma 4 spec
+            step = max(1, int(round(fps / target_fps)))
+            count = 0
+            while True:
+                success, frame = video.read()
+                if not success:
                     break
-            count += 1
-        video.release()
+                if count % step == 0:
+                    h, w = frame.shape[:2]
+                    resized_frame = frame
+                    if max(h, w) > max_dim:
+                        scale = max_dim / max(h, w)
+                        resized_frame = cv2.resize(frame, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
+                    _, buffer = cv2.imencode(".jpg", resized_frame, [cv2.IMWRITE_JPEG_QUALITY, jpeg_quality])
+                    sampled.append(base64.b64encode(buffer).decode("utf-8"))
+
+                    if zoom:
+                        # Append 2x center zoom crop for extreme detail resolution
+                        ch, cw = h // 4, w // 4
+                        crop = frame[ch:h-ch, cw:w-cw]
+                        if crop.shape[0] > 0 and crop.shape[1] > 0:
+                            ch_h, ch_w = crop.shape[:2]
+                            if max(ch_h, ch_w) > max_dim:
+                                scale = max_dim / max(ch_h, ch_w)
+                                crop = cv2.resize(crop, (int(ch_w * scale), int(ch_h * scale)), interpolation=cv2.INTER_AREA)
+                            _, crop_buf = cv2.imencode(".jpg", crop, [cv2.IMWRITE_JPEG_QUALITY, jpeg_quality])
+                            sampled.append(base64.b64encode(crop_buf).decode("utf-8"))
+
+                    if len(sampled) >= 60:  # Max 60 frames limit per Gemma 4 spec
+                        break
+                count += 1
+        finally:
+            video.release()
         return sampled
+
+    _CLOSER_RES = tuple(re.compile(p, re.IGNORECASE) for p in (
+        r'<\/think>', r'<\/thought>', r'<\/\|think\|>', r'<\|im_end\|>', r'<\|im_end>',
+        r'<\|channel>text', r'<\|channel>assistant', r'<\|channel\|>final', r'<\|channel\|>text', r'<\|channel\|>assistant',
+        r'<channel\|>', r'<\/channel\|>', r'\[\/DRAFT\]',
+        r'\[\/thinking\]', r'\[\/thought\]', r'\[\/reasoning\]',
+        r'[\u27e7⟧]\s*<\/think>', r'[\u27e7⟧]',
+        r'<\|eom\|>', r'<\|start\|>assistant\s+to=user(?:<\|message\|>)?', r'to=user<\|message\|>',
+        r'\n(?:Final Output|Final Polish|Grandmaster Verdict|Final Answer|Execution complete)[\s:]+'
+    ))
+    _REMAINING_THOUGHT_RE = re.compile(
+        r'<think>|<thought>|\[DRAFT\]|\[thinking\]|\[thought\]|\[reasoning\]|<\|channel>thought|<channel\s*\|?>|<\|channel\|?>analysis|<\|channel\|?>thought|<\|channel\|?>reasoning|<\|think\|>|<\|im_start\|?>thought|to=self|here\'s a thinking process|here is a thinking process|[\u27e6⟦]',
+        re.IGNORECASE,
+    )
+    _HAS_THOUGHT_OPENERS_RE = re.compile(
+        r'<think>|<thought>|\[DRAFT\]|\[thinking\]|\[thought\]|\[reasoning\]|<\|channel>thought|<channel\s*\|?>|<\|channel\|?>analysis|<\|channel\|?>thought|<\|channel\|?>reasoning|<\|think\|>|<\|im_start\|?>thought|to=self|^thought\s+|here\'s a thinking process|here is a thinking process|[\u27e6⟦]',
+        re.IGNORECASE,
+    )
+    _TAG_CLEAN_RE = re.compile(
+        r'(?i)<think>|<thought>|\[DRAFT\]|\[thinking\]|\[thought\]|\[reasoning\]|\[THOUGHT\]|\[\/THOUGHT\]|'
+        r'<\|channel>thought|<channel\|thought>|<\|channel\|?>analysis|<\|channel\|?>thought|<\|channel\|?>reasoning|'
+        r'<\|channel\|?>final|<\|channel\|?>text|<\|channel\|?>assistant|<channel\s*\|?>|'
+        r'<\/think>|<\/thought>|<\/\|think\|>|<\/\|thought\|>|<\|think\|>|<\|thought\|>|<\/\|thought>|'
+        r'<\|im_start\|?>thought|<\|im_end\|?>|\[\/DRAFT\]|\[\/thinking\]|\[\/thought\]|\[\/reasoning\]|'
+        r'<\|channel>text|<\|channel>assistant|<channel\|>|<\/channel\|>|'
+        r'<\/?(?:tool_call|tool_response|tools|function_calls?|function|param(?:eter)?|arg_key|arg_value)[^>]*>|'
+        r'<\|tool_call>|<tool_call\|>|<\|tool_response>|<tool_response\|>|<\|tool>|<tool\|>|<ctrl42>|<\/ctrl42>|<\|?turn\|?>|'
+        r'<\|start\|>assistant\s+to=user(?:<\|message\|>)?|<\|start\|>assistant\s+to=self(?:<\|message\|>)?|'
+        r'to=self<\|message\|>|to=user<\|message\|>|<\|message\|>|<\|start\|>|<\|end\|>|<\|eom\|>|<\|eot\|>|'
+        r'<｜(?:start|end)▁of▁sentence｜>|<\|(?:Bot|User|System|Tool)\|>[ \t]*|'
+        r'<\|(?:system|user|assistant|tool)\|>[ \t]*|'
+        r'\[TOOL_CALLS\]|'
+        r'[\u27e6\u27e7⟦⟧]|here\'s a thinking process:?|here is a thinking process:?'
+    )
+    _TOOL_BLOCK_CLEAN_RE = re.compile(
+        r'(?i)<(?:tool_call|function_calls?|tools|functions)[\s\S]*?(?:<\/(?:tool_call|function_calls?|tools|functions)>|$)|\[TOOL_CALLS\][\s\S]*?(?=\n\n|$)|<function=[\w_]+>[\s\S]*?(?:<\/function>|$)'
+    )
+    _LEAD_THOUGHT_RE = re.compile(r'(?i)^thought\s+')
+    _NEWLINE_MULTI_RE = re.compile(r'(?<![a-zA-Z0-9_:\\/])(?:/n)+(?![a-z][a-z0-9_]*)')
+    _NEWLINE_SINGLE_RE = re.compile(r'(?<![a-zA-Z0-9_:\\])/n(?![a-zA-Z0-9_/])')
 
     @staticmethod
     def split_thoughts_and_answer(raw_output: str):
@@ -661,22 +748,12 @@ class VisionHandler:
         Splits internal reasoning/thinking tags from the actual response text.
         Guarantees thoughts do not leak into final answer buffers.
         """
-        import re
         if not raw_output:
             return "", ""
 
-        closers = [
-            r'<\/think>', r'<\/thought>', r'<\/\|think\|>', r'<\|im_end\|>', r'<\|im_end>',
-            r'<\|channel>text', r'<\|channel>assistant', r'<\|channel\|>final', r'<\|channel\|>text', r'<\|channel\|>assistant',
-            r'<channel\|>', r'<\/channel\|>', r'\[\/DRAFT\]',
-            r'\[\/thinking\]', r'\[\/thought\]', r'\[\/reasoning\]',
-            r'[\u27e7⟧]\s*<\/think>', r'[\u27e7⟧]',
-            r'<\|eom\|>', r'<\|start\|>assistant\s+to=user(?:<\|message\|>)?', r'to=user<\|message\|>',
-            r'(?i)\n(?:Final Output|Final Polish|Grandmaster Verdict|Final Answer|Execution complete)[\s:]+'
-        ]
         all_splits = []
-        for tag_pattern in closers:
-            for m in re.finditer(tag_pattern, raw_output, re.IGNORECASE):
+        for tag_re in VisionHandler._CLOSER_RES:
+            for m in tag_re.finditer(raw_output):
                 all_splits.append(m.end())
 
         t_lower = raw_output.lower().strip()
@@ -698,7 +775,7 @@ class VisionHandler:
         if all_splits:
             for split in all_splits:
                 remaining = raw_output[split:].strip()
-                if re.search(r'<think>|<thought>|\[DRAFT\]|\[thinking\]|\[thought\]|\[reasoning\]|<\|channel>thought|<channel\s*\|?>|<\|channel\|?>analysis|<\|channel\|?>thought|<\|channel\|?>reasoning|<\|think\|>|<\|im_start\|?>thought|to=self|here\'s a thinking process|here is a thinking process|[\u27e6⟦]', remaining, re.IGNORECASE):
+                if VisionHandler._REMAINING_THOUGHT_RE.search(remaining):
                     continue
                 best_split = split
                 break
@@ -709,7 +786,7 @@ class VisionHandler:
             think_log = raw_output[:best_split].strip()
             final_answer = raw_output[best_split:].strip()
         else:
-            has_thought_openers = bool(re.search(r'<think>|<thought>|\[DRAFT\]|\[thinking\]|\[thought\]|\[reasoning\]|<\|channel>thought|<channel\s*\|?>|<\|channel\|?>analysis|<\|channel\|?>thought|<\|channel\|?>reasoning|<\|think\|>|<\|im_start\|?>thought|to=self|^thought\s+|here\'s a thinking process|here is a thinking process|[\u27e6⟦]', raw_output, re.IGNORECASE))
+            has_thought_openers = bool(VisionHandler._HAS_THOUGHT_OPENERS_RE.search(raw_output))
             if has_thought_openers or is_opener:
                 think_log = raw_output
                 final_answer = ""
@@ -717,43 +794,26 @@ class VisionHandler:
                 think_log = ""
                 final_answer = raw_output.strip()
 
-        tag_clean_pattern = (
-            r'(?i)<think>|<thought>|\[DRAFT\]|\[thinking\]|\[thought\]|\[reasoning\]|\[THOUGHT\]|\[\/THOUGHT\]|'
-            r'<\|channel>thought|<channel\|thought>|<\|channel\|?>analysis|<\|channel\|?>thought|<\|channel\|?>reasoning|'
-            r'<\|channel\|?>final|<\|channel\|?>text|<\|channel\|?>assistant|<channel\s*\|?>|'
-            r'<\/think>|<\/thought>|<\/\|think\|>|<\/\|thought\|>|<\|think\|>|<\|thought\|>|<\/\|thought>|'
-            r'<\|im_start\|?>thought|<\|im_end\|?>|\[\/DRAFT\]|\[\/thinking\]|\[\/thought\]|\[\/reasoning\]|'
-            r'<\|channel>text|<\|channel>assistant|<channel\|>|<\/channel\|>|'
-            r'<\/?(?:tool_call|tool_response|tools|function_calls?|function|param(?:eter)?|arg_key|arg_value)[^>]*>|'
-            r'<\|tool_call>|<tool_call\|>|<\|tool_response>|<tool_response\|>|<\|tool>|<tool\|>|<ctrl42>|<\/ctrl42>|<\|?turn\|?>|'
-            r'<\|start\|>assistant\s+to=user(?:<\|message\|>)?|<\|start\|>assistant\s+to=self(?:<\|message\|>)?|'
-            r'to=self<\|message\|>|to=user<\|message\|>|<\|message\|>|<\|start\|>|<\|end\|>|<\|eom\|>|<\|eot\|>|'
-            r'<｜(?:start|end)▁of▁sentence｜>|<\|(?:Bot|User|System|Tool)\|>[ \t]*|'
-            r'<\|(?:system|user|assistant|tool)\|>[ \t]*|'
-            r'\[TOOL_CALLS\]|'
-            r'[\u27e6\u27e7⟦⟧]|here\'s a thinking process:?|here is a thinking process:?'
-        )
-        tool_block_clean = r'(?i)<(?:tool_call|function_calls?|tools|functions)[\s\S]*?(?:<\/(?:tool_call|function_calls?|tools|functions)>|$)|\[TOOL_CALLS\][\s\S]*?(?=\n\n|$)|<function=[\w_]+>[\s\S]*?(?:<\/function>|$)'
-
+        combined = f"{think_log}\n{final_answer}"
         cleaned_matches = []
-        for m in re.finditer(tool_block_clean, f"{think_log}\n{final_answer}"):
+        for m in VisionHandler._TOOL_BLOCK_CLEAN_RE.finditer(combined):
             snippet = m.group(0).strip().replace("\n", " ")[:80]
             if snippet and snippet not in cleaned_matches:
                 cleaned_matches.append(snippet)
-        for m in re.finditer(tag_clean_pattern, f"{think_log}\n{final_answer}"):
+        for m in VisionHandler._TAG_CLEAN_RE.finditer(combined):
             tok = m.group(0).strip()
             if tok and tok not in cleaned_matches:
                 cleaned_matches.append(tok)
-        VisionHandler.LAST_CLEANED_TAGS = cleaned_matches
+        VisionHandler._thread_local.last_cleaned_tags = cleaned_matches
 
-        think_log = re.sub(tool_block_clean, '', think_log).strip()
-        final_answer = re.sub(tool_block_clean, '', final_answer).strip()
-        think_log = re.sub(tag_clean_pattern, '', think_log).strip()
-        think_log = re.sub(r'(?i)^thought\s+', '', think_log).strip()
-        final_answer = re.sub(tag_clean_pattern, '', final_answer).strip()
-        final_answer = re.sub(r'(?i)^thought\s+', '', final_answer).strip()
-        final_answer = re.sub(r'(?<![a-zA-Z0-9_:\\/])(?:/n)+(?![a-z][a-z0-9_]*)', lambda m: '\n' * (len(m.group(0)) // 2), final_answer).strip()
-        final_answer = re.sub(r'(?<![a-zA-Z0-9_:\\])/n(?![a-zA-Z0-9_/])', '\n', final_answer).strip()
+        think_log = VisionHandler._TOOL_BLOCK_CLEAN_RE.sub('', think_log).strip()
+        final_answer = VisionHandler._TOOL_BLOCK_CLEAN_RE.sub('', final_answer).strip()
+        think_log = VisionHandler._TAG_CLEAN_RE.sub('', think_log).strip()
+        think_log = VisionHandler._LEAD_THOUGHT_RE.sub('', think_log).strip()
+        final_answer = VisionHandler._TAG_CLEAN_RE.sub('', final_answer).strip()
+        final_answer = VisionHandler._LEAD_THOUGHT_RE.sub('', final_answer).strip()
+        final_answer = VisionHandler._NEWLINE_MULTI_RE.sub(lambda m: '\n' * (len(m.group(0)) // 2), final_answer).strip()
+        final_answer = VisionHandler._NEWLINE_SINGLE_RE.sub('\n', final_answer).strip()
 
         return think_log, final_answer
 
