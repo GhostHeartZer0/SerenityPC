@@ -13,6 +13,12 @@
 
 ### Version 1.10.0-pending-pqc
 
+- **Wave 1 Hybrid Post-Quantum Cryptography (PQC v2) & Argon2id Migration (`System/pqc_crypto.py`, `vault_manager.py`, `history_oversight.py`, `serenity_mail_courier.py`, `semantic_vault.py`, `tool_registry.py`, `serenity_p2p_ui_wiring.py`, `settings_tabs.py`, `settings_ui.py`, `Tools/pre_commit_secret_check.py`, `System/tests/test_pqc_crypto_v2.py`)**:
+  - Added canonical `System/pqc_crypto.py` implementing `IdentityPublicV2`/`IdentityPrivateV2`, Hybrid KEM (`X25519 + ML-KEM-768` -> `HKDF-SHA256` -> `AES-256-GCM`), Hybrid Signatures (`Ed25519 + ML-DSA-65`, Pure FIPS 204), `Argon2id` KDF (`argon2id-v2-std`: `65536 KiB, t=3, p=4`), `SERENITY_ENCZ_V2`, `SERENITY_SMP_V2` (`0x11` & `0x12`), `SERENITY_JSON_V2`, `pqc_v2:` DPAPI-backed secret sealing, SQLite column helpers, Bridge v2 key schedule/framing, and `X-PQC-Sig-V2` HTTP auth helpers.
+  - Migrated `VaultManager` to `Argon2id` + `SERENITY_ENCZ_V2` + `pqc_v2:` `.env` sealing with atomic v1 PBKDF2 -> v2 Argon2id upgrade on unlock (including `TrimProposalQueue` `trim_pending_queue.encz` and `BackupGuard` V2/V1 header verification).
+  - Migrated `SerenityMailCrypto`, `CrossStateP2PTransport` (`serenity-peer://v2/`, HMAC fallback removed), `SerenityMailboxVault` (DPAPI-sealed SQLite private seeds/passphrases/messages), `SerenityDevMCPClient` (`X-PQC-Sig-V2`), and `SemanticVault` (DPAPI-sealed SQLite columns); zero edits to persona/thought-channel logic.
+  - Added `\.dpapi$` to `Tools/pre_commit_secret_check.py`, updated Tab 5 / P2P UI labels, and added `System/tests/test_pqc_crypto_v2.py` verifying 100% of `Docs/pqc_test_vectors.json`.
+
 - **Inline Vision Projector Loop Fix & Security/Monitor Test Alignment (`main.py`, `System/agentic_monitor.py`, `System/tests/test_vision_inline_no_loop.py`, `System/tests/test_security_audit_v190.py`)**:
   - Removed the self-referential `model_swap` reload loop in `ChatbotApp.send_message()` when inline vision projector attachment fails or falls back to `vision_multimodal`, and guarded `skip_swap_check=True` with `self.model is None`.
   - Extended `AgenticMonitor.scan_once()` to recognize category-keyed probe banks (`wsp_agentic_probe_bank.json`, `wsp_loop_wringer.json`) containing prompt/question dict lists.

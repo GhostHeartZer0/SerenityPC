@@ -71,6 +71,7 @@ System/subagents.json
 System/.pyre_configuration
 *.p2p.bak
 *.bak
+*.dpapi
 backups/
 trim_pending_queue*
 trim_oversight_state.json

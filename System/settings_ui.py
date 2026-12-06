@@ -653,7 +653,7 @@ def open_settings_window(app, is_generating=None):
 
             disc_frame = tk.Frame(enc_win, bg="#330000", bd=2, relief=tk.RIDGE)
             disc_frame.pack(fill=tk.X, padx=12, pady=10)
-            tk.Label(disc_frame, text="⚠️ DATA ENCRYPTION & LOSS WARNING ⚠️\n\nEncrypting history files (.jsonz to .encz) using AES-256-GCM.\nIf you lose your password, all encrypted data is PERMANENTLY lost.\nDefault and Public profiles are preserved in plaintext.",
+            tk.Label(disc_frame, text="⚠️ DATA ENCRYPTION & LOSS WARNING ⚠️\n\nEncrypting history files (.jsonz to .encz) using Argon2id + AES-256-GCM.\nIf you lose your password, all encrypted data is PERMANENTLY lost.\nDefault and Public profiles are preserved in plaintext.",
                      bg="#330000", fg="#ffcc00", font=app.fonts["log_bold"], justify=tk.LEFT).pack(padx=8, pady=8)
 
             fields_frame = tk.Frame(enc_win, bg=THEME["bg_color"])
