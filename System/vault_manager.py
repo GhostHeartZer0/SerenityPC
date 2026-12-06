@@ -1,8 +1,8 @@
 """
 Serenity Vault Security & Cryptographic Storage Manager.
-Provides AES-256-GCM authenticated encryption for chat history archives,
-PBKDF2-HMAC-SHA256 master key derivation, startup lock authentication,
-and fail-safe transaction-backed archive migration with automatic rollback.
+Provides AES-256-GCM authenticated encryption (SERENITY_ENCZ_V2, read-only V1),
+Argon2id master key derivation (with atomic PBKDF2 v1 -> Argon2id v2 migration),
+startup lock authentication, and fail-safe transaction-backed archive migration.
 """
 
 import os
@@ -36,6 +36,45 @@ except ImportError:
     AESGCM = None
     CRYPTO_AVAILABLE = False
 
+try:
+    from System.pqc_crypto import (
+        ARGON2ID_DESKTOP,
+        ENCZ_V2_MAGIC,
+        SECRET_V2_KDF_OS_HKDF,
+        SECRET_V2_PREFIX,
+        compute_vault_verifier_v2,
+        derive_argon2id_key,
+        encz_v2_decrypt,
+        encz_v2_encrypt,
+        load_or_create_os_master_key,
+        secret_v2_decrypt,
+        secret_v2_encrypt,
+        verify_vault_verifier_v2,
+    )
+    PQC_V2_AVAILABLE = True
+except ImportError:
+    try:
+        from pqc_crypto import (
+            ARGON2ID_DESKTOP,
+            ENCZ_V2_MAGIC,
+            SECRET_V2_KDF_OS_HKDF,
+            SECRET_V2_PREFIX,
+            compute_vault_verifier_v2,
+            derive_argon2id_key,
+            encz_v2_decrypt,
+            encz_v2_encrypt,
+            load_or_create_os_master_key,
+            secret_v2_decrypt,
+            secret_v2_encrypt,
+            verify_vault_verifier_v2,
+        )
+        PQC_V2_AVAILABLE = True
+    except ImportError:
+        PQC_V2_AVAILABLE = False
+        ARGON2ID_DESKTOP = (65536, 3, 4)
+        ENCZ_V2_MAGIC = b"SERENITY_ENCZ_V2"
+        SECRET_V2_PREFIX = "pqc_v2:"
+
 
 DISCLAIMER_WARNING_TEXT = (
     "======================================================================\n"
@@ -58,7 +97,9 @@ class VaultManager:
     SALT_SIZE = 16
     NONCE_SIZE = 12
     MIN_PASSWORD_LENGTH = 8
-    HEADER_MAGIC = b"SERENITY_ENCZ_V1"
+    HEADER_MAGIC = ENCZ_V2_MAGIC
+    LEGACY_HEADER_MAGIC = b"SERENITY_ENCZ_V1"
+    KDF_PROFILE_V2 = "argon2id-v2-std"
 
     def __init__(self, history_dir: str, state_dir: str):
         self.history_dir = os.path.abspath(history_dir)
@@ -122,14 +163,21 @@ class VaultManager:
         os.makedirs(h_dir_abs, exist_ok=True)
 
         new_salt = secrets.token_bytes(self.SALT_SIZE)
-        new_key = self.derive_key(password, new_salt)
-        new_verifier = self._compute_verifier(new_key)
+        m_kib, t, p = ARGON2ID_DESKTOP
+        new_key = self.derive_key(password, new_salt, kdf_version=2, m_kib=m_kib, t=t, p=p)
+        new_verifier = self._compute_verifier(new_key, kdf_version=2)
 
         now_iso = datetime.datetime.now().isoformat()
         state = {
             "lock_enabled": True,
+            "kdf_version": 2,
+            "kdf_profile": self.KDF_PROFILE_V2,
+            "m_kib": m_kib,
+            "t": t,
+            "p": p,
             "salt_hex": new_salt.hex(),
             "verifier_hash": new_verifier,
+            "verifier_v2": new_verifier,
             "auto_lock_seconds": 0,
             "created_at": now_iso,
             "last_migration": now_iso
@@ -159,8 +207,15 @@ class VaultManager:
                 return p
         return None
 
+    def _unseal_env_value(self, raw_val: str) -> str:
+        if raw_val and raw_val.startswith(SECRET_V2_PREFIX) and PQC_V2_AVAILABLE:
+            key_file = os.path.join(self.state_dir, ".serenity_env_master.dpapi")
+            master_key = load_or_create_os_master_key(key_file)
+            return secret_v2_decrypt(raw_val, master_key, field_ctx="env:storage_key").decode("utf-8")
+        return raw_val
+
     def get_env_storage_key(self, env_path: Optional[str] = None) -> Optional[str]:
-        """Reads encrypted storage key / password from .env or os.environ."""
+        """Reads encrypted storage key / password from .env or os.environ (supports pqc_v2:)."""
         target = env_path or self._find_env_file()
         if target and os.path.isfile(target):
             try:
@@ -173,12 +228,15 @@ class VaultManager:
                         k = k.strip()
                         v = v.strip().strip("'\"")
                         if k in ("SERENITY_ENCRYPTED_STORAGE_KEY", "SERENITY_STORAGE_KEY", "SERENITY_VAULT_KEY", "SERENITY_VAULT_PASSWORD") and v:
-                            return v
+                            return self._unseal_env_value(v)
             except Exception as e:
                 print(f"[VAULT] Warning: Failed reading .env file: {e}", file=sys.stderr)
         for var in ("SERENITY_ENCRYPTED_STORAGE_KEY", "SERENITY_STORAGE_KEY", "SERENITY_VAULT_KEY", "SERENITY_VAULT_PASSWORD"):
             if val := os.environ.get(var):
-                return val.strip().strip("'\"")
+                try:
+                    return self._unseal_env_value(val.strip().strip("'\""))
+                except Exception as e:
+                    print(f"[VAULT] Warning: Failed unsealing env {var}: {e}", file=sys.stderr)
         return None
 
     def _auto_unlock_from_env(self):
@@ -189,28 +247,37 @@ class VaultManager:
         if not env_val:
             return
         try:
+            kdf_ver = self._active_kdf_version()
+            stored_v = str(self._state.get("verifier_v2") or self._state.get("verifier_hash", ""))
             # Check if hex 32-byte key
             if len(env_val) == 64 and all(c in "0123456789abcdefABCDEF" for c in env_val):
                 candidate_key = bytes.fromhex(env_val)
-                verifier = self._compute_verifier(candidate_key)
-                if hmac.compare_digest(verifier, str(self._state.get("verifier_hash", ""))):
+                verifier = self._compute_verifier(candidate_key, kdf_version=kdf_ver)
+                if hmac.compare_digest(verifier, stored_v):
                     self._session_key = candidate_key
                     self._is_locked = False
                     print("[VAULT] Serenity Vault unlocked automatically via .env storage key.")
                     return
             # Check if password
-            if self.verify_password(env_val):
-                salt = bytes.fromhex(self._state["salt_hex"])
-                self._session_key = self.derive_key(env_val, salt)
-                self._is_locked = False
+            if self.unlock(env_val):
                 print("[VAULT] Serenity Vault unlocked automatically via .env master password.")
         except Exception as e:
             print(f"[VAULT] Note: .env key auto-unlock did not match: {e}", file=sys.stderr)
 
     @classmethod
-    def sync_env_storage_key(cls, storage_key: str, env_path: Optional[str] = None) -> bool:
-        """Safely updates or appends the derived SERENITY_ENCRYPTED_STORAGE_KEY in .env."""
+    def sync_env_storage_key(cls, storage_key: str, env_path: Optional[str] = None, state_dir: Optional[str] = None) -> bool:
+        """Safely updates or appends the DPAPI-sealed pqc_v2: SERENITY_ENCRYPTED_STORAGE_KEY in .env."""
         target = env_path or os.path.join(os.getcwd(), ".env")
+        sealed_val = storage_key
+        if PQC_V2_AVAILABLE and storage_key and not str(storage_key).startswith(SECRET_V2_PREFIX):
+            try:
+                s_dir = state_dir or os.path.join(os.path.dirname(os.path.abspath(target)), "System")
+                master_key = load_or_create_os_master_key(os.path.join(s_dir, ".serenity_env_master.dpapi"))
+                sealed_val = secret_v2_encrypt(
+                    storage_key, master_key, field_ctx="env:storage_key", kdf_id=SECRET_V2_KDF_OS_HKDF
+                )
+            except Exception:
+                sealed_val = storage_key
         lines = []
         key_found = False
         key_name = "SERENITY_ENCRYPTED_STORAGE_KEY"
@@ -227,7 +294,7 @@ class VaultManager:
             if not stripped.startswith("#") and "=" in stripped:
                 k = stripped.split("=", 1)[0].strip()
                 if k in (key_name, "SERENITY_STORAGE_KEY", "SERENITY_VAULT_KEY"):
-                    new_lines.append(f"{key_name}={storage_key}\n")
+                    new_lines.append(f"{key_name}={sealed_val}\n")
                     key_found = True
                     continue
             new_lines.append(line)
@@ -235,7 +302,7 @@ class VaultManager:
         if not key_found:
             if new_lines and not new_lines[-1].endswith("\n"):
                 new_lines[-1] += "\n"
-            new_lines.append(f"{key_name}={storage_key}\n")
+            new_lines.append(f"{key_name}={sealed_val}\n")
 
         try:
             with open(target, "w", encoding="utf-8") as fp:
@@ -344,37 +411,105 @@ class VaultManager:
         self._state["auto_lock_seconds"] = max(0, int(seconds))
         self._save_state()
 
-    def derive_key(self, password: str, salt: bytes) -> bytes:
-        """Derives a 256-bit AES key using PBKDF2-HMAC-SHA256 with 250,000 iterations."""
-        return hashlib.pbkdf2_hmac(
-            "sha256", 
-            password.encode("utf-8"), 
-            salt, 
-            self.PBKDF2_ITERATIONS
+    def _active_kdf_version(self) -> int:
+        if "kdf_version" in self._state:
+            return int(self._state["kdf_version"])
+        return 1 if self._state.get("salt_hex") else 2
+
+    def derive_key(
+        self,
+        password: str,
+        salt: bytes,
+        kdf_version: Optional[int] = None,
+        m_kib: Optional[int] = None,
+        t: Optional[int] = None,
+        p: Optional[int] = None,
+    ) -> bytes:
+        """Derives a 256-bit AES key using Argon2id (v2) or legacy PBKDF2-HMAC-SHA256 (v1)."""
+        ver = int(kdf_version) if kdf_version is not None else self._active_kdf_version()
+        if ver == 1:
+            return hashlib.pbkdf2_hmac(
+                "sha256",
+                password.encode("utf-8"),
+                salt,
+                self.PBKDF2_ITERATIONS,
+            )
+        if not PQC_V2_AVAILABLE:
+            raise RuntimeError("System.pqc_crypto (Argon2id) is required for v2 key derivation.")
+        def_m, def_t, def_p = ARGON2ID_DESKTOP
+        return derive_argon2id_key(
+            password,
+            salt,
+            m_kib=int(m_kib if m_kib is not None else self._state.get("m_kib", def_m)),
+            t=int(t if t is not None else self._state.get("t", def_t)),
+            p=int(p if p is not None else self._state.get("p", def_p)),
         )
 
-    def _compute_verifier(self, key: bytes) -> str:
-        """Computes a secure one-way verifier hash to validate password without storing key."""
-        return hashlib.sha256(key + b"SERENITY_VAULT_VERIFIER_TAG").hexdigest()
+    def _compute_verifier(self, key: bytes, kdf_version: Optional[int] = None) -> str:
+        """Computes HMAC-SHA256 verifier (v2) or legacy SHA-256 verifier (v1)."""
+        ver = int(kdf_version) if kdf_version is not None else self._active_kdf_version()
+        if ver == 1:
+            return hashlib.sha256(key + b"SERENITY_VAULT_VERIFIER_TAG").hexdigest()
+        return compute_vault_verifier_v2(key)
 
     def verify_password(self, password: str) -> bool:
-        """Validates the password against the stored verifier hash."""
+        """Validates the password against the stored verifier hash (v2 or v1)."""
         if not self.is_lock_enabled():
             return True
-            
+
         salt_hex = self._state.get("salt_hex", "")
-        stored_verifier = self._state.get("verifier_hash", "")
+        kdf_ver = self._active_kdf_version()
+        stored_verifier = (
+            self._state.get("verifier_v2") or self._state.get("verifier_hash", "")
+            if kdf_ver >= 2
+            else self._state.get("verifier_hash", "")
+        )
         if not salt_hex or not stored_verifier:
             return False
-            
+
         salt = bytes.fromhex(salt_hex)
-        key = self.derive_key(password, salt)
-        verifier = self._compute_verifier(key)
-        
+        key = self.derive_key(password, salt, kdf_version=kdf_ver)
+        verifier = self._compute_verifier(key, kdf_version=kdf_ver)
         return hmac.compare_digest(verifier, stored_verifier)
 
+    def _upgrade_v1_to_v2(self, password: str, old_key: bytes) -> bytes:
+        """Atomically migrates a v1 PBKDF2 vault & archives to Argon2id v2 + SERENITY_ENCZ_V2."""
+        m_kib, t, p = ARGON2ID_DESKTOP
+        new_salt = secrets.token_bytes(self.SALT_SIZE)
+        new_key = self.derive_key(password, new_salt, kdf_version=2, m_kib=m_kib, t=t, p=p)
+        new_verifier = self._compute_verifier(new_key, kdf_version=2)
+
+        ok, msg = self._migrate_vault_files(source_key=old_key, target_key=new_key, to_encrypted=True)
+        if not ok:
+            raise RuntimeError(f"v1->v2 archive migration failed: {msg}")
+
+        # Migrate trim_pending_queue.encz if present in state_dir
+        q_path = os.path.join(self.state_dir, "trim_pending_queue.encz")
+        if os.path.isfile(q_path):
+            with open(q_path, "rb") as fp:
+                q_raw = fp.read()
+            if q_raw.startswith(self.LEGACY_HEADER_MAGIC):
+                q_plain = self.decrypt_data(q_raw, custom_key=old_key, context_id="trim_pending_queue")
+                q_v2 = self.encrypt_data(q_plain, custom_key=new_key, context_id="trim_pending_queue")
+                self._atomic_write_bytes(q_path, q_v2)
+
+        now_iso = datetime.datetime.now().isoformat()
+        self._state["kdf_version"] = 2
+        self._state["kdf_profile"] = self.KDF_PROFILE_V2
+        self._state["m_kib"] = m_kib
+        self._state["t"] = t
+        self._state["p"] = p
+        self._state["salt_hex"] = new_salt.hex()
+        self._state["verifier_hash"] = new_verifier
+        self._state["verifier_v2"] = new_verifier
+        if not self._state.get("created_at"):
+            self._state["created_at"] = self._state.get("last_migration") or now_iso
+        self._state["last_migration"] = now_iso
+        self._save_state()
+        return new_key
+
     def unlock(self, password: str) -> bool:
-        """Attempts to unlock the vault and caches the AES master key in session memory."""
+        """Attempts to unlock the vault, upgrading v1 PBKDF2 vaults atomically to Argon2id v2."""
         if not self.is_lock_enabled():
             self._is_locked = False
             return True
@@ -383,17 +518,23 @@ class VaultManager:
             raise RuntimeError("Cryptography library is required for vault decryption.")
 
         salt_hex = self._state.get("salt_hex", "")
-        stored_verifier = self._state.get("verifier_hash", "")
+        kdf_ver = self._active_kdf_version()
+        stored_verifier = (
+            self._state.get("verifier_v2") or self._state.get("verifier_hash", "")
+            if kdf_ver >= 2
+            else self._state.get("verifier_hash", "")
+        )
         if not salt_hex or not stored_verifier:
             return False
 
         salt = bytes.fromhex(salt_hex)
-        key = self.derive_key(password, salt)
-        verifier = self._compute_verifier(key)
+        key = self.derive_key(password, salt, kdf_version=kdf_ver)
+        verifier = self._compute_verifier(key, kdf_version=kdf_ver)
 
-        valid = hmac.compare_digest(verifier, stored_verifier)
-
-        if valid:
+        if hmac.compare_digest(verifier, stored_verifier):
+            if kdf_ver == 1 and PQC_V2_AVAILABLE:
+                key = self._upgrade_v1_to_v2(password, key)
+                print("[VAULT] Migrated v1 PBKDF2 vault atomically to Argon2id v2.")
             self._session_key = key
             self._is_locked = False
             print("[VAULT] Serenity Vault unlocked successfully.")
@@ -438,17 +579,18 @@ class VaultManager:
             if not current_password or not self.verify_password(current_password):
                 return False, "Current master password verification failed."
             old_salt = bytes.fromhex(self._state["salt_hex"])
-            old_key = self.derive_key(current_password, old_salt)
+            old_key = self.derive_key(current_password, old_salt, kdf_version=self._active_kdf_version())
 
-        # 1. Derive new key & verifier
+        # 1. Derive new v2 Argon2id key & verifier
+        m_kib, t, p = ARGON2ID_DESKTOP
         new_salt = secrets.token_bytes(self.SALT_SIZE)
-        new_key = self.derive_key(new_password, new_salt)
-        new_verifier = self._compute_verifier(new_key)
+        new_key = self.derive_key(new_password, new_salt, kdf_version=2, m_kib=m_kib, t=t, p=p)
+        new_verifier = self._compute_verifier(new_key, kdf_version=2)
 
         # 2. Transactional migration with rollback
         success, msg = self._migrate_vault_files(
-            source_key=old_key, 
-            target_key=new_key, 
+            source_key=old_key,
+            target_key=new_key,
             to_encrypted=True
         )
         if not success:
@@ -457,8 +599,14 @@ class VaultManager:
         # 3. Update state
         now_iso = datetime.datetime.now().isoformat()
         self._state["lock_enabled"] = True
+        self._state["kdf_version"] = 2
+        self._state["kdf_profile"] = self.KDF_PROFILE_V2
+        self._state["m_kib"] = m_kib
+        self._state["t"] = t
+        self._state["p"] = p
         self._state["salt_hex"] = new_salt.hex()
         self._state["verifier_hash"] = new_verifier
+        self._state["verifier_v2"] = new_verifier
         if not self._state.get("created_at"):
             self._state["created_at"] = self._state.get("last_migration") or now_iso
         self._state["last_migration"] = now_iso
@@ -537,6 +685,7 @@ class VaultManager:
         self._state["lock_enabled"] = False
         self._state["salt_hex"] = ""
         self._state["verifier_hash"] = ""
+        self._state["verifier_v2"] = ""
         self._state["last_migration"] = datetime.datetime.now().isoformat()
         self._save_state()
 
@@ -544,10 +693,24 @@ class VaultManager:
         self._is_locked = False
         return True, "Vault lock disabled and all archives decrypted to plaintext format."
 
-    def encrypt_data(self, data_bytes: bytes, custom_key: Optional[bytes] = None) -> bytes:
+    def encrypt_data(
+        self, data_bytes: bytes, custom_key: Optional[bytes] = None, context_id: str = "history"
+    ) -> bytes:
         """
-        Encrypts arbitrary bytes using AES-256-GCM.
-        Returns: HEADER_MAGIC (16B) + NONCE (12B) + CIPHERTEXT (with appended 16B GCM tag).
+        Encrypts arbitrary bytes using AES-256-GCM in SERENITY_ENCZ_V2 format.
+        """
+        key = custom_key or self._session_key
+        if not key:
+            raise PermissionError("Vault is locked or master key is missing.")
+        if not self.is_crypto_available() or not PQC_V2_AVAILABLE:
+            raise RuntimeError("Cryptography (AESGCM + pqc_crypto) is required for AES-256-GCM.")
+        return encz_v2_encrypt(data_bytes, key, context_id=context_id, compress=False)
+
+    def decrypt_data(
+        self, payload_bytes: bytes, custom_key: Optional[bytes] = None, context_id: str = "history"
+    ) -> bytes:
+        """
+        Decrypts SERENITY_ENCZ_V2 (and read-only legacy SERENITY_ENCZ_V1) AES-256-GCM payloads.
         """
         key = custom_key or self._session_key
         if not key:
@@ -555,36 +718,23 @@ class VaultManager:
         if not self.is_crypto_available():
             raise RuntimeError("Cryptography library is required for AES-256-GCM.")
 
-        aesgcm = AESGCM(key)
-        nonce = secrets.token_bytes(self.NONCE_SIZE)
-        ciphertext = aesgcm.encrypt(nonce, data_bytes, self.HEADER_MAGIC)
-        return self.HEADER_MAGIC + nonce + ciphertext
+        if payload_bytes.startswith(self.HEADER_MAGIC):
+            if not PQC_V2_AVAILABLE:
+                raise RuntimeError("System.pqc_crypto is required for SERENITY_ENCZ_V2 decryption.")
+            return encz_v2_decrypt(payload_bytes, key, context_id=context_id)
 
-    def decrypt_data(self, payload_bytes: bytes, custom_key: Optional[bytes] = None) -> bytes:
-        """
-        Decrypts an AES-256-GCM payload.
-        Verifies magic header and GCM authentication tag.
-        """
-        key = custom_key or self._session_key
-        if not key:
-            raise PermissionError("Vault is locked or master key is missing.")
-        if not self.is_crypto_available():
-            raise RuntimeError("Cryptography library is required for AES-256-GCM.")
+        if payload_bytes.startswith(self.LEGACY_HEADER_MAGIC):
+            offset = len(self.LEGACY_HEADER_MAGIC)
+            nonce = payload_bytes[offset : offset + self.NONCE_SIZE]
+            ciphertext = payload_bytes[offset + self.NONCE_SIZE :]
+            return AESGCM(key).decrypt(nonce, ciphertext, self.LEGACY_HEADER_MAGIC)
 
-        if not payload_bytes.startswith(self.HEADER_MAGIC):
-            raise ValueError("Payload does not contain valid Serenity Vault encryption header.")
-
-        offset = len(self.HEADER_MAGIC)
-        nonce = payload_bytes[offset : offset + self.NONCE_SIZE]
-        ciphertext = payload_bytes[offset + self.NONCE_SIZE :]
-
-        aesgcm = AESGCM(key)
-        return aesgcm.decrypt(nonce, ciphertext, self.HEADER_MAGIC)
+        raise ValueError("Payload does not contain valid Serenity Vault encryption header.")
 
     def read_history_messages(self, path: str) -> List[Dict[str, Any]]:
         """
         Safely reads and decrypts history messages directly in memory.
-        Supports both plaintext `.history.jsonz` and encrypted `.history.encz`.
+        Supports both plaintext `.history.jsonz` and encrypted `.history.encz` (V2 & V1).
         """
         if not os.path.exists(path):
             raise FileNotFoundError(f"History file not found: {path}")
@@ -592,7 +742,11 @@ class VaultManager:
         with open(path, "rb") as fp:
             raw_data = fp.read()
 
-        if path.endswith(".encz") or raw_data.startswith(self.HEADER_MAGIC):
+        if (
+            path.endswith(".encz")
+            or raw_data.startswith(self.HEADER_MAGIC)
+            or raw_data.startswith(self.LEGACY_HEADER_MAGIC)
+        ):
             if self.is_locked() or not self._session_key:
                 raise PermissionError("Vault is locked. Master password required to read encrypted archive.")
             decrypted_compressed = self.decrypt_data(raw_data)
@@ -693,7 +847,11 @@ class VaultManager:
                     raw_data = fp.read()
 
                 # A. Obtain original decompressed JSON content
-                if rel_f.endswith(".encz") or raw_data.startswith(self.HEADER_MAGIC):
+                if (
+                    rel_f.endswith(".encz")
+                    or raw_data.startswith(self.HEADER_MAGIC)
+                    or raw_data.startswith(self.LEGACY_HEADER_MAGIC)
+                ):
                     if not source_key:
                         raise ValueError(f"Cannot decrypt {rel_f} without source master key.")
                     decrypted_raw = self.decrypt_data(raw_data, custom_key=source_key)
@@ -727,9 +885,8 @@ class VaultManager:
                     if verify_decomp != json.dumps(parsed_json):
                         raise ValueError(f"Integrity verification failed for {target_filename}")
 
-                # Write target file
-                with open(target_path, "wb") as fp:
-                    fp.write(transformed_data)
+                # Write target file atomically
+                self._atomic_write_bytes(target_path, transformed_data)
                 staged_creations.append(target_path)
 
                 if target_path != src_path:

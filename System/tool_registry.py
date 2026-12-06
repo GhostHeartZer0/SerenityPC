@@ -1480,7 +1480,7 @@ class GemmaToolRegistry:
                         ORDER BY quarantined_at DESC
                         LIMIT ?
                     """, (limit,))
-                    rows = [dict(r) for r in cursor.fetchall()]
+                    rows = [self.courier.mailbox.unseal_quarantine_row(dict(r)) for r in cursor.fetchall()]
                     return json.dumps({"folder": "quarantine", "count": len(rows), "items": rows})
 
                 if folder == "outbox":
@@ -1507,7 +1507,7 @@ class GemmaToolRegistry:
                 q += " ORDER BY timestamp DESC LIMIT ?"
                 params.append(limit)
                 cursor.execute(q, params)
-                rows = [dict(r) for r in cursor.fetchall()]
+                rows = [self.courier.mailbox.unseal_message_row(dict(r)) for r in cursor.fetchall()]
 
             return json.dumps({
                 "folder": folder,

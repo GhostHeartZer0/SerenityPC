@@ -59,6 +59,53 @@ except ImportError:
     def is_offline_mode() -> bool:
         return False
 
+try:
+    from System.pqc_crypto import (
+        CTX_ENVELOPE,
+        CTX_HANDSHAKE,
+        IdentityPrivateV2,
+        IdentityPublicV2,
+        SMP_V2_MAGIC,
+        b64u_decode,
+        b64u_encode,
+        canonical_json,
+        hybrid_sign,
+        hybrid_verify,
+        load_or_create_os_master_key,
+        seal_column,
+        sign_http_request_v2,
+        smp_v2_decrypt,
+        smp_v2_encrypt_kem,
+        smp_v2_encrypt_passphrase,
+        unseal_column,
+    )
+    PQC_V2_AVAILABLE = True
+except ImportError:
+    try:
+        from pqc_crypto import (
+            CTX_ENVELOPE,
+            CTX_HANDSHAKE,
+            IdentityPrivateV2,
+            IdentityPublicV2,
+            SMP_V2_MAGIC,
+            b64u_decode,
+            b64u_encode,
+            canonical_json,
+            hybrid_sign,
+            hybrid_verify,
+            load_or_create_os_master_key,
+            seal_column,
+            sign_http_request_v2,
+            smp_v2_decrypt,
+            smp_v2_encrypt_kem,
+            smp_v2_encrypt_passphrase,
+            unseal_column,
+        )
+        PQC_V2_AVAILABLE = True
+    except ImportError:
+        PQC_V2_AVAILABLE = False
+        SMP_V2_MAGIC = b"SERENITY_SMP_V2\x00"
+
 
 # ==============================================================================
 # 0. STANDALONE FOLDER & PYINSTALLER ONEDIR ENVIRONMENT RESOLVER
@@ -326,15 +373,19 @@ class InterSerenityEnvelope:
     sender: Dict[str, Any]
     payload: Dict[str, Any]
     recipient: Dict[str, Any] = field(default_factory=lambda: {"target_lvl": 2})
-    version: str = "1.1"
+    version: str = "2.0"
+    protocol_version: int = 2
     packet_id: str = field(default_factory=lambda: str(uuid.uuid4()))
     timestamp: int = field(default_factory=lambda: int(time.time() * 1000))
     mode: str = ExchangeMode.AGENT_COURIER.value
     signature_hex: Optional[str] = None
+    sig_v2: Optional[str] = None
+    sender_fp_v2: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        d = {
             "version": self.version,
+            "protocol_version": self.protocol_version,
             "packet_id": self.packet_id,
             "timestamp": self.timestamp,
             "type": self.type,
@@ -344,9 +395,14 @@ class InterSerenityEnvelope:
             "payload": self.payload,
             "signature_hex": self.signature_hex,
         }
+        if self.sig_v2 is not None:
+            d["sig_v2"] = self.sig_v2
+        if self.sender_fp_v2 is not None:
+            d["sender_fp_v2"] = self.sender_fp_v2
+        return d
 
     def canonical_signing_bytes(self) -> bytes:
-        """Deterministic JSON representation (excluding signature_hex) for Ed25519/HMAC verification."""
+        """Deterministic JSON representation (excluding signatures) for hybrid/Ed25519 verification."""
         body = {
             "version": self.version,
             "packet_id": self.packet_id,
@@ -357,6 +413,8 @@ class InterSerenityEnvelope:
             "mode": self.mode,
             "payload": self.payload,
         }
+        if self.protocol_version >= 2:
+            body["protocol_version"] = self.protocol_version
         return json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
     def to_json(self) -> str:
@@ -366,8 +424,11 @@ class InterSerenityEnvelope:
     def from_dict(cls, data: Dict[str, Any]) -> "InterSerenityEnvelope":
         if "type" not in data or "sender" not in data or "payload" not in data:
             raise ValueError("Malformed InterSerenityEnvelope: missing type, sender, or payload")
+        raw_ver = str(data.get("version", "1.1"))
+        proto_ver = int(data.get("protocol_version") or (2 if raw_ver.startswith("2") or data.get("sig_v2") else 1))
         return cls(
-            version=str(data.get("version", "1.1")),
+            version=raw_ver,
+            protocol_version=proto_ver,
             packet_id=str(data.get("packet_id") or uuid.uuid4()),
             timestamp=int(data.get("timestamp") or int(time.time() * 1000)),
             type=str(data["type"]),
@@ -376,6 +437,8 @@ class InterSerenityEnvelope:
             mode=str(data.get("mode", ExchangeMode.AGENT_COURIER.value)),
             payload=dict(data["payload"]),
             signature_hex=data.get("signature_hex"),
+            sig_v2=data.get("sig_v2"),
+            sender_fp_v2=data.get("sender_fp_v2"),
         )
 
     @classmethod
@@ -418,46 +481,88 @@ class SerenityMailCrypto:
 
     @classmethod
     def generate_identity_keypair(cls) -> Dict[str, str]:
-        """Generates X25519 (encryption) and Ed25519 (signing) keypairs for a Serenity peer."""
-        if CRYPTO_AVAILABLE and X25519PrivateKey is not None and Ed25519PrivateKey is not None:
-            x_priv = X25519PrivateKey.generate()
-            x_pub = x_priv.public_key()
-            ed_priv = Ed25519PrivateKey.generate()
-            ed_pub = ed_priv.public_key()
-
-            x_priv_bytes = x_priv.private_bytes(
-                encoding=serialization.Encoding.Raw,
-                format=serialization.PrivateFormat.Raw,
-                encryption_algorithm=serialization.NoEncryption(),
-            )
-            x_pub_bytes = x_pub.public_bytes(
-                encoding=serialization.Encoding.Raw,
-                format=serialization.PublicFormat.Raw,
-            )
-            ed_priv_bytes = ed_priv.private_bytes(
-                encoding=serialization.Encoding.Raw,
-                format=serialization.PrivateFormat.Raw,
-                encryption_algorithm=serialization.NoEncryption(),
-            )
-            ed_pub_bytes = ed_pub.public_bytes(
-                encoding=serialization.Encoding.Raw,
-                format=serialization.PublicFormat.Raw,
-            )
-            fingerprint = hashlib.sha256(ed_pub_bytes + x_pub_bytes).hexdigest()[:24]
+        """Generates Hybrid PQC v2 (X25519 + ML-KEM-768 + Ed25519 + ML-DSA-65) identity keys."""
+        if PQC_V2_AVAILABLE:
+            priv_v2 = IdentityPrivateV2.generate()
+            pub_v2 = priv_v2.public_identity()
+            fp_v2 = pub_v2.fingerprint()
             return {
-                "x25519_private_hex": x_priv_bytes.hex(),
-                "x25519_public_hex": x_pub_bytes.hex(),
-                "ed25519_private_hex": ed_priv_bytes.hex(),
-                "ed25519_public_hex": ed_pub_bytes.hex(),
-                "fingerprint": fingerprint,
+                "x25519_private_hex": priv_v2.kem_x25519_sk.hex(),
+                "x25519_public_hex": pub_v2.kem_x25519_pk.hex(),
+                "ed25519_private_hex": priv_v2.sig_ed25519_sk.hex(),
+                "ed25519_public_hex": pub_v2.sig_ed25519_pk.hex(),
+                "kem_mlkem768_seed_hex": priv_v2.kem_mlkem768_seed.hex(),
+                "kem_mlkem768_public_b64u": b64u_encode(pub_v2.kem_mlkem768_pk),
+                "sig_mldsa65_seed_hex": priv_v2.sig_mldsa65_seed.hex(),
+                "sig_mldsa65_public_b64u": b64u_encode(pub_v2.sig_mldsa65_pk),
+                "identity_v2_priv_b64u": b64u_encode(priv_v2.to_raw_bytes()),
+                "identity_v2_pub_b64u": b64u_encode(pub_v2.to_raw_bytes()),
+                "fp_v2": fp_v2,
+                "fingerprint": fp_v2,
             }
-        raise RuntimeError("cryptography library (X25519/Ed25519) is required to generate identity keys.")
+        raise RuntimeError("System.pqc_crypto (X25519/ML-KEM-768/Ed25519/ML-DSA-65) is required.")
+
+    @staticmethod
+    def _coerce_priv_v2(priv_or_hex: Any) -> Optional["IdentityPrivateV2"]:
+        if not PQC_V2_AVAILABLE or priv_or_hex is None:
+            return None
+        if isinstance(priv_or_hex, IdentityPrivateV2):
+            return priv_or_hex
+        if isinstance(priv_or_hex, dict):
+            if priv_or_hex.get("identity_v2_priv_b64u"):
+                return IdentityPrivateV2.from_raw_bytes(b64u_decode(priv_or_hex["identity_v2_priv_b64u"]))
+            if priv_or_hex.get("kem_mlkem768_seed_hex") and priv_or_hex.get("sig_mldsa65_seed_hex"):
+                return IdentityPrivateV2(
+                    kem_x25519_sk=bytes.fromhex(priv_or_hex["x25519_private_hex"]),
+                    kem_mlkem768_seed=bytes.fromhex(priv_or_hex["kem_mlkem768_seed_hex"]),
+                    sig_ed25519_sk=bytes.fromhex(priv_or_hex["ed25519_private_hex"]),
+                    sig_mldsa65_seed=bytes.fromhex(priv_or_hex["sig_mldsa65_seed_hex"]),
+                )
+        if isinstance(priv_or_hex, str) and len(priv_or_hex) == 320:
+            return IdentityPrivateV2.from_raw_bytes(bytes.fromhex(priv_or_hex))
+        return None
+
+    @staticmethod
+    def _coerce_pub_v2(pub_or_hex: Any) -> Optional["IdentityPublicV2"]:
+        if not PQC_V2_AVAILABLE or pub_or_hex is None:
+            return None
+        if isinstance(pub_or_hex, IdentityPublicV2):
+            return pub_or_hex
+        if isinstance(pub_or_hex, dict):
+            if pub_or_hex.get("identity_v2_pub_b64u"):
+                return IdentityPublicV2.from_raw_bytes(b64u_decode(pub_or_hex["identity_v2_pub_b64u"]))
+            if pub_or_hex.get("kem_x25519_pk") and pub_or_hex.get("sig_mldsa65_pk"):
+                return IdentityPublicV2.from_dict(pub_or_hex)
+            if pub_or_hex.get("kem_mlkem768_public_b64u") and pub_or_hex.get("sig_mldsa65_public_b64u"):
+                return IdentityPublicV2(
+                    kem_x25519_pk=bytes.fromhex(pub_or_hex["x25519_public_hex"]),
+                    kem_mlkem768_pk=b64u_decode(pub_or_hex["kem_mlkem768_public_b64u"]),
+                    sig_ed25519_pk=bytes.fromhex(pub_or_hex["ed25519_public_hex"]),
+                    sig_mldsa65_pk=b64u_decode(pub_or_hex["sig_mldsa65_public_b64u"]),
+                )
+        if isinstance(pub_or_hex, str) and len(pub_or_hex) == 6400:
+            return IdentityPublicV2.from_raw_bytes(bytes.fromhex(pub_or_hex))
+        return None
 
     @classmethod
-    def sign_envelope(cls, envelope: InterSerenityEnvelope, ed25519_priv_hex: str) -> str:
-        """Signs an InterSerenityEnvelope using Ed25519."""
+    def sign_envelope(cls, envelope: InterSerenityEnvelope, ed25519_priv_hex: Any) -> str:
+        """Signs an InterSerenityEnvelope using Hybrid Ed25519+ML-DSA-65 (v2) or Ed25519 (legacy v1 caller)."""
+        priv_v2 = cls._coerce_priv_v2(ed25519_priv_hex)
+        if priv_v2 is not None:
+            envelope.protocol_version = 2
+            envelope.version = "2.0"
+            envelope.sender_fp_v2 = priv_v2.public_identity().fingerprint()
+            msg_bytes = envelope.canonical_signing_bytes()
+            sig_v2_bytes = hybrid_sign(priv_v2, CTX_ENVELOPE, msg_bytes)
+            envelope.sig_v2 = b64u_encode(sig_v2_bytes)
+            envelope.signature_hex = sig_v2_bytes[:64].hex()
+            return envelope.sig_v2
+
+        # Legacy 32-byte Ed25519-only caller
+        envelope.protocol_version = 1
+        envelope.version = "1.1"
         msg_bytes = envelope.canonical_signing_bytes()
-        priv_bytes = bytes.fromhex(ed25519_priv_hex)
+        priv_bytes = bytes.fromhex(str(ed25519_priv_hex))
         if not (CRYPTO_AVAILABLE and Ed25519PrivateKey is not None):
             raise RuntimeError("cryptography library (Ed25519) is required to sign envelopes.")
         priv_key = Ed25519PrivateKey.from_private_bytes(priv_bytes)
@@ -467,10 +572,26 @@ class SerenityMailCrypto:
 
     @classmethod
     def verify_envelope_signature(
-        cls, envelope: InterSerenityEnvelope, ed25519_pub_hex: str
+        cls, envelope: InterSerenityEnvelope, ed25519_pub_hex: Any
     ) -> bool:
-        """Verifies Ed25519 signature on an inbound InterSerenityEnvelope."""
-        if not envelope.signature_hex or not ed25519_pub_hex:
+        """Verifies Hybrid Ed25519+ML-DSA-65 signature (v2) or read-only Ed25519 (explicitly legacy v1)."""
+        pub_v2 = cls._coerce_pub_v2(ed25519_pub_hex)
+        if pub_v2 is None and isinstance(envelope.sender, dict):
+            pub_v2 = cls._coerce_pub_v2(envelope.sender.get("identity_v2_pub"))
+
+        if envelope.protocol_version >= 2 or envelope.sig_v2:
+            if pub_v2 is None or not envelope.sig_v2 or not PQC_V2_AVAILABLE:
+                return False
+            try:
+                sig_bytes = b64u_decode(envelope.sig_v2)
+                return hybrid_verify(pub_v2, CTX_ENVELOPE, envelope.canonical_signing_bytes(), sig_bytes)
+            except Exception:
+                return False
+
+        # Read-only legacy v1 Ed25519 verification ONLY when protocol_version == 1
+        if envelope.protocol_version != 1 or not envelope.signature_hex or not ed25519_pub_hex:
+            return False
+        if not isinstance(ed25519_pub_hex, str):
             return False
         msg_bytes = envelope.canonical_signing_bytes()
         pub_bytes = bytes.fromhex(ed25519_pub_hex)
@@ -533,37 +654,37 @@ class SerenityMailCrypto:
         passphrase: Optional[str] = None,
         own_x25519_priv_hex: Optional[str] = None,
         peer_x25519_pub_hex: Optional[str] = None,
+        peer_pub_v2: Optional[Any] = None,
     ) -> str:
         """
-        Compresses and encrypts an InterSerenityEnvelope or dict into a Base64-encoded
-        SERENITY_SMP_V1 packet (Header 16B + Mode 1B + Salt 16B + Nonce 12B + Ciphertext/Tag).
+        Compresses and encrypts an InterSerenityEnvelope or dict into SERENITY_SMP_V2:
+        - Mode 0x12 (Hybrid X25519 + ML-KEM-768) when peer_pub_v2 is supplied.
+        - Mode 0x11 (Argon2id passphrase) otherwise.
         """
-        if isinstance(envelope_or_dict, InterSerenityEnvelope):
-            raw_json = envelope_or_dict.to_json()
-        elif isinstance(envelope_or_dict, dict):
-            raw_json = json.dumps(envelope_or_dict, ensure_ascii=False)
-        else:
-            raw_json = str(envelope_or_dict)
+        if not PQC_V2_AVAILABLE:
+            raise RuntimeError("System.pqc_crypto is required for SERENITY_SMP_V2 encryption.")
 
-        compressed = zlib.compress(raw_json.encode("utf-8"), level=6)
-        salt = os.urandom(cls.SALT_SIZE)
-        nonce = os.urandom(cls.NONCE_SIZE)
+        if isinstance(envelope_or_dict, InterSerenityEnvelope):
+            payload_obj: Any = envelope_or_dict.to_dict()
+        elif isinstance(envelope_or_dict, dict):
+            payload_obj = envelope_or_dict
+        else:
+            payload_obj = str(envelope_or_dict)
+
+        pub_v2 = cls._coerce_pub_v2(peer_pub_v2)
+        if pub_v2 is not None:
+            return smp_v2_encrypt_kem(payload_obj, pub_v2)
 
         if own_x25519_priv_hex and peer_x25519_pub_hex:
-            key = cls.derive_ecdh_shared_key(own_x25519_priv_hex, peer_x25519_pub_hex, salt)
-            kdf_mode = b"\x02"  # Mode 2: X25519 ECDH
-        else:
-            secret = cls._resolve_passphrase(passphrase)
-            key = cls.derive_passphrase_key(secret, salt)
-            kdf_mode = b"\x01"  # Mode 1: PBKDF2 Passphrase
+            priv_k = X25519PrivateKey.from_private_bytes(bytes.fromhex(own_x25519_priv_hex))
+            pub_k = X25519PublicKey.from_public_bytes(bytes.fromhex(peer_x25519_pub_hex))
+            shared_secret = priv_k.exchange(pub_k)
+            if shared_secret == b"\x00" * 32:
+                raise ValueError("Rejected all-zero X25519 shared secret.")
+            return smp_v2_encrypt_passphrase(payload_obj, shared_secret.hex())
 
-        aad = cls.HEADER_MAGIC + kdf_mode + salt
-        if not (CRYPTO_AVAILABLE and AESGCM is not None):
-            raise RuntimeError("cryptography (AESGCM) is required for SMP encryption.")
-        ciphertext = AESGCM(key).encrypt(nonce, compressed, aad)
-
-        binary_packet = cls.HEADER_MAGIC + kdf_mode + salt + nonce + ciphertext
-        return base64.urlsafe_b64encode(binary_packet).decode("ascii")
+        secret = cls._resolve_passphrase(passphrase)
+        return smp_v2_encrypt_passphrase(payload_obj, secret)
 
     @classmethod
     def _safe_zlib_decompress(cls, compressed: bytes, max_bytes: int = 50 * 1024 * 1024) -> bytes:
@@ -581,16 +702,32 @@ class SerenityMailCrypto:
         passphrase: Optional[str] = None,
         own_x25519_priv_hex: Optional[str] = None,
         peer_x25519_pub_hex: Optional[str] = None,
+        own_priv_v2: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """
-        Decrypts a SERENITY_SMP_V1 packet (or falls back to Brainuke .bmb format if no SMP header).
-        Returns the parsed JSON dictionary.
+        Decrypts SERENITY_SMP_V2 (0x11 Argon2id & 0x12 Hybrid KEM) and read-only
+        legacy SERENITY_SMP_V1\x00 / Brainuke .bmb packets.
         """
         clean_b64 = encoded_packet.strip()
         try:
-            raw_bytes = base64.urlsafe_b64decode(clean_b64)
+            pad = (-len(clean_b64)) % 4
+            raw_bytes = base64.urlsafe_b64decode(clean_b64 + ("=" * pad))
         except Exception:
             raw_bytes = base64.b64decode(clean_b64)
+
+        if raw_bytes.startswith(SMP_V2_MAGIC):
+            if not PQC_V2_AVAILABLE:
+                raise RuntimeError("System.pqc_crypto is required for SERENITY_SMP_V2 decryption.")
+            priv_v2 = cls._coerce_priv_v2(own_priv_v2)
+            eff_pass = passphrase
+            if not eff_pass and own_x25519_priv_hex and peer_x25519_pub_hex and len(raw_bytes) > 16 and raw_bytes[16] == 0x11:
+                priv_k = X25519PrivateKey.from_private_bytes(bytes.fromhex(own_x25519_priv_hex))
+                pub_k = X25519PublicKey.from_public_bytes(bytes.fromhex(peer_x25519_pub_hex))
+                ss = priv_k.exchange(pub_k)
+                if ss == b"\x00" * 32:
+                    raise ValueError("Rejected all-zero X25519 shared secret.")
+                eff_pass = ss.hex()
+            return smp_v2_decrypt(clean_b64, passphrase=eff_pass, own_priv=priv_v2)
 
         if not raw_bytes.startswith(cls.HEADER_MAGIC):
             return cls.decrypt_legacy_bmb(clean_b64, cls._resolve_passphrase(passphrase))
@@ -755,62 +892,70 @@ class CrossStateP2PTransport:
         cls,
         peer_id: str,
         display_name: str,
-        identity_keys: Dict[str, str],
+        identity_keys: Dict[str, Any],
         endpoint_url: str = "",
         app_edition: str = "SerenityPC-Main",
         dead_drop_hint: str = "",
     ) -> str:
         """
-        Generates a signed, copy-pasteable 'serenity-peer://' invite card containing
-        X25519 + Ed25519 public keys and WAN endpoint metadata for cross-state friend pairing.
+        Generates a signed, copy-pasteable 'serenity-peer://v2/...' invite card containing
+        IdentityPublicV2 (X25519 + ML-KEM-768 + Ed25519 + ML-DSA-65) and hybrid sig_v2.
         """
-        card = {
-            "v": 1,
+        if not PQC_V2_AVAILABLE:
+            raise RuntimeError("System.pqc_crypto is required to generate v2 invite cards.")
+        priv_v2 = SerenityMailCrypto._coerce_priv_v2(identity_keys)
+        if priv_v2 is None:
+            raise ValueError("IdentityPrivateV2 seeds are required to sign v2 invite cards.")
+        pub_v2 = priv_v2.public_identity()
+        fp_v2 = pub_v2.fingerprint()
+        card: Dict[str, Any] = {
+            "v": 2,
             "peer_id": peer_id,
             "name": display_name,
             "edition": app_edition,
             "endpoint": endpoint_url,
             "dead_drop": dead_drop_hint,
-            "x25519_pub": identity_keys["x25519_public_hex"],
-            "ed25519_pub": identity_keys["ed25519_public_hex"],
-            "fp": identity_keys["fingerprint"],
+            "identity_v2_pub": pub_v2.to_dict(),
+            "x25519_pub": pub_v2.kem_x25519_pk.hex(),
+            "ed25519_pub": pub_v2.sig_ed25519_pk.hex(),
+            "fp_v2": fp_v2,
+            "fp": fp_v2,
             "ts": int(time.time()),
         }
-        canonical = json.dumps(card, sort_keys=True, separators=(",", ":")).encode("utf-8")
-        priv_b = bytes.fromhex(identity_keys["ed25519_private_hex"])
-        if CRYPTO_AVAILABLE and Ed25519PrivateKey is not None:
-            sig = Ed25519PrivateKey.from_private_bytes(priv_b).sign(canonical).hex()
-        else:
-            sig = hmac.new(priv_b, canonical, hashlib.sha256).hexdigest()
-        card["sig"] = sig
-        encoded = base64.urlsafe_b64encode(
-            zlib.compress(json.dumps(card, separators=(",", ":")).encode("utf-8"))
-        ).decode("ascii")
-        return f"serenity-peer://{encoded}"
+        sig_v2_bytes = hybrid_sign(priv_v2, CTX_HANDSHAKE, canonical_json(card))
+        card["sig_v2"] = b64u_encode(sig_v2_bytes)
+        encoded = b64u_encode(zlib.compress(canonical_json(card)))
+        return f"serenity-peer://v2/{encoded}"
 
     @classmethod
     def parse_invite_code(cls, invite_code: str) -> Dict[str, Any]:
-        """Parses and cryptographically verifies a 'serenity-peer://' invite card."""
+        """Parses and cryptographically verifies a 'serenity-peer://v2/...' invite card (rejects v1)."""
+        if not PQC_V2_AVAILABLE:
+            raise RuntimeError("System.pqc_crypto is required to verify v2 invite cards.")
         raw = invite_code.strip()
-        if raw.startswith("serenity-peer://"):
-            raw = raw[len("serenity-peer://") :]
-        compressed = base64.urlsafe_b64decode(raw)
-        card = json.loads(SerenityMailCrypto._safe_zlib_decompress(compressed, max_bytes=1024 * 1024).decode("utf-8"))
-        sig_hex = card.pop("sig", None)
-        if not sig_hex:
-            raise ValueError("Invite card is missing cryptographic signature.")
-        canonical = json.dumps(card, sort_keys=True, separators=(",", ":")).encode("utf-8")
-        pub_b = bytes.fromhex(card["ed25519_pub"])
-        sig_b = bytes.fromhex(sig_hex)
-        if not (CRYPTO_AVAILABLE and Ed25519PublicKey is not None and len(pub_b) == 32 and len(sig_b) == 64):
-            raise ValueError("Invalid or unverifiable Ed25519 invite signature.")
-        Ed25519PublicKey.from_public_bytes(pub_b).verify(sig_b, canonical)
-        expected_fp = hashlib.sha256(
-            pub_b + bytes.fromhex(card["x25519_pub"])
-        ).hexdigest()[:24]
-        if card.get("fp") != expected_fp:
-            raise ValueError("Invite card fingerprint mismatch.")
-        card["sig"] = sig_hex
+        if not raw.startswith("serenity-peer://v2/"):
+            raise ValueError("Rejected legacy or malformed invite URI: 'serenity-peer://v2/' required.")
+        raw = raw[len("serenity-peer://v2/") :]
+        compressed = b64u_decode(raw)
+        card = json.loads(
+            SerenityMailCrypto._safe_zlib_decompress(compressed, max_bytes=1024 * 1024).decode("utf-8")
+        )
+        if card.get("v") != 2 or not card.get("sig_v2"):
+            raise ValueError("Invite card is missing v2 hybrid signature.")
+        sig_v2_b64 = card.pop("sig_v2")
+        pub_v2 = IdentityPublicV2.from_dict(card["identity_v2_pub"])
+        expected_fp = pub_v2.fingerprint()
+        if card.get("fp_v2") != expected_fp:
+            raise ValueError("Invite card fp_v2 mismatch.")
+        if not hybrid_verify(pub_v2, CTX_HANDSHAKE, canonical_json(card), b64u_decode(sig_v2_b64)):
+            raise ValueError("Invalid or tampered Hybrid Ed25519+ML-DSA-65 invite signature.")
+        card["sig_v2"] = sig_v2_b64
+        card["x25519_pub"] = pub_v2.kem_x25519_pk.hex()
+        card["ed25519_pub"] = pub_v2.sig_ed25519_pk.hex()
+        card["kem_mlkem768_public_b64u"] = b64u_encode(pub_v2.kem_mlkem768_pk)
+        card["sig_mldsa65_public_b64u"] = b64u_encode(pub_v2.sig_mldsa65_pk)
+        card["identity_v2_pub_b64u"] = b64u_encode(pub_v2.to_raw_bytes())
+        card["fp"] = expected_fp
         return card
 
     @classmethod
@@ -906,9 +1051,44 @@ class SerenityMailboxVault:
         for sub in ("Inbox", "Outbox", "Archive", "DeadDrop"):
             os.makedirs(os.path.join(self.mailbox_dir, sub), exist_ok=True)
 
+        self._master_key: Optional[bytes] = None
+        if PQC_V2_AVAILABLE:
+            key_path = os.path.join(os.path.dirname(self.db_path), ".serenity_mailbox_master.dpapi")
+            self._master_key = load_or_create_os_master_key(key_path)
+
         self._init_schema()
         inferred_user = os.path.basename(os.path.dirname(self.db_path)) or "SerenityUser"
         self.identity = self._load_or_create_identity(default_name=inferred_user)
+
+    def _seal(self, value: Optional[str], field_ctx: str) -> Optional[str]:
+        if not PQC_V2_AVAILABLE or self._master_key is None:
+            return value
+        return seal_column(value, self._master_key, field_ctx)
+
+    def _unseal(self, value: Optional[str], field_ctx: str) -> Optional[str]:
+        if not PQC_V2_AVAILABLE or self._master_key is None:
+            return value
+        return unseal_column(value, self._master_key, field_ctx)
+
+    def unseal_message_row(self, row: Dict[str, Any]) -> Dict[str, Any]:
+        out = dict(row)
+        if "subject" in out:
+            out["subject"] = self._unseal(out["subject"], "mailbox:subject") or ""
+        if "body" in out:
+            out["body"] = self._unseal(out["body"], "mailbox:body") or ""
+        if "attachment_json" in out:
+            out["attachment_json"] = self._unseal(out["attachment_json"], "mailbox:attachment_json") or "{}"
+        return out
+
+    def unseal_quarantine_row(self, row: Dict[str, Any]) -> Dict[str, Any]:
+        out = dict(row)
+        if "subject" in out:
+            out["subject"] = self._unseal(out["subject"], "quarantine:subject") or ""
+        if "content" in out:
+            out["content"] = self._unseal(out["content"], "quarantine:content") or ""
+        if "raw_envelope_json" in out:
+            out["raw_envelope_json"] = self._unseal(out["raw_envelope_json"], "quarantine:raw_envelope_json") or "{}"
+        return out
 
     @contextlib.contextmanager
     def _get_connection(self):
@@ -937,10 +1117,26 @@ class SerenityMailboxVault:
                     x25519_public_hex TEXT NOT NULL,
                     ed25519_private_hex TEXT NOT NULL,
                     ed25519_public_hex TEXT NOT NULL,
+                    kem_mlkem768_seed_enc TEXT DEFAULT '',
+                    kem_mlkem768_public_b64u TEXT DEFAULT '',
+                    sig_mldsa65_seed_enc TEXT DEFAULT '',
+                    sig_mldsa65_public_b64u TEXT DEFAULT '',
+                    fp_v2 TEXT DEFAULT '',
                     fingerprint TEXT NOT NULL,
                     created_at INTEGER NOT NULL
                 )
             """)
+            for col_def in (
+                "kem_mlkem768_seed_enc TEXT DEFAULT ''",
+                "kem_mlkem768_public_b64u TEXT DEFAULT ''",
+                "sig_mldsa65_seed_enc TEXT DEFAULT ''",
+                "sig_mldsa65_public_b64u TEXT DEFAULT ''",
+                "fp_v2 TEXT DEFAULT ''",
+            ):
+                try:
+                    cursor.execute(f"ALTER TABLE local_identity ADD COLUMN {col_def}")
+                except sqlite3.OperationalError:
+                    pass
 
             # 2. Paired Peers Address Book
             cursor.execute("""
@@ -952,6 +1148,9 @@ class SerenityMailboxVault:
                     dead_drop_path TEXT DEFAULT '',
                     x25519_public_hex TEXT DEFAULT '',
                     ed25519_public_hex TEXT DEFAULT '',
+                    kem_mlkem768_public_b64u TEXT DEFAULT '',
+                    sig_mldsa65_public_b64u TEXT DEFAULT '',
+                    fp_v2 TEXT DEFAULT '',
                     fingerprint TEXT DEFAULT '',
                     shared_passphrase TEXT DEFAULT '',
                     trust_status TEXT DEFAULT 'trusted',
@@ -959,6 +1158,15 @@ class SerenityMailboxVault:
                     last_seen INTEGER DEFAULT 0
                 )
             """)
+            for col_def in (
+                "kem_mlkem768_public_b64u TEXT DEFAULT ''",
+                "sig_mldsa65_public_b64u TEXT DEFAULT ''",
+                "fp_v2 TEXT DEFAULT ''",
+            ):
+                try:
+                    cursor.execute(f"ALTER TABLE peers ADD COLUMN {col_def}")
+                except sqlite3.OperationalError:
+                    pass
 
             # 3. Admitted Mailbox Messages (Inbox / Sent / Archive)
             cursor.execute("""
@@ -1022,37 +1230,81 @@ class SerenityMailboxVault:
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_quarantine_status ON quarantine_sandbox(status)")
             conn.commit()
 
+    def _unseal_identity_row(self, row_dict: Dict[str, Any]) -> Dict[str, Any]:
+        out = dict(row_dict)
+        out["x25519_private_hex"] = self._unseal(out.get("x25519_private_hex"), "identity:x25519_sk") or ""
+        out["ed25519_private_hex"] = self._unseal(out.get("ed25519_private_hex"), "identity:ed25519_sk") or ""
+        out["kem_mlkem768_seed_hex"] = self._unseal(out.get("kem_mlkem768_seed_enc"), "identity:mlkem768_seed") or ""
+        out["sig_mldsa65_seed_hex"] = self._unseal(out.get("sig_mldsa65_seed_enc"), "identity:mldsa65_seed") or ""
+        return out
+
     def _load_or_create_identity(self, default_name: str = "SerenityUser") -> Dict[str, Any]:
         with self._get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("SELECT * FROM local_identity WHERE id = 1")
             row = cursor.fetchone()
             if row:
-                return dict(row)
+                d = self._unseal_identity_row(dict(row))
+                # Upgrade legacy v1 identity or plaintext private key columns to sealed v2
+                needs_seal = not str(row["x25519_private_hex"] or "").startswith("pqc_v2:")
+                needs_pqc_keys = not d.get("kem_mlkem768_seed_hex") or not d.get("sig_mldsa65_seed_hex")
+                if PQC_V2_AVAILABLE and (needs_seal or needs_pqc_keys):
+                    if needs_pqc_keys:
+                        keys = SerenityMailCrypto.generate_identity_keypair()
+                        d.update(keys)
+                    cursor.execute("""
+                        UPDATE local_identity SET
+                            x25519_private_hex = ?, x25519_public_hex = ?,
+                            ed25519_private_hex = ?, ed25519_public_hex = ?,
+                            kem_mlkem768_seed_enc = ?, kem_mlkem768_public_b64u = ?,
+                            sig_mldsa65_seed_enc = ?, sig_mldsa65_public_b64u = ?,
+                            fp_v2 = ?, fingerprint = ?
+                        WHERE id = 1
+                    """, (
+                        self._seal(d["x25519_private_hex"], "identity:x25519_sk"),
+                        d["x25519_public_hex"],
+                        self._seal(d["ed25519_private_hex"], "identity:ed25519_sk"),
+                        d["ed25519_public_hex"],
+                        self._seal(d["kem_mlkem768_seed_hex"], "identity:mlkem768_seed"),
+                        d.get("kem_mlkem768_public_b64u", ""),
+                        self._seal(d["sig_mldsa65_seed_hex"], "identity:mldsa65_seed"),
+                        d.get("sig_mldsa65_public_b64u", ""),
+                        d.get("fp_v2") or d.get("fingerprint", ""),
+                        d.get("fp_v2") or d.get("fingerprint", ""),
+                    ))
+                    conn.commit()
+                return d
 
             keys = SerenityMailCrypto.generate_identity_keypair()
-            peer_id = f"serenity_{keys['fingerprint'][:12]}"
+            peer_id = f"serenity_{keys['fp_v2'][:12]}"
             now_ms = int(time.time() * 1000)
             cursor.execute("""
                 INSERT INTO local_identity (
                     id, peer_id, display_name, app_edition,
                     x25519_private_hex, x25519_public_hex,
                     ed25519_private_hex, ed25519_public_hex,
-                    fingerprint, created_at
-                ) VALUES (1, ?, ?, 'SerenityPC-Main', ?, ?, ?, ?, ?, ?)
+                    kem_mlkem768_seed_enc, kem_mlkem768_public_b64u,
+                    sig_mldsa65_seed_enc, sig_mldsa65_public_b64u,
+                    fp_v2, fingerprint, created_at
+                ) VALUES (1, ?, ?, 'SerenityPC-Main', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 peer_id,
                 default_name,
-                keys["x25519_private_hex"],
+                self._seal(keys["x25519_private_hex"], "identity:x25519_sk"),
                 keys["x25519_public_hex"],
-                keys["ed25519_private_hex"],
+                self._seal(keys["ed25519_private_hex"], "identity:ed25519_sk"),
                 keys["ed25519_public_hex"],
-                keys["fingerprint"],
+                self._seal(keys["kem_mlkem768_seed_hex"], "identity:mlkem768_seed"),
+                keys["kem_mlkem768_public_b64u"],
+                self._seal(keys["sig_mldsa65_seed_hex"], "identity:mldsa65_seed"),
+                keys["sig_mldsa65_public_b64u"],
+                keys["fp_v2"],
+                keys["fp_v2"],
                 now_ms,
             ))
             conn.commit()
             cursor.execute("SELECT * FROM local_identity WHERE id = 1")
-            return dict(cursor.fetchone())
+            return self._unseal_identity_row(dict(cursor.fetchone()))
 
     # --- PEER PAIRING & ADDRESS BOOK ---
 
@@ -1068,16 +1320,22 @@ class SerenityMailboxVault:
         fingerprint: str = "",
         shared_passphrase: str = "",
         trust_status: str = "trusted",
+        kem_mlkem768_public_b64u: str = "",
+        sig_mldsa65_public_b64u: str = "",
+        fp_v2: str = "",
     ) -> Dict[str, Any]:
         now_ms = int(time.time() * 1000)
+        sealed_pass = self._seal(shared_passphrase, "peers:shared_passphrase") if shared_passphrase else ""
+        eff_fp = fp_v2 or fingerprint
         with self._get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("""
                 INSERT OR REPLACE INTO peers (
                     peer_id, display_name, app_edition, endpoint_url, dead_drop_path,
-                    x25519_public_hex, ed25519_public_hex, fingerprint,
-                    shared_passphrase, trust_status, created_at, last_seen
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    x25519_public_hex, ed25519_public_hex,
+                    kem_mlkem768_public_b64u, sig_mldsa65_public_b64u, fp_v2,
+                    fingerprint, shared_passphrase, trust_status, created_at, last_seen
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 peer_id,
                 display_name,
@@ -1086,8 +1344,11 @@ class SerenityMailboxVault:
                 dead_drop_path,
                 x25519_public_hex,
                 ed25519_public_hex,
-                fingerprint,
-                shared_passphrase,
+                kem_mlkem768_public_b64u,
+                sig_mldsa65_public_b64u,
+                eff_fp,
+                eff_fp,
+                sealed_pass,
                 trust_status,
                 now_ms,
                 now_ms,
@@ -1096,7 +1357,7 @@ class SerenityMailboxVault:
         return self.get_peer(peer_id)
 
     def register_peer_from_invite(self, invite_code: str, shared_passphrase: str = "") -> Dict[str, Any]:
-        """Verifies a 'serenity-peer://' invite token and saves the friend into the address book."""
+        """Verifies a 'serenity-peer://v2/' invite token and saves the friend into the address book."""
         card = CrossStateP2PTransport.parse_invite_code(invite_code)
         return self.register_peer(
             peer_id=card["peer_id"],
@@ -1106,10 +1367,19 @@ class SerenityMailboxVault:
             dead_drop_path="",  # Ignore untrusted dead_drop paths from external invites
             x25519_public_hex=card["x25519_pub"],
             ed25519_public_hex=card["ed25519_pub"],
-            fingerprint=card["fp"],
+            kem_mlkem768_public_b64u=card.get("kem_mlkem768_public_b64u", ""),
+            sig_mldsa65_public_b64u=card.get("sig_mldsa65_public_b64u", ""),
+            fp_v2=card.get("fp_v2", card.get("fp", "")),
+            fingerprint=card.get("fp_v2", card.get("fp", "")),
             shared_passphrase=shared_passphrase,
             trust_status="trusted",
         )
+
+    def _unseal_peer_row(self, row: Dict[str, Any]) -> Dict[str, Any]:
+        out = dict(row)
+        if out.get("shared_passphrase"):
+            out["shared_passphrase"] = self._unseal(out["shared_passphrase"], "peers:shared_passphrase") or ""
+        return out
 
     def get_peer(self, peer_query: str) -> Optional[Dict[str, Any]]:
         """Resolves a peer by exact peer_id or case-insensitive display_name."""
@@ -1123,13 +1393,13 @@ class SerenityMailboxVault:
                 (q, q),
             )
             row = cursor.fetchone()
-            return dict(row) if row else None
+            return self._unseal_peer_row(dict(row)) if row else None
 
     def list_peers(self) -> List[Dict[str, Any]]:
         with self._get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("SELECT * FROM peers ORDER BY display_name ASC")
-            return [dict(r) for r in cursor.fetchall()]
+            return [self._unseal_peer_row(dict(r)) for r in cursor.fetchall()]
 
     # --- INTENT & RISK SCORING (CONTEXTUAL SANDBOX) ---
 
@@ -1174,9 +1444,28 @@ class SerenityDevMCPClient:
     to delegate coding, workspace exploration, and IDE file edits as a subagent.
     """
 
-    def __init__(self, base_url: str = "http://127.0.0.1:8002/mcp", mcp_token: str = ""):
+    def __init__(
+        self,
+        base_url: str = "http://127.0.0.1:8002/mcp",
+        mcp_token: str = "",
+        identity_provider: Optional[Callable[[], Any]] = None,
+    ):
         self.base_url = base_url
         self.mcp_token = mcp_token or os.environ.get("SERENITY_MCP_TOKEN", "")
+        self._identity_provider = identity_provider
+
+    def _pqc_auth_headers(self, url: str, body: bytes) -> Dict[str, str]:
+        if not PQC_V2_AVAILABLE or not callable(self._identity_provider):
+            return {}
+        try:
+            ident = self._identity_provider()
+            priv_v2 = SerenityMailCrypto._coerce_priv_v2(ident)
+            if priv_v2 is None:
+                return {}
+            path = urllib.parse.urlparse(url).path or "/mcp"
+            return sign_http_request_v2(priv_v2, "POST", path, body)
+        except Exception:
+            return {}
 
     def call_rpc(self, method: str, params: Optional[Dict[str, Any]] = None, timeout: float = 15.0) -> Dict[str, Any]:
         req_id = f"mcp_{uuid.uuid4().hex[:8]}"
@@ -1190,6 +1479,7 @@ class SerenityDevMCPClient:
         headers = {"Content-Type": "application/json"}
         if self.mcp_token:
             headers["Authorization"] = f"Bearer {self.mcp_token}"
+        headers.update(self._pqc_auth_headers(self.base_url, body))
 
         req = urllib.request.Request(self.base_url, data=body, headers=headers, method="POST")
         ca_bundle = os.environ.get("SERENITY_MCP_CA_BUNDLE", "").strip()
@@ -1242,7 +1532,10 @@ class Level2CourierAgent:
         mcp_url = "http://127.0.0.1:8002/mcp"
         if app is not None and hasattr(app, "config") and isinstance(app.config, dict):
             mcp_url = app.config.get("serenitydev_mcp_url", mcp_url) or mcp_url
-        self.mcp_client = mcp_client or SerenityDevMCPClient(base_url=mcp_url)
+        self.mcp_client = mcp_client or SerenityDevMCPClient(
+            base_url=mcp_url,
+            identity_provider=lambda: self.mailbox.identity,
+        )
 
     @staticmethod
     def _resolve_user_db_path(app: Any) -> Optional[str]:
@@ -1510,14 +1803,20 @@ class Level2CourierAgent:
 
             envelope = InterSerenityEnvelope(
                 type=packet_type.value,
+                version="2.0",
+                protocol_version=2,
+                sender_fp_v2=ident.get("fp_v2") or ident.get("fingerprint"),
                 sender={
                     "peer_id": ident["peer_id"],
                     "name": ident["display_name"],
                     "edition": ident["app_edition"],
                     "persona_lvl": courier_lvl,
-                    "fingerprint": ident["fingerprint"],
+                    "fingerprint": ident.get("fp_v2") or ident["fingerprint"],
+                    "fp_v2": ident.get("fp_v2") or ident["fingerprint"],
                     "ed25519_pub": ident["ed25519_public_hex"],
                     "x25519_pub": ident["x25519_public_hex"],
+                    "kem_mlkem768_public_b64u": ident.get("kem_mlkem768_public_b64u", ""),
+                    "sig_mldsa65_public_b64u": ident.get("sig_mldsa65_public_b64u", ""),
                 },
                 recipient={
                     "peer_id": peer["peer_id"],
@@ -1533,31 +1832,33 @@ class Level2CourierAgent:
                 },
             )
 
-            # Sign with local Ed25519 private key
-            SerenityMailCrypto.sign_envelope(envelope, ident["ed25519_private_hex"])
+            # Sign with local Hybrid Ed25519 + ML-DSA-65 v2 identity
+            SerenityMailCrypto.sign_envelope(envelope, ident)
 
-            # Encrypt with X25519 ECDH if peer public key is available, else explicit shared passphrase
+            # Encrypt with Hybrid X25519+ML-KEM-768 (0x12) if peer v2 pubkey available, else X25519 or passphrase (0x11)
+            peer_pub_v2 = SerenityMailCrypto._coerce_pub_v2(peer) if not peer.get("shared_passphrase") else None
             use_ecdh = bool(peer.get("x25519_public_hex") and not peer.get("shared_passphrase"))
-            if not use_ecdh and not peer.get("shared_passphrase"):
+            if peer_pub_v2 is None and not use_ecdh and not peer.get("shared_passphrase"):
                 return {
                     "status": "error",
-                    "message": f"Peer '{peer['display_name']}' lacks X25519 public key or shared passphrase.",
+                    "message": f"Peer '{peer['display_name']}' lacks PQC public key or shared passphrase.",
                 }
             smp_b64 = SerenityMailCrypto.encrypt_smp(
                 envelope,
                 passphrase=peer.get("shared_passphrase") or None,
                 own_x25519_priv_hex=ident["x25519_private_hex"] if use_ecdh else None,
                 peer_x25519_pub_hex=peer["x25519_public_hex"] if use_ecdh else None,
+                peer_pub_v2=peer_pub_v2,
             )
 
             self._emit_subagent_event(
                 sub_id,
                 "stream",
-                chunk=f"Encrypted SERENITY_SMP_V1 packet ({len(smp_b64)} bytes) for {peer['display_name']}.\n",
+                chunk=f"Encrypted SERENITY_SMP_V2 packet ({len(smp_b64)} bytes) for {peer['display_name']}.\n",
                 level=courier_lvl,
             )
 
-            # Record in local 'sent' folder
+            # Record in local 'sent' folder (with sealed sensitive columns)
             with self.mailbox._get_connection() as conn:
                 conn.execute("""
                     INSERT OR IGNORE INTO mailbox_messages (
@@ -1571,10 +1872,10 @@ class Level2CourierAgent:
                     ident["peer_id"],
                     ident["display_name"],
                     peer["peer_id"],
-                    subject,
-                    body,
+                    self.mailbox._seal(subject, "mailbox:subject"),
+                    self.mailbox._seal(body, "mailbox:body"),
                     attachment_type,
-                    json.dumps(attachment_data or {}),
+                    self.mailbox._seal(json.dumps(attachment_data or {}), "mailbox:attachment_json"),
                     dest_lvl,
                     exchange_mode.value,
                     envelope.timestamp,
@@ -1686,6 +1987,7 @@ class Level2CourierAgent:
                     passphrase=passphrase or (peer.get("shared_passphrase") if peer else None),
                     own_x25519_priv_hex=ident["x25519_private_hex"] if use_ecdh else None,
                     peer_x25519_pub_hex=peer["x25519_public_hex"] if use_ecdh else None,
+                    own_priv_v2=ident,
                 )
             except Exception:
                 raw_dict = None
@@ -1707,6 +2009,7 @@ class Level2CourierAgent:
                         passphrase=cand_pass,
                         own_x25519_priv_hex=ident["x25519_private_hex"] if use_ecdh else None,
                         peer_x25519_pub_hex=cand_peer["x25519_public_hex"] if use_ecdh else None,
+                        own_priv_v2=ident,
                     )
                     peer = cand_peer
                     break
@@ -1716,7 +2019,7 @@ class Level2CourierAgent:
                     continue
 
         if raw_dict is None:
-            raw_dict = SerenityMailCrypto.decrypt_smp(smp_b64, passphrase=passphrase)
+            raw_dict = SerenityMailCrypto.decrypt_smp(smp_b64, passphrase=passphrase, own_priv_v2=ident)
 
         # Handle Legacy Brainuke .bmb format transparently
         if raw_dict.get("type") == "brainuke_messageboard_packet":
@@ -1747,11 +2050,22 @@ class Level2CourierAgent:
         if not peer:
             peer = self.mailbox.get_peer(sender_id)
 
-        # Verify Ed25519 signature if public key is known
+        # Verify Hybrid v2 (or read-only v1) signature if public key is known
         sig_valid = False
-        pub_hex = (peer.get("ed25519_public_hex") if peer else None) or envelope.sender.get("ed25519_pub", "")
-        if pub_hex and envelope.signature_hex:
-            sig_valid = SerenityMailCrypto.verify_envelope_signature(envelope, pub_hex)
+        pub_key_obj: Any = None
+        if peer and peer.get("kem_mlkem768_public_b64u") and peer.get("sig_mldsa65_public_b64u"):
+            pub_key_obj = peer
+        elif isinstance(envelope.sender, dict) and envelope.sender.get("kem_mlkem768_public_b64u") and envelope.sender.get("sig_mldsa65_public_b64u"):
+            pub_key_obj = {
+                "x25519_public_hex": envelope.sender.get("x25519_pub", ""),
+                "ed25519_public_hex": envelope.sender.get("ed25519_pub", ""),
+                "kem_mlkem768_public_b64u": envelope.sender.get("kem_mlkem768_public_b64u", ""),
+                "sig_mldsa65_public_b64u": envelope.sender.get("sig_mldsa65_public_b64u", ""),
+            }
+        else:
+            pub_key_obj = (peer.get("ed25519_public_hex") if peer else None) or envelope.sender.get("ed25519_pub", "")
+        if pub_key_obj and (envelope.sig_v2 or envelope.signature_hex):
+            sig_valid = SerenityMailCrypto.verify_envelope_signature(envelope, pub_key_obj)
 
         subject = str(envelope.payload.get("subject", "")).strip()
         body = str(envelope.payload.get("body", "")).strip()
@@ -1800,9 +2114,9 @@ class Level2CourierAgent:
                     sender_id,
                     sender_name,
                     envelope.type,
-                    subject,
-                    body,
-                    envelope.to_json(),
+                    self.mailbox._seal(subject, "quarantine:subject"),
+                    self.mailbox._seal(body, "quarantine:content"),
+                    self.mailbox._seal(envelope.to_json(), "quarantine:raw_envelope_json"),
                     intent_label,
                     risk_score,
                     hold_str,
@@ -1837,10 +2151,10 @@ class Level2CourierAgent:
                 sender_id,
                 sender_name,
                 ident["peer_id"],
-                subject,
-                body,
+                self.mailbox._seal(subject, "mailbox:subject"),
+                self.mailbox._seal(body, "mailbox:body"),
                 envelope.payload.get("attachment_type", "none"),
-                json.dumps(envelope.payload.get("attachment", {})),
+                self.mailbox._seal(json.dumps(envelope.payload.get("attachment", {})), "mailbox:attachment_json"),
                 effective_lvl,
                 envelope.mode,
                 envelope.timestamp,
@@ -1875,7 +2189,8 @@ class Level2CourierAgent:
                 return {"status": "error", "message": f"Quarantine ID {quarantine_id} not found."}
 
             if act == "admit":
-                env = InterSerenityEnvelope.from_json(row["raw_envelope_json"])
+                unsealed_row = self.mailbox.unseal_quarantine_row(dict(row))
+                env = InterSerenityEnvelope.from_json(unsealed_row["raw_envelope_json"])
                 raw_target_lvl = int(env.recipient.get("target_lvl", 2))
                 cecilia_p2p_mode = (
                     getattr(self.app, "config", {}).get("cecilia_p2p_mode", "quarantine_gate")
@@ -1897,10 +2212,10 @@ class Level2CourierAgent:
                     row["sender_id"],
                     row["sender_name"],
                     self.mailbox.identity["peer_id"],
-                    row["subject"],
-                    row["content"],
+                    self.mailbox._seal(unsealed_row["subject"], "mailbox:subject"),
+                    self.mailbox._seal(unsealed_row["content"], "mailbox:body"),
                     env.payload.get("attachment_type", "none"),
-                    json.dumps(env.payload.get("attachment", {})),
+                    self.mailbox._seal(json.dumps(env.payload.get("attachment", {})), "mailbox:attachment_json"),
                     effective_lvl,
                     env.mode,
                     now_ms,
@@ -1979,6 +2294,8 @@ class Level2CourierAgent:
                     mcp_token = getattr(self.mcp_client, "mcp_token", "")
                     if mcp_token:
                         headers["Authorization"] = f"Bearer {mcp_token}"
+                    if hasattr(self.mcp_client, "_pqc_auth_headers"):
+                        headers.update(self.mcp_client._pqc_auth_headers(f"{base_url}/ask", ask_payload))
                     ca_bundle = os.environ.get("SERENITY_MCP_CA_BUNDLE", "").strip()
                     ctx = ssl.create_default_context(
                         cafile=ca_bundle if ca_bundle and os.path.isfile(ca_bundle) else None

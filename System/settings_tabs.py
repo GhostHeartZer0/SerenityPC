@@ -1755,7 +1755,7 @@ def build_users_tab(parent, app, win, vars_dict):
     addr_combo.pack(side=tk.LEFT)
 
     # 5. Secure Vault Section Below
-    vault_lf = tk.LabelFrame(frame, text="🔐 Secure Vault Encryption Panel", bg=THEME["bg_color"],
+    vault_lf = tk.LabelFrame(frame, text="🔐 Secure Vault Encryption Panel (Argon2id + AES-256-GCM)", bg=THEME["bg_color"],
                              fg=THEME["electric_blue"], font=app.fonts["bold"], padx=8, pady=6)
     vault_lf.pack(fill=tk.X, pady=(12, 6))
 
@@ -1765,9 +1765,9 @@ def build_users_tab(parent, app, win, vars_dict):
     def _refresh_vault():
         if hasattr(app, 'vault_manager') and app.vault_manager and app.vault_manager.is_lock_enabled():
             if app.vault_manager.is_locked():
-                v_status_lbl.config(text="● LOCKED (Encrypted)", fg="#ff4444")
+                v_status_lbl.config(text="● LOCKED (Argon2id + AES-256-GCM)", fg="#ff4444")
             else:
-                v_status_lbl.config(text="● ACTIVE (Unlocked)", fg="#00ff88")
+                v_status_lbl.config(text="● ACTIVE (Argon2id + AES-256-GCM Unlocked)", fg="#00ff88")
         else:
             v_status_lbl.config(text="○ DISABLED (Plaintext)", fg="#888888")
 

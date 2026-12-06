@@ -15,6 +15,16 @@ import contextlib
 from pathlib import Path
 from typing import List, Dict, Any, Optional, Tuple
 
+try:
+    from System.pqc_crypto import load_or_create_os_master_key, seal_column, unseal_column
+    PQC_V2_AVAILABLE = True
+except ImportError:
+    try:
+        from pqc_crypto import load_or_create_os_master_key, seal_column, unseal_column
+        PQC_V2_AVAILABLE = True
+    except ImportError:
+        PQC_V2_AVAILABLE = False
+
 
 class SemanticVault:
     """Manages long-term semantic persistence, interaction logging, and DMN distillation."""
@@ -28,7 +38,21 @@ class SemanticVault:
 
         self.db_path = str(Path(db_path).resolve())
         os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
+        self._master_key: Optional[bytes] = None
+        if PQC_V2_AVAILABLE:
+            key_path = os.path.join(os.path.dirname(self.db_path), ".serenity_semantic_master.dpapi")
+            self._master_key = load_or_create_os_master_key(key_path)
         self._init_schema()
+
+    def _seal(self, value: Optional[str], field_ctx: str) -> Optional[str]:
+        if not PQC_V2_AVAILABLE or self._master_key is None:
+            return value
+        return seal_column(value, self._master_key, field_ctx)
+
+    def _unseal(self, value: Optional[str], field_ctx: str) -> Optional[str]:
+        if not PQC_V2_AVAILABLE or self._master_key is None:
+            return value
+        return unseal_column(value, self._master_key, field_ctx)
 
     @contextlib.contextmanager
     def _get_connection(self):
@@ -101,10 +125,10 @@ class SemanticVault:
                 )
                 VALUES (?, ?, ?, ?, ?, 0, ?, ?)
             """, (
-                user_input,
-                thought_stream,
-                final_response,
-                json.dumps(affect_state or {}),
+                self._seal(user_input, "semantic:user_input"),
+                self._seal(thought_stream, "semantic:thought_stream"),
+                self._seal(final_response, "semantic:final_response"),
+                self._seal(json.dumps(affect_state or {}), "semantic:affect_state"),
                 int(time.time() * 1000),
                 importance_weight,
                 turn_uuid
@@ -145,8 +169,10 @@ class SemanticVault:
         last_row = cursor.execute(
             "SELECT insight FROM distilled_insights ORDER BY id DESC LIMIT 1"
         ).fetchone()
-        if last_row and str(last_row[0] or "").strip().lower() == low_insight:
-            return -1
+        if last_row:
+            prev_txt = self._unseal(str(last_row[0] or ""), "semantic:insight") or ""
+            if prev_txt.strip().lower() == low_insight:
+                return -1
         cursor.execute("""
             INSERT INTO distilled_insights (
                 insight, emotional_shift, world_delta, concept_family,
@@ -154,9 +180,9 @@ class SemanticVault:
             )
             VALUES (?, ?, ?, ?, ?, ?, ?)
         """, (
-            clean_insight,
-            json.dumps(emotional_shift or {}),
-            json.dumps(world_delta or {}),
+            self._seal(clean_insight, "semantic:insight"),
+            self._seal(json.dumps(emotional_shift or {}), "semantic:emotional_shift"),
+            self._seal(json.dumps(world_delta or {}), "semantic:world_delta"),
             concept_family,
             float(importance_weight),
             float(dominance_weight),
@@ -204,11 +230,14 @@ class SemanticVault:
 
             grounding = []
             for row in rows:
+                ins = self._unseal(row["insight"], "semantic:insight") or ""
+                emo = self._unseal(row["emotional_shift"], "semantic:emotional_shift") or "{}"
+                wld = self._unseal(row["world_delta"], "semantic:world_delta") or "{}"
                 grounding.append({
                     "id": row["id"],
-                    "insight": row["insight"],
-                    "emotional_shift": json.loads(row["emotional_shift"] or "{}"),
-                    "world_delta": json.loads(row["world_delta"] or "{}"),
+                    "insight": ins,
+                    "emotional_shift": json.loads(emo),
+                    "world_delta": json.loads(wld),
                     "concept_family": row["concept_family"] or "general",
                     "importance_weight": float(row["importance_weight"] or 1.0),
                     "dominance_weight": float(row["dominance_weight"] or 0.5),
@@ -232,30 +261,32 @@ class SemanticVault:
             with self._get_connection() as conn:
                 cursor = conn.cursor()
                 try:
-                    conditions = " OR ".join(["insight LIKE ? OR concept_family LIKE ?" for _ in tokens])
-                    params = []
-                    for t in tokens:
-                        p = f"%{t}%"
-                        params.extend([p, p])
-                    cursor.execute(f"""
+                    cursor.execute("""
                         SELECT id, insight, emotional_shift, world_delta, concept_family,
                                importance_weight, dominance_weight, timestamp
                         FROM distilled_insights
-                        WHERE {conditions}
                         ORDER BY importance_weight DESC, timestamp DESC
-                        LIMIT ?
-                    """, (*params, limit))
+                        LIMIT 200
+                    """)
                     for row in cursor.fetchall():
-                        matched.append({
-                            "id": row["id"],
-                            "insight": row["insight"],
-                            "emotional_shift": json.loads(row["emotional_shift"] or "{}"),
-                            "world_delta": json.loads(row["world_delta"] or "{}"),
-                            "concept_family": row["concept_family"] or "general",
-                            "importance_weight": float(row["importance_weight"] or 1.0),
-                            "dominance_weight": float(row["dominance_weight"] or 0.5),
-                            "timestamp": row["timestamp"]
-                        })
+                        ins = self._unseal(row["insight"], "semantic:insight") or ""
+                        cf = row["concept_family"] or "general"
+                        hay = f"{ins} {cf}".lower()
+                        if any(t in hay for t in tokens):
+                            emo = self._unseal(row["emotional_shift"], "semantic:emotional_shift") or "{}"
+                            wld = self._unseal(row["world_delta"], "semantic:world_delta") or "{}"
+                            matched.append({
+                                "id": row["id"],
+                                "insight": ins,
+                                "emotional_shift": json.loads(emo),
+                                "world_delta": json.loads(wld),
+                                "concept_family": cf,
+                                "importance_weight": float(row["importance_weight"] or 1.0),
+                                "dominance_weight": float(row["dominance_weight"] or 0.5),
+                                "timestamp": row["timestamp"]
+                            })
+                            if len(matched) >= limit:
+                                break
                 except Exception:
                     pass
 
@@ -280,7 +311,15 @@ class SemanticVault:
                 ORDER BY timestamp DESC
                 LIMIT ?
             """, (limit,))
-            return [dict(r) for r in cursor.fetchall()]
+            out = []
+            for r in cursor.fetchall():
+                d = dict(r)
+                d["user_input"] = self._unseal(d.get("user_input"), "semantic:user_input") or ""
+                d["thought_stream"] = self._unseal(d.get("thought_stream"), "semantic:thought_stream") or ""
+                d["final_response"] = self._unseal(d.get("final_response"), "semantic:final_response") or ""
+                d["affect_state"] = self._unseal(d.get("affect_state"), "semantic:affect_state") or "{}"
+                out.append(d)
+            return out
 
     def trim_fluff(self, text: str, endpoint: Optional[str] = None) -> str:
         """Trims conversational filler before archive/simmer ingestion while preserving facts/code."""
@@ -325,9 +364,12 @@ class SemanticVault:
 
             distilled_count = 0
             for row in unsimmered:
-                u_in = self.trim_fluff((row["user_input"] or "").strip())
-                resp = self.trim_fluff((row["final_response"] or "").strip())
-                t_stream = row["thought_stream"] or ""
+                u_raw = self._unseal(row["user_input"], "semantic:user_input") or ""
+                r_raw = self._unseal(row["final_response"], "semantic:final_response") or ""
+                t_raw = self._unseal(row["thought_stream"], "semantic:thought_stream") or ""
+                u_in = self.trim_fluff(u_raw.strip())
+                resp = self.trim_fluff(r_raw.strip())
+                t_stream = t_raw
 
                 if model_distill_func:
                     try:

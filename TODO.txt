@@ -1,6 +1,7 @@
 # SerenityPC TODO List
 
 ## Pending Verification
+- [ ] Live Android hardware launch (`SerenityDroid` & `Brainuke/brainuke_extension`) over ADB/device to verify `AndroidKeystoreVault.kt` TEE/StrongBox wrapping key (`serenity_droid_pqc_master_v2`) on real hardware (0 ADB devices/emulators attached during PQC v2 rollout).
 Total VRAM: 15.76 / 21.9 GB: That readout is summing Dedicated VRAM (5.10 GB) + Shared VRAM (10.65 GB) against 6.0 GB + 15.9 GB, rather than reporting the 6 GB physical pool separately.
 ### 0. v1.10.0 Release Verification (`Security, Users & P2P`, System Prompt Editor, 3-Mode Cecilia, Archive & Trim Oversight)
 - [ ] Human verification: Open Settings -> `Security, Users & P2P` tab (renamed Tab 5) to verify relocated Inter-Serenity P2P Courier (`messaging_default_level`) & Cecilia P2P Gatekeeper (`cecilia_p2p_mode`) controls and 8-char Vault password minimum.
