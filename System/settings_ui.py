@@ -54,6 +54,9 @@ def run_auto_detect(app, window=None):
 
     recommendations = {}
     for tier in tiers:
+        if vram_gb <= 0:
+            recommendations[tier] = 0
+            continue
         path = app.model_paths.get(tier, "").lower()
 
         # APEX GUARD: Force everything to -1 for E-series / small companion models
@@ -66,8 +69,20 @@ def run_auto_detect(app, window=None):
             recommendations[tier] = 16
             continue
 
-        # MOE / Large Model GUARD: Cap at 8 layers on 6GB VRAM to prevent WDDM Shared System Memory PCIe spill
-        if vram_gb < 7 and any(x in path for x in ["26b", "27b", "30b", "31b", "moe"]):
+        # MOE / Large Model GUARD: With HAO exps=CPU/Auto, offload full attention/router spine (99 layers)
+        # while routed experts stay in RAM; only cap to 8 layers when HAO is disabled ("None").
+        hao_mode = str(app.config.get("hao_preset", "Auto") or "Auto")
+        is_moe_tier = any(x in path for x in ["26b", "30b", "moe", "a4b", "a3b"])
+        if is_moe_tier:
+            if hao_mode in ("exps=CPU", "Auto", "CUDA_Host") and vram_gb >= 5.5:
+                recommendations[tier] = 99
+                continue
+            elif vram_gb < 7:
+                recommendations[tier] = 8
+                continue
+
+        # Dense 27B / 31B on < 7GB VRAM: Safe ceiling 8 layers
+        if vram_gb < 7 and any(x in path for x in ["27b", "31b"]):
             recommendations[tier] = 8
             continue
         
@@ -408,7 +423,7 @@ def open_settings_window(app, is_generating=None):
             "active_template": tk.StringVar(value=""),
             "template_mode": tk.StringVar(value="modify"),
             "dynamic_params_var": tk.BooleanVar(value=app.config.get("dynamic_params_enabled", True)),
-            "hao_var": tk.StringVar(value=app.config.get("hao_preset", "exps=CPU")),
+            "hao_var": tk.StringVar(value=app.config.get("hao_preset", "Auto")),
             "repeat_mode_var": tk.StringVar(value=app.config.get("repeat_detection_mode", "lazy")),
             "ratio_var": tk.IntVar(value=app.config.get("max_token_ratio", 4)),
             "overfill_behavior_var": tk.StringVar(value=app.config.get("overfill_behavior_mode", app.config.get("budget_recovery_mode", "wrapup"))),

@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -141,8 +142,17 @@ class MediaGenerator:
         try:
             from System.vision_handler import VisionHandler
             self._push_event("thinking_status", "Evacuating VRAM for Media Synthesis...")
-            if self.app and getattr(self.app, "model", None) is not None and hasattr(self.app, "offload_model"):
-                self.app.offload_model()
+            if self.app and getattr(self.app, "model", None) is not None:
+                is_main = threading.current_thread() is threading.main_thread()
+                if hasattr(self.app, "_evacuate_model_vram"):
+                    self.app._evacuate_model_vram()
+                    q = getattr(self.app, "process_queue", None)
+                    if q is not None:
+                        q.put({"status": "vision_oneshot_finish"})
+                elif is_main and hasattr(self.app, "offload_model"):
+                    self.app.offload_model()
+                else:
+                    VisionHandler.hygiene_gate()
             else:
                 VisionHandler.hygiene_gate()
         except Exception as e:
@@ -245,6 +255,7 @@ class MediaGenerator:
         ]
         if "flux" in os.path.basename(model_path).lower():
             cmd.append("--clip-on-cpu")
+        proc = None
         try:
             self._push_event("thinking_status", f"Synthesizing Image ({w}x{h}, {steps} steps)...")
             proc = subprocess.Popen(
@@ -263,6 +274,19 @@ class MediaGenerator:
         except Exception as e:
             print(f"[MEDIA GEN] sd-cli image error: {e}")
             return False
+        finally:
+            if proc is not None:
+                if proc.stdout is not None:
+                    try:
+                        proc.stdout.close()
+                    except Exception:
+                        pass
+                if proc.poll() is None:
+                    try:
+                        proc.kill()
+                        proc.wait(timeout=2)
+                    except Exception:
+                        pass
 
     def _run_sd_cli_animation(
         self, cli_path: str, model_path: str, prompt: str, out_path: str,
@@ -294,7 +318,12 @@ class MediaGenerator:
                 return False
 
             if mode == "gif" and Image is not None:
-                pil_frames = [Image.open(p).convert("RGB") for p in frame_files]
+                pil_frames = []
+                for p in frame_files:
+                    with Image.open(p) as im:
+                        pil_frames.append(im.convert("RGB"))
+                if not pil_frames:
+                    return False
                 pil_frames[0].save(
                     out_path,
                     save_all=True,
@@ -370,7 +399,7 @@ class MediaGenerator:
         max_r = int(min(w, h) * 0.28)
 
         if is_diagram or "-->" in prompt or "graph " in prompt.lower():
-            nodes = [s.strip() for s in re.split(r"-->|->|\n|;", prompt) if s.strip()][:6]
+            nodes = [s.strip() for s in re.split(r"--!>|-->|->|\n|;", prompt) if s.strip()][:6]
             if not nodes:
                 nodes = ["Input Prompt", "Serenity Engine", "Visual Output"]
             box_w = min(int(w * 0.68), 360)
@@ -464,16 +493,23 @@ class MediaGenerator:
                 return False
 
             if cv2 is not None:
+                vw = None
                 try:
                     fourcc = cv2.VideoWriter_fourcc(*"mp4v")
                     vw = cv2.VideoWriter(out_path, fourcc, float(fps), (w, h))
-                    for fp in frame_paths:
-                        bgr = cv2.imread(fp)
-                        if bgr is not None:
-                            vw.write(cv2.resize(bgr, (w, h)))
-                    vw.release()
+                    if vw.isOpened():
+                        for fp in frame_paths:
+                            bgr = cv2.imread(fp)
+                            if bgr is not None:
+                                vw.write(cv2.resize(bgr, (w, h)))
                 except Exception:
                     pass
+                finally:
+                    if vw is not None:
+                        try:
+                            vw.release()
+                        except Exception:
+                            pass
 
             if not os.path.isfile(out_path) and shutil.which("ffmpeg"):
                 try:

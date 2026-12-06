@@ -152,7 +152,8 @@ class KVManager:
         Evaluates the message list. If it exceeds the maximum context threshold,
         trims non-system conversational fluff cleanly and prunes down to `prune_ratio` * max_context via Tri-Attention.
         """
-        current_tokens = self._get_messages_token_count(messages)
+        orig_toks = [self._estimate_tokens(m.get("content", "")) for m in messages]
+        current_tokens = sum(orig_toks)
 
         # If we have headroom, we don't prune. We use a 90% threshold for triggering
         trigger_threshold = int(self.max_context_tokens * 0.9)
@@ -175,16 +176,22 @@ class KVManager:
 
         # Work on shallow copies so caller's raw history is never mutated; never alter system prompts or latest user turn
         working_messages: List[Dict[str, Any]] = []
+        working_toks: List[int] = []
         last_idx = len(messages) - 1
         for idx, msg in enumerate(messages):
             m_copy = dict(msg)
             content = m_copy.get("content")
             is_mandatory = (m_copy.get("role") == "system" or idx == last_idx)
+            tok_cnt = orig_toks[idx]
             if not is_mandatory and isinstance(content, str) and len(content) > 64:
-                m_copy["content"] = self.trim_fluff(content)
+                trimmed = self.trim_fluff(content)
+                if trimmed != content:
+                    m_copy["content"] = trimmed
+                    tok_cnt = self._estimate_tokens(trimmed)
             working_messages.append(m_copy)
+            working_toks.append(tok_cnt)
 
-        trimmed_tokens = self._get_messages_token_count(working_messages)
+        trimmed_tokens = sum(working_toks)
         if trimmed_tokens < trigger_threshold:
             self.logger.info(f"[TriAttention] Pre-KV Fluff Trim resolved overflow. Tokens: {current_tokens} -> {trimmed_tokens}")
             return working_messages
@@ -197,7 +204,7 @@ class KVManager:
         tokens_accumulated = 0
 
         for idx in sorted_indices:
-            msg_tokens = self._estimate_tokens(working_messages[idx].get("content", ""))
+            msg_tokens = working_toks[idx]
             is_mandatory = (working_messages[idx].get("role") == "system" or idx == last_idx)
 
             if tokens_accumulated + msg_tokens <= target_tokens or is_mandatory:
@@ -206,7 +213,7 @@ class KVManager:
 
         kept_indices = sorted(list(set(kept_indices)))
         pruned_messages = [working_messages[i] for i in kept_indices]
-        new_tokens = self._get_messages_token_count(pruned_messages)
+        new_tokens = sum(working_toks[i] for i in kept_indices)
 
         self.logger.info(f"[TriAttention] KV Pruning Complete. Kept {len(kept_indices)}/{len(messages)} turns. Tokens: {current_tokens} -> {new_tokens}")
         return pruned_messages
@@ -382,15 +389,19 @@ class KVManager:
                 i += 1
             groups.append(grp)
 
-        # Pass 1: Drop oldest turn groups while keeping the final turn group intact
-        while len(groups) > 1:
-            candidate = ([sys_msg] if sys_msg is not None else []) + [m for g in groups for m in g]
-            if _total_toks(candidate) <= hard_budget:
-                return candidate
-            groups.pop(0)
+        # Pass 1: Drop oldest turn groups using precomputed group token counts + running sum
+        group_toks = [sum(cls._estimate_message_tokens(m, tokenize_fn) for m in g) for g in groups]
+        sys_toks = cls._estimate_message_tokens(sys_msg, tokenize_fn) if sys_msg is not None else 0
+        running_total = 64 + sys_toks + sum(group_toks)
+        start_idx = 0
+        while start_idx < len(groups) - 1 and running_total > hard_budget:
+            running_total -= group_toks[start_idx]
+            start_idx += 1
+        if start_idx > 0:
+            groups = groups[start_idx:]
 
         kept = ([sys_msg] if sys_msg is not None else []) + [m for g in groups for m in g]
-        if _total_toks(kept) <= hard_budget:
+        if running_total <= hard_budget:
             return kept
 
         # Pass 2: Downsample multimodal parts & middle-truncate oversized messages
@@ -461,6 +472,7 @@ class KVManager:
 
 
 class TurboVecIndex:
+    _LVL7_FILE_RE = None
     """
     Vault-aware multi-root archive index across History/, active Users/<profile>/,
     and optional extended_archive_dir (.history.jsonz, .history.encz, semantic_vault.db).
@@ -658,6 +670,18 @@ class TurboVecIndex:
                 conn.close()
         return texts, meta_list
 
+    @staticmethod
+    def _normalize_content(raw_content: Any) -> str:
+        if raw_content is None:
+            return ""
+        if isinstance(raw_content, list):
+            return " ".join(
+                part.get("text", "") if isinstance(part, dict) else str(part)
+                for part in raw_content
+                if part is not None
+            ).strip()
+        return str(raw_content)
+
     def ingest_needed_files(self, active_model_path: Optional[str], active_level: Optional[int], lookup_mode: str, vault_manager: Any = None):
         if self.mode == "off":
             return
@@ -756,7 +780,7 @@ class TurboVecIndex:
                             m_persona = str(msg.get("persona", "")).strip().lower()
                             if active_level != 7 and (m_lvl == 7 or 7 in f_levels or m_persona == "cecilia"):
                                 continue
-                            content = msg.get("content", "")
+                            content = self._normalize_content(msg.get("content"))
                             if len(content) > 20:
                                 texts.append(content)
                                 temp_metadata.append({
@@ -818,13 +842,18 @@ class TurboVecIndex:
 
                 meta_file = os.path.basename(str(meta.get("file", ""))).lower()
                 meta_lvls = meta.get("levels") or []
-                meta_lvl7 = (
-                    meta.get("level") == 7
-                    or (7 in meta_lvls)
-                    or str(meta.get("persona", "")).strip().lower() == "cecilia"
-                    or "cecilia" in meta_file
-                    or bool(re.search(r"_lvls?(?:[0-9_]*_)?7(?:_[0-9_]+)?\.history\.", meta_file))
-                )
+                meta_lvl7 = meta.get("is_lvl7")
+                if meta_lvl7 is None:
+                    if TurboVecIndex._LVL7_FILE_RE is None:
+                        TurboVecIndex._LVL7_FILE_RE = re.compile(r"_lvls?(?:[0-9_]*_)?7(?:_[0-9_]+)?\.history\.")
+                    meta_lvl7 = (
+                        meta.get("level") == 7
+                        or (7 in meta_lvls)
+                        or str(meta.get("persona", "")).strip().lower() == "cecilia"
+                        or "cecilia" in meta_file
+                        or bool(TurboVecIndex._LVL7_FILE_RE.search(meta_file))
+                    )
+                    meta["is_lvl7"] = meta_lvl7
                 if meta_lvl7 and active_level != 7:
                     mask[i] = False
                     continue
@@ -859,7 +888,7 @@ class TurboVecIndex:
                     if len(indices) > 0:
                         for idx in indices[0]:
                             if 0 <= idx < len(self.metadata) and mask[idx]:
-                                results.append(self.metadata[idx]["content"])
+                                results.append(self._normalize_content(self.metadata[idx].get("content")))
                     return results
                 except Exception as e:
                     print(f"[TURBOVEC] Vector search failed ({e}), falling back to keyword search.")
@@ -870,10 +899,11 @@ class TurboVecIndex:
             scored_res = []
             for i, meta in enumerate(self.metadata):
                 if mask[i]:
-                    c_lower = meta["content"].lower()
+                    content_text = self._normalize_content(meta.get("content"))
+                    c_lower = content_text.lower()
                     score = sum(c_lower.count(t) for t in query_terms)
                     if score > 0:
-                        scored_res.append((score, meta["content"]))
+                        scored_res.append((score, content_text))
 
             scored_res.sort(key=lambda x: x[0], reverse=True)
             return [text for _, text in scored_res[:top_k]]

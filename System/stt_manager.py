@@ -33,6 +33,7 @@ class STTManager:
         self.channels = channels
         self.is_recording = False
         self._audio_chunks: List[np.ndarray] = []
+        self._chunks_lock = threading.Lock()
         self._record_stream = None
         self._record_thread: Optional[threading.Thread] = None
         self._recognizer = sr.Recognizer() if sr is not None else None
@@ -68,14 +69,16 @@ class STTManager:
             return False
 
         try:
-            self._audio_chunks = []
+            with self._chunks_lock:
+                self._audio_chunks.clear()
             self.is_recording = True
 
             def _audio_callback(indata, frames, time_info, status):
                 if status:
                     print(f"[STT] Audio Stream Status: {status}")
                 if self.is_recording:
-                    self._audio_chunks.append(indata.copy())
+                    with self._chunks_lock:
+                        self._audio_chunks.append(indata.copy())
 
             self._record_stream = sd.InputStream(
                 samplerate=self.sample_rate,
@@ -114,12 +117,19 @@ class STTManager:
                 print(f"[STT] Error closing record stream: {e}")
             self._record_stream = None
 
-        if not self._audio_chunks:
-            print("[STT] No audio data recorded.")
-            return None
+        with self._chunks_lock:
+            if not self._audio_chunks:
+                print("[STT] No audio data recorded.")
+                return None
+            try:
+                audio_data = np.concatenate(self._audio_chunks, axis=0)
+            except Exception as e:
+                print(f"[STT] Error packaging audio to WAV: {e}")
+                return None
+            finally:
+                self._audio_chunks.clear()
 
         try:
-            audio_data = np.concatenate(self._audio_chunks, axis=0)
             wav_io = io.BytesIO()
             with wave.open(wav_io, "wb") as wav_file:
                 wav_file.setnchannels(self.channels)
@@ -180,8 +190,18 @@ class STTManager:
                                         {"type": "text", "text": "Transcribe the following speech segment into text. Output only the verbatim transcription."}
                                     ]}
                                 ]
-                                res = llm_model.create_chat_completion(messages=msgs, max_tokens=256, temperature=0.1)
-                                transcript = res["choices"][0]["message"]["content"].strip()
+                                model_lock = getattr(llm_model, "lock", None) or getattr(llm_model, "_lock", None)
+                                if model_lock is not None:
+                                    with model_lock:
+                                        res = llm_model.create_chat_completion(messages=msgs, max_tokens=256, temperature=0.1, stream=False)
+                                else:
+                                    res = llm_model.create_chat_completion(messages=msgs, max_tokens=256, temperature=0.1, stream=False)
+                                if isinstance(res, dict):
+                                    choices = res.get("choices") or []
+                                    if choices and isinstance(choices[0], dict):
+                                        transcript = (choices[0].get("message", {}).get("content") or "").strip()
+                                else:
+                                    raise ValueError(f"Unexpected non-dict ASR response: {type(res).__name__}")
                                 print(f"[STT] Local Multimodal LLM ASR transcript: {transcript}")
                             except Exception as llm_err:
                                 error_msg = f"Offline transcription requires CMU Sphinx, Vosk, or a loaded multimodal model. ({llm_err})"

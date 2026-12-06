@@ -33,6 +33,50 @@ RAW_RESPONSE_TAGS = {
 }
 
 
+_CONTROL_TAG_RES = [
+    re.compile(pat, re.IGNORECASE | re.DOTALL)
+    for pat in (
+        r"</?\|thought\|>",
+        r"<\|channel\|?>\s*(?:thought|text|final|assistant|analysis|reasoning)?",
+        r"<channel\|>\s*(?:thought|text|final|assistant|analysis|reasoning)?",
+        r"</?channel\|?>",
+        r"</?\|channel\|>",
+        r"</?thought>",
+        r"</?think>",
+        r"<start_of_turn>", r"<end_of_turn>",
+        r"<\|turn\|>", r"<\|turn>[a-z_]*\n?", r"<turn\|>", r"</turn>",
+        r"<bos>", r"<eos>",
+        r"\[/DRAFT\]", r"\[/thinking\]", r"\[/thought\]", r"\[/reasoning\]",
+        r"\[DRAFT\]", r"\[thinking\]", r"\[thought\]", r"\[reasoning\]",
+        r"[\u27e6\u27e7⟦⟧]",
+    )
+]
+
+_THOUGHT_BLOCK_RE = re.compile(
+    r'(?s)(?:'
+    r'<(?:think|thought|\|thought\|)>(.*?)(?:</(?:think|thought|\|thought\|)>|$)'
+    r'|(?:<\|channel\|?>|<channel\|>)\s*(?:thought|analysis|reasoning)(.*?)(?:<\|channel\|?>\s*(?:final|text|assistant)|<channel\|>|</channel\|?>|$)'
+    r'|\[(?:thinking|thought|reasoning)\](.*?)(?:\[/(?:thinking|thought|reasoning)\]|$)'
+    r')',
+    re.IGNORECASE,
+)
+
+_STAGE3_RE = re.compile(
+    r'(?:(?:\*\*|\*|__)?\[\s*(?:STAGE\s*3(?::\s*REFINED\s*RESPONSE)?|PERSONA|SPEECH|REFINED_RESPONSE|AUTHENTIC_VOICE|CECILIA)\s*\](?:\*\*|\*|__)?|(?:\*\*|\*|__)\s*(?:STAGE\s*3(?::\s*REFINED\s*RESPONSE)?|PERSONA|SPEECH|REFINED_RESPONSE|AUTHENTIC_VOICE|CECILIA)\s*(?:\*\*|\*|__)|^\s*⚡?\s*Cecilia(?:\s*\([^)]*\))?:)',
+    re.IGNORECASE | re.MULTILINE,
+)
+
+_STAGE2_RE = re.compile(
+    r'(?:(?:\*\*|\*|__)?\[\s*(?:STAGE\s*2(?::\s*RAW\s*UNFILTERED\s*RESPONSE)?|RAW_RESPONSE|UNFILTERED)\s*\](?:\*\*|\*|__)?|(?:\*\*|\*|__)\s*(?:STAGE\s*2(?::\s*RAW\s*UNFILTERED\s*RESPONSE)?|RAW_RESPONSE|UNFILTERED)\s*(?:\*\*|\*|__))',
+    re.IGNORECASE,
+)
+
+_CECILIA_PREFIX_RE = re.compile(r'^(?:⚡?\s*Cecilia(?:\s*\([^)]*\))?:\s*)', re.IGNORECASE)
+_SPEECH_HDR_CECILIA_RE = re.compile(r'^⚡?\s*Cecilia(\s*\([^)]*\))?:', re.IGNORECASE)
+_SPEECH_HDR_BRACKET_RE = re.compile(r'^(?:\*\*\s*)?\[\s*(STAGE\s*3(?::\s*REFINED\s*RESPONSE)?|PERSONA|SPEECH|REFINED_RESPONSE|AUTHENTIC_VOICE|CECILIA)\s*\](?:\s*\*\*)?', re.IGNORECASE)
+_SPEECH_HDR_BOLD_RE = re.compile(r'^\*\*\s*(STAGE\s*3(?::\s*REFINED\s*RESPONSE)?|PERSONA|SPEECH|REFINED_RESPONSE|AUTHENTIC_VOICE|CECILIA)\s*\*\*', re.IGNORECASE)
+
+
 class ThoughtIsolation:
     """Enforces strict isolation between private reasoning scratchpads and speech output."""
 
@@ -41,22 +85,9 @@ class ThoughtIsolation:
         """Removes XML and token wrappers from raw generation text."""
         if not text:
             return ""
-        patterns = [
-            r"</?\|thought\|>",
-            r"</?\|channel>thought", r"</?channel\|>",
-            r"</?\|channel\|>thought", r"</?\|channel\|>",
-            r"</?thought>",
-            r"</?think>",
-            r"<start_of_turn>", r"<end_of_turn>",
-            r"<\|turn>[a-z_]*\n?", r"<turn\|>", r"</turn>",
-            r"<bos>", r"<eos>",
-            r"\[/DRAFT\]", r"\[/thinking\]", r"\[/thought\]", r"\[/reasoning\]",
-            r"\[DRAFT\]", r"\[thinking\]", r"\[thought\]", r"\[reasoning\]",
-            r"[\u27e6\u27e7⟦⟧]"
-        ]
         res = text
-        for pat in patterns:
-            res = re.sub(pat, "", res, flags=re.IGNORECASE | re.DOTALL)
+        for pat_re in _CONTROL_TAG_RES:
+            res = pat_re.sub("", res)
         return res.strip()
 
     def isolate_stages(self, thought_stream: str, raw_response: str) -> Tuple[str, str, str]:
@@ -66,31 +97,29 @@ class ThoughtIsolation:
         2. raw_response: Unfiltered tactical/technical analysis (Stage 2).
         3. final_response: Authentic refined Cecilia dialogue (Stage 3).
         """
-        t_cleaned = self.strip_control_tags(thought_stream)
-        r_cleaned = raw_response.strip()
+        t_cleaned = self.strip_control_tags(thought_stream or "")
+        r_cleaned = (raw_response or "").strip()
 
-        # Extract any embedded thought blocks in raw_response
-        thought_match = re.search(r'(?s)<(?:think|thought|\|thought\|)>(.*?)</(?:think|thought|\|thought\|)>', r_cleaned, re.IGNORECASE)
-        if thought_match:
-            embedded_thought = self.strip_control_tags(thought_match.group(1).strip())
-            if not t_cleaned:
-                t_cleaned = embedded_thought
-            else:
-                t_cleaned = f"{t_cleaned}\n{embedded_thought}".strip()
-            r_cleaned = (r_cleaned[:thought_match.start()] + " " + r_cleaned[thought_match.end():]).strip()
+        # Extract all embedded thought blocks in raw_response (including unclosed EOF blocks)
+        extracted_thoughts = []
+        non_thought_parts = []
+        last_end = 0
+        for m in _THOUGHT_BLOCK_RE.finditer(r_cleaned):
+            non_thought_parts.append(r_cleaned[last_end:m.start()])
+            raw_embedded = next((g for g in m.groups() if g is not None), "")
+            emb = self.strip_control_tags(raw_embedded.strip())
+            if emb:
+                extracted_thoughts.append(emb)
+            last_end = m.end()
+        if extracted_thoughts:
+            non_thought_parts.append(r_cleaned[last_end:])
+            joined_thoughts = "\n".join(extracted_thoughts).strip()
+            t_cleaned = f"{t_cleaned}\n{joined_thoughts}".strip() if t_cleaned else joined_thoughts
+            r_cleaned = " ".join(p.strip() for p in non_thought_parts if p.strip()).strip()
 
         # Check for explicit Stage markers
-        stage3_match = re.search(
-            r'(?:(?:\*\*|\*|__)?\[\s*(?:STAGE\s*3(?::\s*REFINED\s*RESPONSE)?|PERSONA|SPEECH|REFINED_RESPONSE|AUTHENTIC_VOICE|CECILIA)\s*\](?:\*\*|\*|__)?|(?:\*\*|\*|__)\s*(?:STAGE\s*3(?::\s*REFINED\s*RESPONSE)?|PERSONA|SPEECH|REFINED_RESPONSE|AUTHENTIC_VOICE|CECILIA)\s*(?:\*\*|\*|__)|⚡?\s*Cecilia(?:\s*\([^)]*\))?:)',
-            r_cleaned,
-            re.IGNORECASE
-        )
-
-        stage2_match = re.search(
-            r'(?:(?:\*\*|\*|__)?\[\s*(?:STAGE\s*2(?::\s*RAW\s*UNFILTERED\s*RESPONSE)?|RAW_RESPONSE|UNFILTERED)\s*\](?:\*\*|\*|__)?|(?:\*\*|\*|__)\s*(?:STAGE\s*2(?::\s*RAW\s*UNFILTERED\s*RESPONSE)?|RAW_RESPONSE|UNFILTERED)\s*(?:\*\*|\*|__))',
-            r_cleaned,
-            re.IGNORECASE
-        )
+        stage3_match = _STAGE3_RE.search(r_cleaned)
+        stage2_match = _STAGE2_RE.search(r_cleaned)
 
         if stage3_match:
             split_idx = stage3_match.end()
@@ -99,7 +128,7 @@ class ThoughtIsolation:
             if stage2_match and stage2_match.start() < stage3_match.start():
                 raw_tactical = r_cleaned[stage2_match.end():stage3_match.start()].strip()
             # Clean persona prefix if duplicated
-            speech = re.sub(r'^(?:⚡?\s*Cecilia(?:\s*\([^)]*\))?:\s*)', '', speech, flags=re.IGNORECASE).strip()
+            speech = _CECILIA_PREFIX_RE.sub("", speech).strip()
             return t_cleaned, raw_tactical, self.strip_control_tags(speech)
 
         # Fallback: check if entire raw response is wrapped in thought/deconstruction headers
@@ -117,23 +146,23 @@ class ThoughtIsolation:
 
         if speech_lines:
             speech = "\n".join(speech_lines).strip()
-            speech = re.sub(r'^(?:⚡?\s*Cecilia(?:\s*\([^)]*\))?:\s*)', '', speech, flags=re.IGNORECASE).strip()
+            speech = _CECILIA_PREFIX_RE.sub("", speech).strip()
             return t_cleaned, "", self.strip_control_tags(speech)
 
-        clean_resp = re.sub(r'^(?:⚡?\s*Cecilia(?:\s*\([^)]*\))?:\s*)', '', r_cleaned, flags=re.IGNORECASE).strip()
+        clean_resp = _CECILIA_PREFIX_RE.sub("", r_cleaned).strip()
         return t_cleaned, "", self.strip_control_tags(clean_resp)
 
     def _is_speech_header(self, line: str) -> bool:
-        s = line.strip()
-        if re.match(r'^⚡?\s*Cecilia(\s*\([^)]*\))?:', s, re.IGNORECASE):
+        s = (line or "").strip()
+        if _SPEECH_HDR_CECILIA_RE.match(s):
             return True
-        if re.match(r'^(?:\*\*\s*)?\[\s*(STAGE\s*3(?::\s*REFINED\s*RESPONSE)?|PERSONA|SPEECH|REFINED_RESPONSE|AUTHENTIC_VOICE|CECILIA)\s*\](?:\s*\*\*)?', s, re.IGNORECASE):
+        if _SPEECH_HDR_BRACKET_RE.match(s):
             return True
-        if re.match(r'^\*\*\s*(STAGE\s*3(?::\s*REFINED\s*RESPONSE)?|PERSONA|SPEECH|REFINED_RESPONSE|AUTHENTIC_VOICE|CECILIA)\s*\*\*', s, re.IGNORECASE):
+        if _SPEECH_HDR_BOLD_RE.match(s):
             return True
         return False
 
     def sanitize_speech(self, raw_text: str) -> str:
         """Sanitizes final text ensuring no leaked thinking tags or internal headers remain."""
-        _, _, speech = self.isolate_stages("", raw_text)
+        _, _, speech = self.isolate_stages("", raw_text or "")
         return speech
