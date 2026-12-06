@@ -179,18 +179,19 @@ def test_mail_and_courier_crypto_fail_closed_and_quarantine(tmp_path):
         identity_keys=alice_keys,
         dead_drop_hint="C:\\outside\\malicious\\deaddrop",
     )
-    raw_b64 = invite.split("serenity-peer://", 1)[1]
-    card = json.loads(zlib.decompress(base64.urlsafe_b64decode(raw_b64)).decode("utf-8"))
+    raw_b64 = invite.split("serenity-peer://v2/", 1)[1]
+    raw_b64_padded = raw_b64 + ("=" * ((-len(raw_b64)) % 4))
+    card = json.loads(zlib.decompress(base64.urlsafe_b64decode(raw_b64_padded)).decode("utf-8"))
     forged_card = dict(card)
-    forged_card["sig"] = "00" * 64
-    forged_invite = "serenity-peer://" + base64.urlsafe_b64encode(zlib.compress(json.dumps(forged_card).encode())).decode()
+    forged_card["sig_v2"] = base64.urlsafe_b64encode(b"\x00" * 3373).decode().rstrip("=")
+    forged_invite = "serenity-peer://v2/" + base64.urlsafe_b64encode(zlib.compress(json.dumps(forged_card).encode())).decode().rstrip("=")
     with pytest.raises(Exception):
         CrossStateP2PTransport.parse_invite_code(forged_invite)
 
     # Without signature must fail closed too
     unsigned_card = dict(card)
-    unsigned_card.pop("sig", None)
-    unsigned_invite = "serenity-peer://" + base64.urlsafe_b64encode(zlib.compress(json.dumps(unsigned_card).encode())).decode()
+    unsigned_card.pop("sig_v2", None)
+    unsigned_invite = "serenity-peer://v2/" + base64.urlsafe_b64encode(zlib.compress(json.dumps(unsigned_card).encode())).decode().rstrip("=")
     with pytest.raises(ValueError):
         CrossStateP2PTransport.parse_invite_code(unsigned_invite)
 
