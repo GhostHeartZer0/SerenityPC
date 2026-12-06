@@ -10,6 +10,8 @@ if base_dir not in sys.path:
 
 import tkinter as tk
 from tkinter import messagebox, ttk
+import atexit
+import queue
 import subprocess
 import time
 import traceback
@@ -383,27 +385,39 @@ class WidgetLogger:
         self.widget = widget
         self.tag = tag
         self.chat_template_handler = chat_template_handler
+        self._ct_lock = threading.Lock()
         self._in_chat_template = False
         self._last_ct_ts = 0.0
+        self._pending_queue = queue.SimpleQueue()
         self.original_stream = sys.__stdout__ if tag == "stdout" else sys.__stderr__
+        if self.widget is not None and threading.current_thread() is threading.main_thread():
+            try:
+                self.widget.after(50, self._poll_queue)
+            except Exception:
+                pass
+
+    def is_in_chat_template(self):
+        with self._ct_lock:
+            return self._in_chat_template
 
     def _is_chat_template_chunk(self, text):
         low = text.lower()
-        if "chat_template" in low or "chat template" in low:
-            self._in_chat_template = True
-            self._last_ct_ts = time.time()
-            return True
-        if self._in_chat_template and (time.time() - self._last_ct_ts) < 2.0:
-            stripped = text.strip()
-            if not stripped or any(tok in text for tok in ("{%", "%}", "{{", "}}", "add_generation_prompt", "bos_token", "eos_token", "messages")) or text.startswith((" ", "\t")):
+        with self._ct_lock:
+            if "chat_template" in low or "chat template" in low:
+                self._in_chat_template = True
                 self._last_ct_ts = time.time()
                 return True
-            self._in_chat_template = False
-        if len(text) > 200 and "{%" in text and "{{" in text:
-            self._in_chat_template = True
-            self._last_ct_ts = time.time()
-            return True
-        return False
+            if self._in_chat_template and (time.time() - self._last_ct_ts) < 2.0:
+                stripped = text.strip()
+                if not stripped or any(tok in text for tok in ("{%", "%}", "{{", "}}", "add_generation_prompt", "bos_token", "eos_token", "messages")) or text.startswith((" ", "\t")):
+                    self._last_ct_ts = time.time()
+                    return True
+                self._in_chat_template = False
+            if len(text) > 200 and "{%" in text and "{{" in text:
+                self._in_chat_template = True
+                self._last_ct_ts = time.time()
+                return True
+            return False
 
     def write(self, text):
         # Filtering spam patterns (preserve chat template dumps for collapsible error log)
@@ -419,22 +433,56 @@ class WidgetLogger:
                 except Exception:
                     pass
 
-        if not tk._default_root or not self.widget or not hasattr(self.widget, 'winfo_exists') or not self.widget.winfo_exists():
-            try: self.original_stream.write(text)
-            except: pass
+        self._pending_queue.put((is_ct, text))
+        if threading.current_thread() is threading.main_thread():
+            self._flush_queue()
+
+    def _poll_queue(self):
+        self._flush_queue()
+        try:
+            if self.widget and hasattr(self.widget, 'winfo_exists') and self.widget.winfo_exists():
+                self.widget.after(50, self._poll_queue)
+        except Exception:
+            pass
+
+    def _flush_queue(self):
+        items = []
+        for _ in range(500):
+            try:
+                items.append(self._pending_queue.get_nowait())
+            except queue.Empty:
+                break
+        if not items:
             return
 
-        if is_ct and callable(self.chat_template_handler):
-            try:
-                self.widget.after_idle(self.chat_template_handler, text)
-                return
-            except tk.TclError:
-                pass
+        widget_ok = False
+        try:
+            widget_ok = bool(tk._default_root and self.widget and hasattr(self.widget, 'winfo_exists') and self.widget.winfo_exists())
+        except Exception:
+            widget_ok = False
 
-        try: self.widget.after_idle(self._write_to_widget, text)
-        except tk.TclError:
-            try: self.original_stream.write(text)
-            except: pass
+        if not widget_ok:
+            for _, text in items:
+                try:
+                    self.original_stream.write(text)
+                except Exception:
+                    pass
+            return
+
+        normal_buf = []
+        for is_ct, text in items:
+            if is_ct and callable(self.chat_template_handler):
+                if normal_buf:
+                    self._write_to_widget("".join(normal_buf))
+                    normal_buf.clear()
+                try:
+                    self.chat_template_handler(text)
+                    continue
+                except Exception:
+                    pass
+            normal_buf.append(text)
+        if normal_buf:
+            self._write_to_widget("".join(normal_buf))
 
     def _write_to_widget(self, text):
         try:
@@ -455,6 +503,8 @@ class WidgetLogger:
         except tk.TclError: pass
 
     def flush(self):
+        if threading.current_thread() is threading.main_thread():
+            self._flush_queue()
         try: self.original_stream.flush()
         except: pass
 
@@ -464,24 +514,42 @@ class FileAndWidgetLogger:
         self.widget_logger = WidgetLogger(widget, tag, chat_template_handler=chat_template_handler)
         self.log_file = log_file
         self.original_stream = sys.__stderr__
+        self._file_lock = threading.Lock()
+        self._log_fp = None
         try:
             log_dir = os.path.dirname(log_file)
             if log_dir and not os.path.exists(log_dir): os.makedirs(log_dir, exist_ok=True)
-            with open(self.log_file, 'a', encoding='utf-8') as f:
-                f.write(f"\n--- Log session started at {time.strftime('%Y-%m-%d %H:%M:%S')} ---\n")
+            self._log_fp = open(self.log_file, 'a', encoding='utf-8', buffering=1)
+            self._log_fp.write(f"\n--- Log session started at {time.strftime('%Y-%m-%d %H:%M:%S')} ---\n")
+            atexit.register(self.close)
         except Exception as e:
+            self._log_fp = None
             self.original_stream.write(f"FATAL: Failed to initialize log file {self.log_file}: {e}\n")
+
+    def close(self):
+        with self._file_lock:
+            if self._log_fp is not None:
+                try:
+                    self._log_fp.flush()
+                    self._log_fp.close()
+                except Exception:
+                    pass
+                self._log_fp = None
 
     def write(self, text):
         # Filtering spam patterns (preserve chat template chunks)
         low = text.lower()
-        is_ct_hint = ("chat_template" in low or "chat template" in low or self.widget_logger._in_chat_template)
+        is_ct_hint = ("chat_template" in low or "chat template" in low or self.widget_logger.is_in_chat_template())
         if not is_ct_hint and any(p in text for p in SPAM_PATTERNS):
             return
 
         self.widget_logger.write(text)
         try:
-            with open(self.log_file, 'a', encoding='utf-8') as f: f.write(text)
+            with self._file_lock:
+                if self._log_fp is not None:
+                    self._log_fp.write(text)
+                else:
+                    with open(self.log_file, 'a', encoding='utf-8') as f: f.write(text)
         except Exception as e:
             try:
                 self.original_stream.write(f"FATAL: Failed to write to log file: {e}\n")
@@ -489,6 +557,12 @@ class FileAndWidgetLogger:
             except: pass
 
     def flush(self):
+        with self._file_lock:
+            if self._log_fp is not None:
+                try:
+                    self._log_fp.flush()
+                except Exception:
+                    pass
         self.widget_logger.flush()
 
 
@@ -722,22 +796,30 @@ class MediaProcessor:
         print(f"[MEDIA] Watcher started on: {folder_path}")
 
     def _watcher_loop(self, folder_path):
-        """Background file watching pinned to E-cores."""
-        HardwareProfile.pin_to_e_cores()
-        HardwareProfile.set_priority("normal")
-        known_files = set(os.listdir(folder_path))
+        """Background file watching loop."""
+        known_files = None
         while not self.stop_event.is_set():
             try:
                 current_files = set(os.listdir(folder_path))
-                new_files = current_files - known_files
-                for f in new_files:
-                    if f.endswith((".mp4", ".mkv", ".avi", ".mov")):
-                        time.sleep(2) # Finish writing
-                        full_path = os.path.join(folder_path, f)
-                        self.app.root.after(0, lambda p=full_path: self.app.initiate_vision_analysis("video", p, "Analyze recent gameplay."))
-                known_files = current_files
-                time.sleep(5)
-            except: time.sleep(10)
+                if known_files is None:
+                    known_files = current_files
+                else:
+                    new_files = current_files - known_files
+                    for f in new_files:
+                        if f.endswith((".mp4", ".mkv", ".avi", ".mov")):
+                            if self.stop_event.wait(2):
+                                return
+                            full_path = os.path.join(folder_path, f)
+                            root = getattr(self.app, "root", None)
+                            if root is not None:
+                                try:
+                                    root.after(0, lambda p=full_path: self.app.initiate_vision_analysis("video", p, "Analyze recent gameplay."))
+                                except Exception:
+                                    pass
+                    known_files = current_files
+                self.stop_event.wait(5)
+            except Exception:
+                self.stop_event.wait(10)
 
     @staticmethod
     def get_adaptive_chunk_size(current_size, success):
@@ -760,13 +842,15 @@ class SystemMonitor:
             try:
                 nvidia_ml.nvmlInit()
                 self.gpu_handle = nvidia_ml.nvmlDeviceGetHandleByIndex(0)
+                if self.app is not None:
+                    self.app.gpu_handle = self.gpu_handle
             except Exception:
                 self.gpu_handle = None
             
         threading.Thread(target=self._stats_loop, daemon=True).start()
 
     @staticmethod
-    def _get_cpu_temp(wmi_cimv2=None):
+    def _get_cpu_temp(wmi_cimv2=None, wmi_cache=None):
         # 1. Cross-platform / psutil sensors_temperatures
         try:
             if hasattr(psutil, "sensors_temperatures"):
@@ -778,10 +862,15 @@ class SystemMonitor:
         except Exception: pass
 
         # 2. LibreHardwareMonitor / OpenHardwareMonitor via win32com
-        for ns in ["root\\LibreHardwareMonitor", "root\\OpenHardwareMonitor"]:
+        for key, ns in (("lhm", "root\\LibreHardwareMonitor"), ("ohm", "root\\OpenHardwareMonitor")):
             try:
-                import win32com.client
-                w = win32com.client.GetObject(f"winmgmts:\\\\.\\{ns}")
+                if wmi_cache is not None:
+                    w = wmi_cache.get(key)
+                    if w is None:
+                        continue
+                else:
+                    import win32com.client
+                    w = win32com.client.GetObject(f"winmgmts:\\\\.\\{ns}")
                 sensors = w.ExecQuery("SELECT SensorType, Name, Value FROM Sensor")
                 for s in sensors:
                     if s.SensorType == 'Temperature' and 'cpu' in str(s.Name).lower():
@@ -789,7 +878,7 @@ class SystemMonitor:
             except Exception: pass
 
         # 3. Windows ThermalZoneInformation (root\\cimv2 standard perf counters, non-admin)
-        if wmi_cimv2 is None:
+        if wmi_cimv2 is None and wmi_cache is None:
             try:
                 import win32com.client
                 wmi_cimv2 = win32com.client.GetObject("winmgmts:\\\\.\\root\\cimv2")
@@ -820,8 +909,13 @@ class SystemMonitor:
 
         # 4. MSAcpi_ThermalZoneTemperature (root\\wmi, admin fallback)
         try:
-            import win32com.client
-            w_wmi = win32com.client.GetObject("winmgmts:\\\\.\\root\\wmi")
+            if wmi_cache is not None:
+                w_wmi = wmi_cache.get("wmi")
+                if w_wmi is None:
+                    return "N/A"
+            else:
+                import win32com.client
+                w_wmi = win32com.client.GetObject("winmgmts:\\\\.\\root\\wmi")
             temp_info = w_wmi.ExecQuery("SELECT CurrentTemperature FROM MSAcpi_ThermalZoneTemperature")
             for t in temp_info:
                 c = (float(t.CurrentTemperature) / 10.0) - 273.15
@@ -832,12 +926,17 @@ class SystemMonitor:
         return "N/A"
 
     @staticmethod
-    def _get_cpu_power(wmi_cimv2=None, cpu_pct=None):
+    def _get_cpu_power(wmi_cimv2=None, cpu_pct=None, wmi_cache=None):
         # 1. LibreHardwareMonitor / OpenHardwareMonitor
-        for ns in ["root\\LibreHardwareMonitor", "root\\OpenHardwareMonitor"]:
+        for key, ns in (("lhm", "root\\LibreHardwareMonitor"), ("ohm", "root\\OpenHardwareMonitor")):
             try:
-                import win32com.client
-                w = win32com.client.GetObject(f"winmgmts:\\\\.\\{ns}")
+                if wmi_cache is not None:
+                    w = wmi_cache.get(key)
+                    if w is None:
+                        continue
+                else:
+                    import win32com.client
+                    w = win32com.client.GetObject(f"winmgmts:\\\\.\\{ns}")
                 sensors = w.ExecQuery("SELECT SensorType, Name, Value FROM Sensor")
                 for s in sensors:
                     if s.SensorType == 'Power' and 'cpu' in str(s.Name).lower():
@@ -845,7 +944,7 @@ class SystemMonitor:
             except Exception: pass
 
         # 2. Windows RAPL Energy Meter Counters (root\\cimv2, non-admin)
-        if wmi_cimv2 is None:
+        if wmi_cimv2 is None and wmi_cache is None:
             try:
                 import win32com.client
                 wmi_cimv2 = win32com.client.GetObject("winmgmts:\\\\.\\root\\cimv2")
@@ -917,11 +1016,21 @@ class SystemMonitor:
             pythoncom.CoInitialize()
         except Exception: pass
 
-        wmi_cimv2 = None
+        wmi_cache = {}
         try:
             import win32com.client
-            wmi_cimv2 = win32com.client.GetObject("winmgmts:\\\\.\\root\\cimv2")
+            for key, ns in (
+                ("cimv2", "root\\cimv2"),
+                ("lhm", "root\\LibreHardwareMonitor"),
+                ("ohm", "root\\OpenHardwareMonitor"),
+                ("wmi", "root\\wmi"),
+            ):
+                try:
+                    wmi_cache[key] = win32com.client.GetObject(f"winmgmts:\\\\.\\{ns}")
+                except Exception:
+                    wmi_cache[key] = None
         except Exception: pass
+        wmi_cimv2 = wmi_cache.get("cimv2")
 
         try:
             while not self.stop_event.is_set():
@@ -936,8 +1045,8 @@ class SystemMonitor:
                         stats["CPU"] = f"{cpu_pct_val:.1f}%"
                         stats["RAM"] = f"{vm.used / (1024**2):.0f} / {vm.total / (1024**2):.0f} MB"
                     
-                    stats["CPU Temp"] = SystemMonitor._get_cpu_temp(wmi_cimv2)
-                    stats["CPU Power"] = SystemMonitor._get_cpu_power(wmi_cimv2, cpu_pct_val)
+                    stats["CPU Temp"] = SystemMonitor._get_cpu_temp(wmi_cimv2, wmi_cache=wmi_cache)
+                    stats["CPU Power"] = SystemMonitor._get_cpu_power(wmi_cimv2, cpu_pct_val, wmi_cache=wmi_cache)
                     
                     # GPU Stats (NVML & Shared VRAM)
                     shared_total_gb = vm.total / (2 * 1024**3)
@@ -989,6 +1098,7 @@ class SystemMonitor:
                 time.sleep(2)
         finally:
             wmi_cimv2 = None
+            wmi_cache.clear()
             try:
                 import pythoncom
                 pythoncom.CoUninitialize()
@@ -1015,15 +1125,34 @@ def log_uncaught_exception(exc_type, exc_value, exc_traceback):
         messagebox.showerror("Fatal Error", f"A critical error occurred. Please check {os.path.basename(error_log_file)} for details.")
         root.destroy()
     except: pass
+_FAULT_LOG_FILE = None
+
+
+def _close_fault_log():
+    global _FAULT_LOG_FILE
+    if _FAULT_LOG_FILE is not None:
+        try:
+            faulthandler.disable()
+        except Exception:
+            pass
+        try:
+            _FAULT_LOG_FILE.close()
+        except Exception:
+            pass
+        _FAULT_LOG_FILE = None
+
+
 def enable_fault_debugging():
     """Enables faulthandler to capture segfaults and hard crashes."""
+    global _FAULT_LOG_FILE
     try:
         # Use a dedicated file for faulthandler to avoid mixing with regular logs
-        import os, faulthandler
         log_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "Logs")
         if not os.path.exists(log_dir): os.makedirs(log_dir, exist_ok=True)
-        fault_log = open(os.path.join(log_dir, "fault_log.txt"), "a", encoding="utf-8")
-        faulthandler.enable(file=fault_log, all_threads=True)
+        _close_fault_log()
+        _FAULT_LOG_FILE = open(os.path.join(log_dir, "fault_log.txt"), "a", encoding="utf-8")
+        atexit.register(_close_fault_log)
+        faulthandler.enable(file=_FAULT_LOG_FILE, all_threads=True)
         print("[DEBUG] Faulthandler enabled. Hard crashes will be logged to Logs/fault_log.txt")
     except Exception as e:
         print(f"[DEBUG] Failed to enable faulthandler: {e}")
@@ -1340,6 +1469,14 @@ class DynamicStatusWidget(tk.Frame):
 
     def start(self):
         if not self.winfo_exists(): return
+        for job_attr in ("_anim_job", "_prayer_job", "_linger_job"):
+            job_id = getattr(self, job_attr, None)
+            if job_id:
+                try:
+                    self.after_cancel(job_id)
+                except Exception:
+                    pass
+                setattr(self, job_attr, None)
         self._is_active = True
         self._start_time = time.time()
         self._token_count = 0
@@ -2132,6 +2269,8 @@ class TutorialOverlay:
         return None
 
     def _render_step(self):
+        if not self.win or not self.win.winfo_exists():
+            return
         if self.current_step < 0:
             self.current_step = 0
         if self.current_step >= self.total_steps:
@@ -2247,6 +2386,12 @@ class TutorialOverlay:
         self._complete()
 
     def _complete(self):
+        if getattr(self, "_resize_job", None) and self.win:
+            try:
+                self.win.after_cancel(self._resize_job)
+            except Exception:
+                pass
+            self._resize_job = None
         if self.app and hasattr(self.app, 'config'):
             self.app.config["tutorial_completed"] = True
             if hasattr(self.app, 'save_config'):

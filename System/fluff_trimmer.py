@@ -22,6 +22,9 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         return None
 
 
+_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler())
+
+
 def _is_safe_local_endpoint(url: str) -> bool:
     """Allows only http(s) loopback endpoints (127.0.0.1, localhost, ::1)."""
     if not url or not isinstance(url, str):
@@ -252,23 +255,29 @@ class FluffTrimmer:
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
-            opener = urllib.request.build_opener(_NoRedirectHandler())
-            with opener.open(req, timeout=req_timeout) as resp:
+            with _NO_REDIRECT_OPENER.open(req, timeout=req_timeout) as resp:
                 if getattr(resp, "status", 200) != 200:
                     return fallback
                 data = json.loads(resp.read(262144).decode("utf-8", errors="replace"))
-            raw_out = (
-                data.get("choices", [{}])[0]
-                .get("message", {})
-                .get("content", "")
-            )
+            if not isinstance(data, dict):
+                return fallback
+            choices = data.get("choices") or []
+            if not isinstance(choices, list) or not choices:
+                return fallback
+            first_choice = choices[0] if isinstance(choices[0], dict) else {}
+            message = first_choice.get("message") or {}
+            if not isinstance(message, dict):
+                return fallback
+            raw_out = message.get("content") or ""
+            if not isinstance(raw_out, str):
+                raw_out = str(raw_out)
             candidate = strip_thought_tags(raw_out)
             if not candidate or len(candidate) > len(text):
                 return fallback
             if compute_retention_ratio(text, candidate, extra_points=improvement_points) < min_retention:
                 return fallback
             return candidate
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError, KeyError, IndexError):
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
             return fallback
 
 

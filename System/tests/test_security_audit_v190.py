@@ -1,4 +1,5 @@
 import base64
+import errno
 import io
 import json
 import os
@@ -86,8 +87,7 @@ def test_network_guard_blocks_zero_ip_and_patches_all_socket_paths():
         try:
             with pytest.raises(PermissionError):
                 s.connect(("8.8.8.8", 443))
-            with pytest.raises(PermissionError):
-                s.connect_ex(("0.0.0.0", 80))
+            assert s.connect_ex(("0.0.0.0", 80)) == errno.EACCES
         finally:
             s.close()
 

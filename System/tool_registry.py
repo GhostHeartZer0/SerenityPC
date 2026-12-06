@@ -8,6 +8,7 @@ import sys
 import time
 import re
 import ast
+import itertools
 import json
 import shutil
 import tempfile
@@ -822,6 +823,7 @@ class GemmaToolRegistry:
                 print(f"[TOOL] MediaGenerator notice: {gen_err}")
 
             def spawn_viewer():
+                payload_path = None
                 try:
                     base_dir = SerenityEnvResolver.get_writable_root(self.app)
                     bundle_dir = SerenityEnvResolver.get_bundle_root(self.app)
@@ -845,10 +847,27 @@ class GemmaToolRegistry:
                         timeout_s = float(cfg.get("tool_call_timeout_sec", 30.0))
                         try:
                             proc.wait(timeout=timeout_s)
+                        except subprocess.TimeoutExpired:
+                            try:
+                                proc.kill()
+                                proc.wait(timeout=5)
+                            except Exception:
+                                pass
                         except Exception:
                             pass
+                        finally:
+                            try:
+                                if payload_path and os.path.exists(payload_path):
+                                    os.remove(payload_path)
+                            except Exception:
+                                pass
                 except Exception as e:
                     print(f"[TOOL] Image viewer error: {e}")
+                    try:
+                        if payload_path and os.path.exists(payload_path):
+                            os.remove(payload_path)
+                    except Exception:
+                        pass
 
             if wait_flag:
                 spawn_viewer()
@@ -1091,11 +1110,19 @@ class GemmaToolRegistry:
 
             try:
                 with open(target_path, "r", encoding="utf-8", errors="ignore") as f:
-                    selected_lines = [
-                        line for line_number, line in enumerate(f, start=1)
-                        if start <= line_number <= end
-                    ]
-                return "".join(selected_lines)
+                    selected_lines = list(itertools.islice(f, start - 1, end))
+                out = "".join(selected_lines)
+                cfg = getattr(self.app, "config", None) or {}
+                token_cap = int(cfg.get("tool_output_token_cap", 3072) or 3072)
+                char_cap = max(512, token_cap * 4)
+                if len(out) <= char_cap:
+                    return out
+                half = char_cap // 2
+                return (
+                    out[:half].rstrip()
+                    + f"\n\n... [TRUNCATED {len(out) - char_cap} chars to protect context budget] ...\n\n"
+                    + out[-half:].lstrip()
+                )
             except Exception as e:
                 return f"Notice: Error reading file '{path}': {str(e)}"
 
@@ -1831,12 +1858,16 @@ class GemmaToolRegistry:
             if not resolved:
                 continue
             body = m.group(2)
+            if "<arg_key>" not in body.lower():
+                continue
             parsed_args: Dict[str, Any] = {}
             kv_matches = re.findall(
                 r'<arg_key>\s*(.*?)\s*<\/arg_key>\s*<arg_value>\s*(.*?)\s*<\/arg_value>',
                 body,
                 re.DOTALL | re.IGNORECASE
             )
+            if not kv_matches:
+                continue
             for k, v in kv_matches:
                 v = v.strip()
                 if v.startswith("{") or v.startswith("["):
@@ -1862,6 +1893,25 @@ class GemmaToolRegistry:
             tc_inner = tc_m.group(1).strip()
             if tc_inner.startswith(("{", "[")):
                 json_containers.append(tc_inner)
+            else:
+                m_fn = re.match(r'^([a-zA-Z_]\w*)\s*(\{[\s\S]*)$', tc_inner)
+                if m_fn:
+                    span_end = _extract_balanced_span(tc_inner, m_fn.start(2), "{", "}")
+                    if span_end != -1:
+                        obj_str = tc_inner[m_fn.start(2):span_end]
+                        fn_prefix = _resolve_name(m_fn.group(1))
+                        if fn_prefix:
+                            try:
+                                parsed_obj = json.loads(obj_str.replace(r"\'", "'"))
+                            except Exception:
+                                try:
+                                    parsed_obj = json.loads(_repair_json_backslashes(obj_str.replace(r"\'", "'")))
+                                except Exception:
+                                    parsed_obj = None
+                            if isinstance(parsed_obj, dict) and not any(k in parsed_obj for k in ("name", "action", "tool", "function")):
+                                calls.append((fn_prefix, parsed_obj))
+                                continue
+                        json_containers.append(obj_str)
         for fc_m in re.finditer(r'<function_calls?>\s*([\s\S]*?)\s*<\/function_calls?>', model_output, re.IGNORECASE):
             raw = fc_m.group(1).strip()
             if raw.startswith("[") or raw.startswith("{"):
@@ -1958,38 +2008,19 @@ class GemmaToolRegistry:
             return calls
 
         if not json_containers:
-            for jm in re.finditer(r'\{\s*["\'](?:action|tool|name|function)["\']\s*:\s*["\'][\w_]+["\']', model_output):
-                start_idx = jm.start()
-                brace_count = 0
-                end_idx = -1
-                in_str = False
-                str_char = ''
-                escape = False
-                for i in range(start_idx, len(model_output)):
-                    ch = model_output[i]
-                    if escape:
-                        escape = False
+            i = 0
+            n_out = len(model_output)
+            while i < n_out:
+                if model_output[i] == "{":
+                    end_idx = _extract_balanced_span(model_output, i, "{", "}")
+                    if end_idx != -1:
+                        json_containers.append(model_output[i:end_idx])
+                        i = end_idx
                         continue
-                    if ch == '\\':
-                        escape = True
-                        continue
-                    if in_str:
-                        if ch == str_char:
-                            in_str = False
-                    elif ch in ('"', "'"):
-                        in_str = True
-                        str_char = ch
-                    elif ch == '{':
-                        brace_count += 1
-                    elif ch == '}':
-                        brace_count -= 1
-                        if brace_count == 0:
-                            end_idx = i + 1
-                            break
-                if end_idx != -1:
-                    json_containers.append(model_output[start_idx:end_idx])
-                else:
-                    json_containers.append(model_output[start_idx:])
+                    else:
+                        json_containers.append(model_output[i:])
+                        break
+                i += 1
 
         for jc in json_containers:
             parsed = None
@@ -2095,7 +2126,8 @@ class GemmaToolRegistry:
             return []
 
         from System.network_guard import is_offline_mode
-        is_offline = is_offline_mode() or (self.app and getattr(self.app, 'config', {}).get("offline_mode", False))
+        cfg = getattr(self.app, "config", None) or {}
+        is_offline = is_offline_mode() or bool(cfg.get("offline_mode", False))
 
         base_tools = self.tools
         if is_offline:
@@ -2104,8 +2136,7 @@ class GemmaToolRegistry:
         is_true_signal = (
             level == 7
             and user_query is not None
-            and self.app is not None
-            and str(getattr(self.app, "config", {}).get("cecilia_delegation_mode", "")).lower().strip() == "true_signal"
+            and str(cfg.get("cecilia_delegation_mode", "")).lower().strip() == "true_signal"
         )
 
         if is_true_signal:

@@ -3,10 +3,16 @@ Shared Skill Registry, Skill Tree Info Popup, and Tooltip-Style '/' Slash Popup
 for both SerenityPC (main.py) and Training Station (station_ui.py).
 """
 
+from __future__ import annotations
+
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional
-import tkinter as tk
-from tkinter import ttk
+try:
+    import tkinter as tk
+    from tkinter import ttk
+except ImportError:
+    tk = None  # type: ignore[assignment]
+    ttk = None  # type: ignore[assignment]
 
 
 @dataclass
@@ -211,18 +217,25 @@ class SlashSkillPopup:
             self.on_select(skill)
 
     def _hide_if_unfocused(self) -> None:
-        if not self.is_visible():
+        if tk is None:
             return
         try:
+            if not self.is_visible():
+                return
             focus = self.widget.focus_get()
             if focus not in (self.widget, self.listbox):
                 self.hide()
+        except tk.TclError:
+            self.hide()
         except Exception:
             self.hide()
 
     def hide(self) -> None:
-        if self.popup and self.popup.winfo_exists():
-            self.popup.destroy()
+        try:
+            if self.popup and self.popup.winfo_exists():
+                self.popup.destroy()
+        except Exception:
+            pass
         self.popup = None
         self.listbox = None
 

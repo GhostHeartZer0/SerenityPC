@@ -1,12 +1,13 @@
 # SerenityPC TODO List
 
 ## Pending Verification
-
+Total VRAM: 15.76 / 21.9 GB: That readout is summing Dedicated VRAM (5.10 GB) + Shared VRAM (10.65 GB) against 6.0 GB + 15.9 GB, rather than reporting the 6 GB physical pool separately.
 ### 0. v1.10.0 Release Verification (`Security, Users & P2P`, System Prompt Editor, 3-Mode Cecilia, Archive & Trim Oversight)
 - [ ] Human verification: Open Settings -> `Security, Users & P2P` tab (renamed Tab 5) to verify relocated Inter-Serenity P2P Courier (`messaging_default_level`) & Cecilia P2P Gatekeeper (`cecilia_p2p_mode`) controls and 8-char Vault password minimum.
 - [ ] Human verification: Open Settings -> `Agents & Deep Cook` tab -> `System Prompt Editor` to verify per-user editing/resetting of Standalone Personas (1-6), Orchestrator & Synthesis (Lvl 6), Subagents (1-6), Deep Cook Prompts/Phases (`base_objective`, `lvl1..6`, `phase_analyze..phase_refine`), and separate locked-by-default Cecilia (Lvl 7) override.
 - [ ] Human verification: Open Settings (`Agents & Deep Cook` tab) to verify 3-mode Cecilia (`shadow_wizard` / `divine_judgement` / `true_signal`) and `Delegation Architecture` (`tool_driven` / `auto_pipeline`), and verify live Lvl 6/7 post-tool streaming + zero thought leaks in GUI chat.
 - [ ] Human verification: Open Settings (`Personalize` tab -> `Custom Border & Text Color Indicators`) to verify live color picker swatches, `Reset All Color Overrides`, and `prompt_border` / `response_border` / `header_1..3` / `log_text` updates.
+- [ ] Human verification: Live GUI swap `gemma-4-26B-A4B` -> `gemma-4-E4B` (confirm `Auto` 5/30 Partial GPU experts + `CPU_REPACK` `~0.28 GB` Shared VRAM, optional `CUDA_Host` HAO preset radio button in Settings > Inference, no `Applied Ctypes tensor_buft_overrides` on E4B, and clean RAM/VRAM evacuation).
 
 ### 0b. Extended Encrypted Archive & Pre-KV Fluff Trimming
 - [ ] Human verification: Open Settings (`Additional` tab -> `Extended Archive Dir`) to visually verify `<Extended Archive Dir>` selection, live `soft_reload_turbovec()` reload, and Vault Lock/Unlock clearing RAM search hits across `History/`, `Users/<profile>/`, and extended archive roots.

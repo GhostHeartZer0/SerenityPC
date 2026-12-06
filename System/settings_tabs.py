@@ -512,7 +512,19 @@ def build_inference_tab(parent, app, win, vars_dict):
 
     # --- COLUMN 1 ---
     # 1. HAO Preset
-    _make_push_radios(col1, "HAO Preset:", "Hardware Allocation Optimizer MoE strategy.", vars_dict["hao_var"], ["None", "exps=CPU"], width=11)
+    _make_push_radios(
+        col1,
+        "HAO Preset:",
+        "Hardware Allocation Optimizer MoE strategy (Auto = partial GPU + CPU_REPACK; CUDA_Host = partial GPU + pinned Shared VRAM for ~2.6x faster prefill; exps=CPU = all experts CPU_REPACK).",
+        vars_dict["hao_var"],
+        [
+            ("Auto", "Auto", "Pack max MoE expert layers into Dedicated VRAM safely and route remaining experts to CPU_REPACK RAM (~0.28 GB Shared VRAM)."),
+            ("CUDA_Host", "CUDA_Host", "Pack max MoE expert layers into Dedicated VRAM and route remaining experts to pinned CUDA_Host (~2.6x faster prefill, uses Shared VRAM)."),
+            ("exps=CPU", "exps=CPU", "Route all MoE experts to CPU_REPACK RAM (keeps max Dedicated VRAM free, avoids Shared VRAM)."),
+            ("None", "None", "Disable MoE expert overrides (use manual layer split)."),
+        ],
+        width=9,
+    )
 
     # 2. Repeat Loop Detection
     _make_push_radios(col1, "Repeat Loop Detection:", "Prevent repetitive token generation loops.", vars_dict["repeat_mode_var"], [("hyper", "Hyper"), ("lazy", "Lazy"), ("off", "Off")], width=8)

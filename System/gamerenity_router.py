@@ -56,6 +56,14 @@ def detect_running_game(
     return None
 
 
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _resolve_repo_path(p_str: str) -> Path:
+    p = Path(p_str)
+    return p if p.is_absolute() else (_REPO_ROOT / p)
+
+
 def resolve_game_model(
     game_key: str,
     cfg_path: str = "benchmarks/training station/station_config.json",
@@ -65,16 +73,18 @@ def resolve_game_model(
     key = str(game_key or "").strip().lower()
     if not key:
         return None
-    cp = Path(cfg_path)
+    cp = _resolve_repo_path(cfg_path)
     if cp.exists():
         try:
             cfg = json.loads(cp.read_text(encoding="utf-8"))
             mapped = ((cfg.get("models") or {}).get("gamerenity_active_models") or {}).get(key)
-            if mapped and Path(mapped).exists():
-                return str(Path(mapped))
+            if mapped:
+                mp = _resolve_repo_path(str(mapped))
+                if mp.exists():
+                    return str(mp)
         except Exception:
             pass
-    gf = Path(gguforge_root)
+    gf = _resolve_repo_path(gguforge_root)
     if not gf.exists():
         return None
     cands = [

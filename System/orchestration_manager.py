@@ -38,18 +38,41 @@ def _strip_thought_control_tags(text: str) -> str:
     """Strips Gemma/DeepSeek/Qwen thought channel markers so raw tokens never leak to UI or diag logs."""
     if not text:
         return ""
+_EXTRA_TAG_STRIP_RE = re.compile(
+    r'<\|channel>thought|<channel\|thought>|<\|channel\|?>analysis|<\|channel\|?>thought|'
+    r'<\|channel\|?>reasoning|<\|channel\|?>final|<\|channel\|?>text|<\|channel\|?>assistant|'
+    r'<channel\s*\|?>|<\/channel\|?>|<\/?think>|<\/?thought>|<\/?\|think\|>|<\/?\|thought\|>|'
+    r'\[\/?(?:DRAFT|thinking|thought|reasoning)\]|<\|?turn\|?>',
+    re.IGNORECASE,
+)
+
+_DEMUX_TAG_STRIP_RE = re.compile(
+    r'</?\|thought\|>|'
+    r'<\|channel\|?>\s*(?:thought|text|final|assistant|analysis|reasoning)?|'
+    r'<channel\|>\s*(?:thought|text|final|assistant|analysis|reasoning)?|'
+    r'<channel\|thought>|</?channel\|?>|</?\|channel\|>|'
+    r'</?thought>|</?think>|'
+    r'<start_of_turn>|<end_of_turn>|'
+    r'<\|turn\|>|<\|turn>[a-z_]*\n?|<turn\|>|</turn>|<\|?turn\|?>|'
+    r'<bos>|<eos>|'
+    r'\[/?(?:DRAFT|thinking|thought|reasoning)\]|'
+    r'<\|message_model\|>|<\|content_thinking\|>|<\|content_text\|>|'
+    r'<\|end_message\|>|<\|content_model_end_sampling\|>|'
+    r'[\u27e6\u27e7⟦⟧]',
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _strip_thought_control_tags(text: str) -> str:
+    """Strips `<|channel>thought`, `<think>`, `<|turn>`, etc. from any text."""
+    if not text:
+        return ""
     try:
         from System.thought_isolation import ThoughtIsolation
         cleaned = ThoughtIsolation.strip_control_tags(text)
     except Exception:
         cleaned = text
-    extra_pat = (
-        r'(?i)<\|channel>thought|<channel\|thought>|<\|channel\|?>analysis|<\|channel\|?>thought|'
-        r'<\|channel\|?>reasoning|<\|channel\|?>final|<\|channel\|?>text|<\|channel\|?>assistant|'
-        r'<channel\s*\|?>|<\/channel\|?>|<\/?think>|<\/?thought>|<\/?\|think\|>|<\/?\|thought\|>|'
-        r'\[\/?(?:DRAFT|thinking|thought|reasoning)\]|<\|?turn\|?>'
-    )
-    cleaned = re.sub(extra_pat, "", cleaned)
+    cleaned = _EXTRA_TAG_STRIP_RE.sub("", cleaned)
     return cleaned.strip()
 
 
@@ -97,43 +120,56 @@ class _SubagentThoughtDemux:
         if not token:
             return
         self._buf += token
-        lower = self._buf.lower().lstrip()
 
-        # Hold very short leading fragments that might be an opening control tag
-        if not self._in_thought and self._visible_emitted == 0 and len(lower) < 24 and lower.startswith(("<", "[")):
-            if not any(op in lower for op in self._OPENERS):
+        while True:
+            if self._in_thought:
+                m = self._CLOSER_RE.search(self._buf)
+                if m:
+                    self._in_thought = False
+                    self._buf = _strip_thought_control_tags(self._buf[m.end():])
+                    self._visible_emitted = 0
+                    continue
                 return
 
-        if not self._in_thought and self._visible_emitted == 0:
-            if any(op in lower for op in self._OPENERS):
+            lower = self._buf.lower()
+            stripped_lower = lower.lstrip()
+            # Hold very short leading fragments that might be an opening control tag
+            if self._visible_emitted == 0 and len(stripped_lower) < 24 and stripped_lower.startswith(("<", "[")):
+                if not any(op in stripped_lower for op in self._OPENERS):
+                    return
+
+            op_pos = -1
+            for op in self._OPENERS:
+                idx = lower.find(op)
+                if idx != -1 and (op_pos == -1 or idx < op_pos):
+                    op_pos = idx
+            if op_pos != -1:
+                pre_new = _DEMUX_TAG_STRIP_RE.sub("", self._buf[:op_pos]).strip()
+                if pre_new:
+                    self._emit(pre_new)
+                    self.emitted_any = True
+                    self._visible_emitted += len(pre_new)
+                self._buf = self._buf[op_pos:]
                 self._in_thought = True
                 if not self._thought_emitted_notice:
                     self._thought_emitted_notice = True
                     self._emit("[Reasoning internally...]")
                     self.emitted_any = True
-
-        if self._in_thought:
-            m = self._CLOSER_RE.search(self._buf)
-            if m:
-                self._in_thought = False
-                after = _strip_thought_control_tags(self._buf[m.end():])
-                self._buf = after
-                self._flush_visible(force=False)
-            return
+                continue
+            break
 
         self._flush_visible(force=False)
 
     def _flush_visible(self, force: bool = False):
-        cleaned = _strip_thought_control_tags(self._buf)
-        new_part = cleaned[self._visible_emitted:]
-        if not new_part:
+        if not self._buf:
             return
-        if force or "\n" in new_part or len(new_part) >= 120:
-            out = new_part.strip()
+        if force or "\n" in self._buf or len(self._buf) >= 120:
+            out = _DEMUX_TAG_STRIP_RE.sub("", self._buf).strip()
             if out:
                 self._emit(out)
                 self.emitted_any = True
-            self._visible_emitted = len(cleaned)
+                self._visible_emitted += len(out)
+            self._buf = ""
 
     def finish(self):
         if not self._in_thought:
@@ -668,22 +704,6 @@ class OrchestrationManager:
     def get_subagent_profile(self, level: int) -> Dict[str, Any]:
         if level not in self._profiles:
             self.reload_subagent_profiles()
-        try:
-            from System.system_prompt_editor import load_prompt_store, _apply_entry
-            p_store = load_prompt_store(app=self.app)
-            for k_str, entry in (p_store.get("subagent_prompts") or {}).items():
-                if not str(k_str).isdigit() or not isinstance(entry, dict):
-                    continue
-                lvl_id = int(k_str)
-                if lvl_id in self._profiles:
-                    prof = dict(self._profiles[lvl_id])
-                    prof["system_prompt"] = _apply_entry(str(prof.get("system_prompt", "")), entry)
-                    for opt_k in ("max_tokens", "temperature", "enabled"):
-                        if opt_k in entry:
-                            prof[opt_k] = entry[opt_k]
-                    self._profiles[lvl_id] = prof
-        except Exception:
-            pass
         return self._profiles.get(level, {
             "level": level,
             "name": SUBAGENT_ROLES.get(level, {}).get("name", f"Level {level}"),
@@ -860,8 +880,8 @@ class OrchestrationManager:
                 return
             tier = prof.get("model_tier") or self.LVL_TO_TIER.get(lvl, "fast")
             model_p = ""
-            if should_swap and hasattr(self.app, "model_paths"):
-                model_p = self.app.model_paths.get(tier, "")
+            if should_swap:
+                model_p = (getattr(self.app, "model_paths", None) or {}).get(tier, "")
             if not model_p:
                 model_p = getattr(self.app, "model_path", "")
             try:
@@ -871,9 +891,9 @@ class OrchestrationManager:
 
         try:
             _set_banner(subagent_level)
-            if should_swap and hasattr(self.app, "model_paths"):
+            if should_swap:
                 tier = prof.get("model_tier") or self.LVL_TO_TIER.get(subagent_level, "fast")
-                target_path = self.app.model_paths.get(tier)
+                target_path = (getattr(self.app, "model_paths", None) or {}).get(tier)
                 if target_path and target_path != getattr(self.app, "model_path", None):
                     if hasattr(self.app, "model_swap_synchronous"):
                         self.app.model_swap_synchronous(target_level=subagent_level, target_tier=tier)
@@ -928,8 +948,8 @@ class OrchestrationManager:
                 "duration_ms": dur_ms,
             }
         finally:
-            if should_swap and hasattr(self.app, "model_paths"):
-                orch_path = self.app.model_paths.get(initial_orch_tier)
+            if should_swap:
+                orch_path = (getattr(self.app, "model_paths", None) or {}).get(initial_orch_tier)
                 if orch_path and orch_path != getattr(self.app, "model_path", None):
                     if hasattr(self.app, "model_swap_synchronous"):
                         self.app.model_swap_synchronous(target_level=orchestrator_level, target_tier=initial_orch_tier)
@@ -1021,8 +1041,8 @@ class OrchestrationManager:
                 return
             tier = lvl_to_tier.get(lvl, "fast")
             model_p = ""
-            if model_mode == "per_subagent_model" and hasattr(self.app, "model_paths"):
-                model_p = self.app.model_paths.get(tier, "")
+            if model_mode == "per_subagent_model":
+                model_p = (getattr(self.app, "model_paths", None) or {}).get(tier, "")
             if not model_p:
                 model_p = getattr(self.app, "model_path", "")
             model_name = clean_model_display_name(model_p) if model_p else tier.upper()
@@ -1037,9 +1057,9 @@ class OrchestrationManager:
 
         def _swap_for_step(target_lvl: int):
             _set_subagent_banner(target_lvl)
-            if should_swap_models and hasattr(self.app, "model_paths"):
+            if should_swap_models:
                 tier = self.get_subagent_profile(target_lvl).get("model_tier") or lvl_to_tier.get(target_lvl)
-                target_path = self.app.model_paths.get(tier)
+                target_path = (getattr(self.app, "model_paths", None) or {}).get(tier)
                 curr_lvl = getattr(self.app, "active_persona_level", None)
                 curr_tier = getattr(self.app, "current_model_tier", None)
                 if target_path and (curr_lvl != target_lvl or curr_tier != tier or target_path != getattr(self.app, "model_path", None)):
@@ -1063,7 +1083,7 @@ class OrchestrationManager:
                 curr_lvl = getattr(self.app, "active_persona_level", None)
                 curr_tier = getattr(self.app, "current_model_tier", None)
                 curr_path = getattr(self.app, "model_path", None)
-                orch_path = getattr(self.app, "model_paths", {}).get(orch_tier) if hasattr(self.app, "model_paths") else None
+                orch_path = (getattr(self.app, "model_paths", None) or {}).get(orch_tier)
                 if curr_lvl != orchestrator_level or curr_tier != orch_tier or (orch_path and curr_path != orch_path):
                     _log_subagent(f"[OTL MODEL SWAP]: Offloading Subagent -> Restoring Orchestrator Model (Lvl {orchestrator_level} / {orch_tier})...")
                     if hasattr(self.app, "model_swap_synchronous"):

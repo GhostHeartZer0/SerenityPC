@@ -604,7 +604,7 @@ class WringerFramework:
                     sys_content = "You are a helpful and precise reasoning assistant. Provide clear and concise answers."
                     if is_nemotron:
                         sys_content = "You are a helpful and precise reasoning assistant. Provide clear, accurate, and direct answers without meta-commentary."
-                    elif is_gemma4 or is_reasoning:
+                    elif is_reasoning and not is_gemma4:
                         sys_content = "<|think|>\n" + sys_content
                         
                     messages = [
@@ -621,13 +621,15 @@ class WringerFramework:
                     full_thought = ""
                     full_answer = ""
                     
+                    chat_kw = {"chat_template_kwargs": {"enable_thinking": True}} if is_gemma4 else {}
                     gen = llm.create_chat_completion(
                         messages=messages, 
                         max_tokens=allowed_gen,
                         temperature=temp,
                         top_p=0.95,
                         top_k=64,
-                        stream=True
+                        stream=True,
+                        **chat_kw
                     )
                     
                     last_finish_reason = None
@@ -704,7 +706,8 @@ class WringerFramework:
                                 temperature=temp,
                                 top_p=0.95,
                                 top_k=64,
-                                stream=True
+                                stream=True,
+                                **chat_kw
                             )
                             for chunk in cont_gen:
                                 ch0 = chunk.get("choices", [{}])[0]
@@ -1881,6 +1884,7 @@ class WringerFramework:
                 max_tokens=max_recovery_tokens,
                 temperature=0.4,
                 top_p=0.95,
+                chat_template_kwargs={"enable_thinking": False},
             )
             rec_txt = (rec_out["choices"][0]["message"].get("content") or "").strip()
             _, recovered = self.split_thoughts_and_answer(rec_txt)
@@ -1945,8 +1949,7 @@ class WringerFramework:
                 p_data = persona_bank[p_name]
                 lvl_num = persona_level_map.get(p_name, 1)
                 system_prompt = active_prompts.get(lvl_num, "You are Serenity.")
-                if is_gemma4 and not system_prompt.lstrip().startswith("<|think|>"):
-                    system_prompt = "<|think|>\n" + system_prompt
+                persona_chat_kw = {"chat_template_kwargs": {"enable_thinking": True}} if is_gemma4 else {}
 
                 print(f"\n--- Testing Persona: {p_name} ---")
                 p_results = []
@@ -1972,7 +1975,8 @@ class WringerFramework:
                         max_tokens=MAX_GEN_TOKENS,
                         temperature=0.7,
                         top_p=0.95,
-                        stream=True
+                        stream=True,
+                        **persona_chat_kw
                     )
 
                     for chunk in gen:
@@ -2035,7 +2039,8 @@ class WringerFramework:
                                 max_tokens=MAX_GEN_TOKENS,
                                 temperature=0.7,
                                 top_p=0.95,
-                                stream=True
+                                stream=True,
+                                **persona_chat_kw
                             )
                             for chunk in gen:
                                 delta = chunk.get("choices", [{}])[0].get("delta", {})
@@ -2092,7 +2097,8 @@ class WringerFramework:
                             max_tokens=MAX_GEN_TOKENS,
                             temperature=0.7,
                             top_p=0.95,
-                            stream=True
+                            stream=True,
+                            **persona_chat_kw
                         )
                         for chunk in gen:
                             delta = chunk.get("choices", [{}])[0].get("delta", {})
