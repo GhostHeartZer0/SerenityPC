@@ -626,14 +626,13 @@ class SerenityMailCrypto:
         raise RuntimeError("cryptography library (X25519/HKDF) is required for ECDH key derivation.")
 
     _PBKDF2_CACHE_LOCK = threading.Lock()
-    _PBKDF2_KEY_CACHE: Dict[Tuple[bytes, bytes], bytes] = {}
+    _PBKDF2_KEY_CACHE: Dict[Tuple[str, bytes], bytes] = {}
     _PBKDF2_CACHE_MAX = 128
 
     @classmethod
     def derive_passphrase_key(cls, passphrase: str, salt: bytes) -> bytes:
         """Derives a 256-bit AES key using PBKDF2-HMAC-SHA256 (250,000 iterations) with a bounded cache."""
-        pass_hash = hashlib.sha256(passphrase.encode("utf-8")).digest()
-        cache_key = (pass_hash, bytes(salt))
+        cache_key = (passphrase, bytes(salt))
         with cls._PBKDF2_CACHE_LOCK:
             cached = cls._PBKDF2_KEY_CACHE.get(cache_key)
             if cached is not None:

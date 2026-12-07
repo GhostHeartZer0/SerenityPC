@@ -1,4 +1,5 @@
 # CODENAME W A I A
+- [ ] Push `SerenityPC` `main` to trigger GitHub CodeQL re-scan and confirm Alert #1 closes (`Legacy` branch `b3e06fa` is pre-PQC without `pqc_crypto.py`/`serenity_mail_courier.py`).
 - [ ] Add & sync to main SerenityPC graph lines for telemetry that appear behind the text and can be toggled.
 - [ ] Re-run `wsp_autodoctor_probe.py --tags Cecilia 26B` (baseline/eval) and `wsp_loop_wringer.py` / `Wringer.py` to verify `H1` pass + thought separation with `enable_thinking=True` and `--max-tokens 2048`.
 - [ ] WSP AutoDoctor v2: Cecilia (scale=0.0, 4/6, Eff 84.4) and 26B (scale=0.75, 4/6, Eff 84.4) missed convergence targets (pass>=0.833, eff>=90.0; H1 & I2 still fail).
@@ -8,7 +9,79 @@ Wringer: include per-response prefill t/s too.
 DPO for fine-tuning in Training Station
 - Update wringer.py to allow mass instead of 1by1.
 - [x] Fixed wringer custom test leaderboard leak (`_get_highscores_path` writes `wringer_highscores_<bank>.json` for custom banks).
+Qwen4 support needed here in Environment M, "D:\app backup\SerenityDev", & Serenity PC("C:\Users\ccrg6\Desktop\Serenities\SerenityPC").
+here log:
+MoE Router Map:   8/128 experts active per token
+GPU Expert Split: #attachment:Qwen4 0/30 layers in VRAM (~0 MiB), rest -> CPU_REPACK
+Total Blocks:     30 (+1 output = 31)
+File/Weight Size: 13770.4 MiB (VRAM spine est: 1504.1 MiB, ~50.1 MiB/layer)
+Est. KV Cache:    200.0 MiB
+MoE GPU Cache:    2341 MiB (cpu_share=0.15, if supported by wheel)
+Action:           Offloading 31/31 layers to GPU
+----------------------------
+Loading gemma-4-26B_q4_0-it_Doctored.gguf | Layers: 31 | Ctx: 8192 | Extra: {'flash_attn': True}
+[SYSTEM Note] Quantized KV cache detected. Enforcing Flash Attention ON to ensure context initialization.
+[ENGINE] Final Attention Configuration: Flash Attention = True | KV: K=q4_0, V=q4_0
+[HARDWARE] Pinning Active (Main Cores)
+[APEX] Priority elevated to ABOVE_NORMAL.
+[ENGINE] Applied Ctypes tensor_buft_overrides: ['exps=CPU'] -> CPU_REPACK (no_host=True)
+[ENGINE] Attached BatchRelativeScoresView to model.scores (shape=(2048, 262144), n_ctx=8192).
+[ENGINE] Tokenizer BOS Verification: BOS ID=2 (Valid: True), EOS ID=1
+System: Loaded gemma-4-26B_q4_0-it_Doctored.gguf[TURBOVEC] Failed to parse archive C:\Users\ccrg6\Desktop\Serenities\Environment M\Users\GhostHeartZer0\semantic_vault.db: no such column: insight_text
+[TURBOVEC] Ingested 2 new chunks. Total indexed: 2
 
+[APEX] Loaded inference overrides from: params.json
+System: Swapping to TRANSCENDENT tier...
+[APEX] Breaking Core Paradox: Purging old model for VRAM evacuation...
+[APEX] NVML Free VRAM: 2433.8 MiB -> 4627.8 MiB (freed +2194.0 MiB)
+[APEX] Process RAM RSS: 14016.1 MiB -> 964.7 MiB (delta -13051.4 MiB)
+[HARDWARE] Apex RAM detected (>24GB). Scaling n_ctx to 8192.
+--- DYNAMIC VRAM REPORT ---
+Model Detected:   Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
+Model Type:       Mixture of Experts (MoE) | HAO=exps=CPU | Experts->RAM=True
+MoE Router Map:   8/256 experts active per token
+GPU Expert Split: 0/41 layers in VRAM (~0 MiB), rest -> CPU_REPACK
+Total Blocks:     41 (+1 output = 42)
+File/Weight Size: 19565.9 MiB (VRAM spine est: 2387.4 MiB, ~58.2 MiB/layer)
+Est. KV Cache:    317.6 MiB
+MoE GPU Cache:    1271 MiB (cpu_share=0.90, if supported by wheel)
+Action:           Offloading 42/42 layers to GPU
+----------------------------
+Loading Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf | Layers: 42 | Ctx: 32768 | Extra: {'flash_attn': True}
+[SYSTEM Note] Quantized KV cache detected. Enforcing Flash Attention ON to ensure context initialization.
+[ENGINE] Final Attention Configuration: Flash Attention = True | KV: K=q4_0, V=q4_0
+[HARDWARE] Pinning Active (Main Cores)
+[APEX] Priority elevated to ABOVE_NORMAL.
+[LEGACY ARCH FALLBACK] Primary Llama init failed (Failed to load model from file: C:/Users/ccrg6/Desktop/Serenities/Environment M/Models/Qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf). Retrying with sm_86/Legacy safe parameters (f16 KV, flash_attn=False)...
+[ENGINE] Model load error/exception detected: Failed to load model from file: C:/Users/ccrg6/Desktop/Serenities/Environment M/Models/Qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
+[SECURITY] Offline Mode DISABLED: Normal network operations restored.
+[UI] Settings listener detached.
+[SECURITY] Offline Mode DISABLED: Normal network operations restored.
+[UI] Settings listener detached.
+[APEX] Loaded inference overrides from: params.json
+System: Swapping to TRANSCENDENT tier...
+Self-Healing: Increased Safety Margin to 500MB
+[HARDWARE] Apex RAM detected (>24GB). Scaling n_ctx to 8192.
+--- DYNAMIC VRAM REPORT ---
+Model Detected:   Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
+Model Type:       Mixture of Experts (MoE) | HAO=Auto | Experts->RAM=True
+MoE Router Map:   8/256 experts active per token
+GPU Expert Split: 1/41 layers in VRAM (~419 MiB), rest -> CPU_REPACK
+Total Blocks:     41 (+1 output = 42)
+File/Weight Size: 19565.9 MiB (VRAM spine est: 2387.4 MiB, ~58.2 MiB/layer)
+Est. KV Cache:    317.6 MiB
+MoE GPU Cache:    698 MiB (cpu_share=0.90, if supported by wheel)
+Action:           Offloading 42/42 layers to GPU
+----------------------------
+Loading Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf | Layers: 42 | Ctx: 32768 | Extra: {'flash_attn': True}
+[SYSTEM Note] Quantized KV cache detected. Enforcing Flash Attention ON to ensure context initialization.
+[ENGINE] Final Attention Configuration: Flash Attention = True | KV: K=q4_0, V=q4_0
+[HARDWARE] Pinning Active (Main Cores)
+[APEX] Priority elevated to ABOVE_NORMAL.
+[LEGACY ARCH FALLBACK] Primary Llama init failed (Failed to load model from file: C:/Users/ccrg6/Desktop/Serenities/Environment M/Models/Qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf). Retrying with sm_86/Legacy safe parameters (f16 KV, flash_attn=False)...
+[ENGINE] Model load error/exception detected: Failed to load model from file: C:/Users/ccrg6/Desktop/Serenities/Environment M/Models/Qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
+
+also tryna free up space, analyze codebase for old & outdated content, inferior models, mostly large filesizes, and here too:"C:\Program Files (x86)" "C:\Program Files""S:\LLM"
 - [ ] Human verification (v1.10.0-envM): Open Settings -> `Security, Users & P2P` (Tab 5) to verify relocated P2P Courier & Cecilia P2P Gatekeeper controls, and Settings -> `Agents & Deep Cook` (Tab 3) to verify unified `System Prompt Editor` + `Autonomous Research` / `Research Subagent Roles` + 3-mode Cecilia (`true_signal`) + live Inkling-2 `<|content_thinking|>` separation.
 - [x] Cleaned up leaked `Users/MagicMock*` test dirs and hardened `SerenityEnvResolver.get_active_username` against mock objects.
 

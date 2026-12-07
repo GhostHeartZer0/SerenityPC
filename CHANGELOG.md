@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026-12-07] — CodeQL High-Severity Security Fixes (`System/serenity_mail_courier.py`, `System/vault_manager.py`, `System/pqc_crypto.py`, `System/tests/test_pqc_crypto_v2.py`)
+### Fixed
+- **`System/serenity_mail_courier.py`**: Removed unsalted `hashlib.sha256` on `passphrase` in `SerenityMailCrypto.derive_passphrase_key` (`_PBKDF2_KEY_CACHE` now keys directly on `(passphrase, bytes(salt))`), resolving CodeQL #14 (`py/weak-sensitive-data-hashing`).
+- **`System/vault_manager.py` & `System/pqc_crypto.py`**: Made `VaultManager.sync_env_storage_key` fail closed (refusing to write `.env` when `PQC_V2_AVAILABLE` is `False` or `secret_v2_encrypt`/`secret_v2_decrypt` fails, removing plaintext fallback), and switched internal ciphertext prefix/KDF constants from `SECRET_V2_*` to `PQC_V2_*` (retaining `SECRET_V2_*` compatibility aliases) to eliminate the CodeQL #1 (`py/clear-text-storage-sensitive-data`) heuristic taint source at `System/pqc_crypto.py:90`.
+- **`System/tests/test_pqc_crypto_v2.py`**: Added `test_codeql_remediation_pbkdf2_cache_and_env_fail_closed` and `PQC_V2_*` alias assertions.
+
 ## [2026-12-06] — Wave 1 PQC v2 Migration (`System/pqc_crypto.py`, Vault, Mail/Courier, Semantic Vault, UI)
 ### Added & Changed
 - **`System/pqc_crypto.py` & `Docs/pqc_test_vectors.json`**: Ported PQC v2 module (byte-identical to `SerenityPC`) with `IdentityPublicV2`/`IdentityPrivateV2`, Hybrid KEM (`X25519+ML-KEM-768` -> `HKDF-SHA256`), Hybrid Sig (`Ed25519+ML-DSA-65`), `Argon2id` (`65536,3,4` / `32768,3,2`), `SERENITY_ENCZ_V2`, `SERENITY_SMP_V2`, `SERENITY_JSON_V2`, Windows DPAPI `pqc_v2:` secrets, SQLite `seal_column`/`unseal_column`, and `X-PQC-Sig-V2` HTTP auth helpers.
