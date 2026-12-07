@@ -13,6 +13,10 @@
 
 ### Version 1.10.0-pending-pqc
 
+- **CodeQL High-Severity Security Fixes (`System/serenity_mail_courier.py`, `System/vault_manager.py`, `System/tests/test_pqc_crypto_v2.py`)**:
+  - Removed unsalted `hashlib.sha256` on `passphrase` in `SerenityMailCrypto.derive_passphrase_key` (`_PBKDF2_KEY_CACHE` now keys directly on `(passphrase, bytes(salt))`), resolving CodeQL #14 (`py/weak-sensitive-data-hashing`).
+  - Made `VaultManager.sync_env_storage_key` fail closed (refusing to write `.env` when `PQC_V2_AVAILABLE` is `False` or `secret_v2_encrypt`/`secret_v2_decrypt` fails, removing plaintext fallback), resolving CodeQL #1 (`py/clear-text-storage-sensitive-data`).
+
 - **Wave 1 Hybrid Post-Quantum Cryptography (PQC v2) & Argon2id Migration (`System/pqc_crypto.py`, `vault_manager.py`, `history_oversight.py`, `serenity_mail_courier.py`, `semantic_vault.py`, `tool_registry.py`, `serenity_p2p_ui_wiring.py`, `settings_tabs.py`, `settings_ui.py`, `Tools/pre_commit_secret_check.py`, `System/tests/test_pqc_crypto_v2.py`)**:
   - Added canonical `System/pqc_crypto.py` implementing `IdentityPublicV2`/`IdentityPrivateV2`, Hybrid KEM (`X25519 + ML-KEM-768` -> `HKDF-SHA256` -> `AES-256-GCM`), Hybrid Signatures (`Ed25519 + ML-DSA-65`, Pure FIPS 204), `Argon2id` KDF (`argon2id-v2-std`: `65536 KiB, t=3, p=4`), `SERENITY_ENCZ_V2`, `SERENITY_SMP_V2` (`0x11` & `0x12`), `SERENITY_JSON_V2`, `pqc_v2:` DPAPI-backed secret sealing, SQLite column helpers, Bridge v2 key schedule/framing, and `X-PQC-Sig-V2` HTTP auth helpers.
   - Migrated `VaultManager` to `Argon2id` + `SERENITY_ENCZ_V2` + `pqc_v2:` `.env` sealing with atomic v1 PBKDF2 -> v2 Argon2id upgrade on unlock (including `TrimProposalQueue` `trim_pending_queue.encz` and `BackupGuard` V2/V1 header verification).
