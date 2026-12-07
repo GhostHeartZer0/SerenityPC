@@ -1,9 +1,9 @@
 {
     "username": "Default",
-    "main_window": "1176x887+2+80",
+    "main_window": "1259x887+137+77",
     "model_paths": {
         "fast": "C:/Users/ccrg6/Documents/SerenityPC/Models/E2B/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
-        "search": "C:/Users/ccrg6/Documents/SerenityPC/Models/E4B/gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf",
+        "search": "S:/LLM/Gamerenity/moe_heavy_cand2_6x2/LFM3-1.7B-Doctored.Q4_K_M.gguf",
         "low": "C:/Users/ccrg6/Documents/SerenityPC/Models/12B/gemma-4-12B-it-qat-UD-Q4_K_XL.gguf",
         "med": "C:/Users/ccrg6/Documents/SerenityPC/Models/26B-A4B/gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf",
         "high": "S:/LLM/Test/K2-Horizon-MoVA-36B-A4B-Q4_K_M.gguf",
@@ -30,7 +30,9 @@
         "vision_video_deep": 14,
         "vision_multimodal": 99,
         "mid": 99,
-        "transcendent": 0
+        "transcendent": 0,
+        "synth_image": -1,
+        "synth_video": -1
     },
     "context_size_config": {
         "fast": 32768,
@@ -44,7 +46,9 @@
         "vision_video_deep": 4096,
         "vision_multimodal": 32768,
         "mid": 32768,
-        "transcendent": 32768
+        "transcendent": 32768,
+        "synth_image": 4096,
+        "synth_video": 4096
     },
     "temp_config": {
         "fast": 0.8,
@@ -58,7 +62,9 @@
         "vision_video_deep": 0.1,
         "vision_multimodal": 1.0,
         "mid": 0.8,
-        "transcendent": 1.0
+        "transcendent": 1.0,
+        "synth_image": 0.8,
+        "synth_video": 0.8
     },
     "top_p_config": {
         "fast": 0.95,
@@ -72,7 +78,9 @@
         "vision_video_deep": 0.9,
         "vision_multimodal": 0.95,
         "mid": 0.95,
-        "transcendent": 1.0
+        "transcendent": 1.0,
+        "synth_image": 0.95,
+        "synth_video": 0.95
     },
     "min_p_config": {
         "fast": 0.05,
@@ -86,7 +94,9 @@
         "vision_video_deep": 0.0,
         "vision_multimodal": 0.0,
         "mid": 0.05,
-        "transcendent": 0.0
+        "transcendent": 0.0,
+        "synth_image": 0.05,
+        "synth_video": 0.05
     },
     "repeat_penalty_config": {
         "fast": 1.0,
@@ -100,7 +110,9 @@
         "vision_video_deep": 1.0,
         "vision_multimodal": 1.0,
         "mid": 1.1,
-        "transcendent": 1.0
+        "transcendent": 1.0,
+        "synth_image": 1.1,
+        "synth_video": 1.1
     },
     "frequency_penalty_config": {
         "fast": 0.0,
@@ -114,7 +126,9 @@
         "vision_video_deep": 0.0,
         "vision_multimodal": 0.0,
         "mid": 0.0,
-        "transcendent": 0.0
+        "transcendent": 0.0,
+        "synth_image": 0.0,
+        "synth_video": 0.0
     },
     "presence_penalty_config": {
         "fast": 0.0,
@@ -126,7 +140,8 @@
         "deep_cook": 0.0,
         "vision_video": 0.0,
         "vision_video_deep": 0.0,
-        "vision_multimodal": 0.0
+        "vision_multimodal": 0.0,
+        "transcendent": 0.0
     },
     "stop_strings_config": {
         "fast": "</turn>, <|turn>, <turn|>, <tool_call|>, <tool_response|>, <eos>",
@@ -154,7 +169,9 @@
         "vision_video_deep": 512,
         "vision_multimodal": 512,
         "mid": 512,
-        "transcendent": 512
+        "transcendent": 512,
+        "synth_image": 512,
+        "synth_video": 512
     },
     "top_k_config": {
         "fast": 64,
@@ -168,12 +185,14 @@
         "vision_video_deep": 64,
         "vision_multimodal": 64,
         "mid": 64,
-        "transcendent": 0
+        "transcendent": 0,
+        "synth_image": 40,
+        "synth_video": 40
     },
     "sash_pos": 710,
     "deep_thought_behavior": "toggle",
     "virtual_vram": 6144,
-    "active_persona_level": 6,
+    "active_persona_level": 2,
     "max_persona_level": 7.0,
     "synthesis_in_tactical_mode": false,
     "show_rgb_button": false,
@@ -600,6 +619,9 @@
     "ctx_auto_scale_mode": "step_up",
     "kiwix_search_enabled": true,
     "kiwix_zim_dir": "",
+    "extended_archive_dir": "S:/LLM/M Data",
+    "fluff_trim_enabled": true,
+    "fluff_trim_endpoint": "",
     "expanded_file_access": false,
     "expanded_file_roots": "",
     "show_terminal_drawer": true,
@@ -615,5 +637,37 @@
     "allow_cecilia_prompt_override": false,
     "research_state_db": "S:\\LLM\\M Data\\research_state.db",
     "research_knowledge_db": "S:\\LLM\\M Data\\research_knowledge_fts5.db",
-    "lean_project_dir": "S:\\LLM\\M Data\\lean_formalizer"
+    "lean_project_dir": "S:\\LLM\\M Data\\lean_formalizer",
+    "mtp_mapping": {
+        "S:/LLM/Qwen3.8/Qwen3.8-27B-UD-Q4_K_XL.gguf": "S:/LLM/Qwen3.8/mmproj-F16.gguf"
+    },
+    "show_extended_kv_types": false,
+    "wait_on_tool_calls": false,
+    "quick_settings_items": [
+        "reasoning_strength",
+        "response_length",
+        "kv_cache",
+        "headroom",
+        "autonomy_research"
+    ],
+    "media_gen_mode": "off",
+    "media_gen_backend": "sd_cpp",
+    "media_gen_resolution": "768x768",
+    "video_gen_frames": 16,
+    "video_gen_fps": 8,
+    "media_gen_evacuate_vram": true,
+    "auto_backup_before_trim": true,
+    "serenity_trim_oversight_mode": "off",
+    "cecilia_hybrid_affect_slider": 0.0,
+    "kv_trim_oversight_enabled": false,
+    "trim_queue_persist": true,
+    "trim_oversight_nonblocking": true,
+    "research_role_tiers": {},
+    "delegation_architecture": "tool_driven",
+    "color_overrides": {},
+    "messaging_default_level": 2,
+    "cecilia_p2p_mode": "quarantine_gate",
+    "subagent_dropdown_mode": "per_subagent",
+    "serenitydev_mcp_url": "http://127.0.0.1:8002/mcp",
+    "serenitydev_auto_spawn": true
 }

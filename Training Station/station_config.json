@@ -1,6 +1,6 @@
 {
   "runtimes": {
-    "serenity_venv_python": "C:/Users/ccrg6/Desktop/Hub/Serenities/Environment M/.venv/Scripts/python.exe",
+    "serenity_venv_python": "C:/Users/ccrg6/Desktop/Serenities/Environment M/.venv/Scripts/python.exe",
     "unsloth_python": "C:/Users/ccrg6/.unsloth/studio/unsloth_studio/Scripts/python.exe",
     "convert_lora_to_gguf": "C:/Users/ccrg6/.unsloth/llama.cpp/convert_lora_to_gguf.py",
     "convert_hf_to_gguf": "C:/Users/ccrg6/.unsloth/llama.cpp/convert_hf_to_gguf.py",
@@ -21,8 +21,8 @@
     "test_banks_dir": "Training Station/benchmarks/wringer/custom_test_banks"
   },
   "models": {
-    "teacher_proposer": "C:/Users/ccrg6/Desktop/Hub/Serenities/Environment M/Models/Doctored/gemma-4-26B-A4B-it-qat-heretic-UD-Q4_K_XL_Doctored.gguf",
-    "judge_model": "C:/Users/ccrg6/Desktop/Hub/Serenities/Environment M/Models/Doctored/gemma-4-26B_q4_0-it_Doctored.gguf",
+    "teacher_proposer": "C:/Users/ccrg6/Desktop/Serenities/Environment M/Models/Doctored/gemma-4-26B-A4B-it-qat-heretic-UD-Q4_K_XL_Doctored.gguf",
+    "judge_model": "C:/Users/ccrg6/Desktop/Serenities/Environment M/Models/Doctored/gemma-4-26B_q4_0-it_Doctored.gguf",
     "students": {
       "gemma-4-e4b": "S:/LLM/gemma/gemma-4 QAT/E4B/gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf",
       "gemma-4-e2b": "S:/LLM/gemma/gemma-4 QAT/E2B/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
@@ -240,7 +240,7 @@
     "litert_quant": "int8"
   },
   "wringer": {
-    "active_test_bank": "C:\\Users\\ccrg6\\Desktop\\Hub\\Serenities\\Environment M\\Training Station\\benchmarks\\wringer\\custom_test_banks\\semantics test 01.json",
+    "active_test_bank": "Training Station/benchmarks/wringer/test_bank.json",
     "active_overlay": "",
     "weight_speed": false,
     "auto_open_charts": false,

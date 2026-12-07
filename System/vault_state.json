@@ -1,7 +1,14 @@
 {
   "lock_enabled": true,
-  "salt_hex": "8040251a46582802073cd981617d9f56",
-  "verifier_hash": "3b308a2db645ae8787ff4ccf5dc43bad6bbeaa91a45f629cd948976432780a07",
+  "salt_hex": "cf674d9614f5431f0b9e57801c7293f7",
+  "verifier_hash": "501e4cf9ce7b9e2b24d38221652da7b2a593d1b102d2908658e7fc04feac540f",
   "auto_lock_seconds": 0,
-  "last_migration": "2026-08-20T19:01:23.036483"
+  "last_migration": "2026-12-06T23:19:20.163626",
+  "kdf_version": 2,
+  "kdf_profile": "argon2id-v2-std",
+  "m_kib": 65536,
+  "t": 3,
+  "p": 4,
+  "verifier_v2": "501e4cf9ce7b9e2b24d38221652da7b2a593d1b102d2908658e7fc04feac540f",
+  "created_at": "2026-08-20T19:01:23.036483"
 }
