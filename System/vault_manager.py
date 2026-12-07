@@ -266,18 +266,28 @@ class VaultManager:
 
     @classmethod
     def sync_env_storage_key(cls, storage_key: str, env_path: Optional[str] = None, state_dir: Optional[str] = None) -> bool:
-        """Safely updates or appends the DPAPI-sealed pqc_v2: SERENITY_ENCRYPTED_STORAGE_KEY in .env."""
+        """Safely updates or appends the DPAPI-sealed pqc_v2: SERENITY_ENCRYPTED_STORAGE_KEY in .env (fails closed)."""
+        if not storage_key:
+            return False
+        if not PQC_V2_AVAILABLE:
+            print("[VAULT] Refusing to write plaintext storage key to .env: PQC v2 unavailable.", file=sys.stderr)
+            return False
         target = env_path or os.path.join(os.getcwd(), ".env")
-        sealed_val = storage_key
-        if PQC_V2_AVAILABLE and storage_key and not str(storage_key).startswith(SECRET_V2_PREFIX):
-            try:
-                s_dir = state_dir or os.path.join(os.path.dirname(os.path.abspath(target)), "System")
-                master_key = load_or_create_os_master_key(os.path.join(s_dir, ".serenity_env_master.dpapi"))
-                sealed_val = secret_v2_encrypt(
-                    storage_key, master_key, field_ctx="env:storage_key", kdf_id=SECRET_V2_KDF_OS_HKDF
+        try:
+            s_dir = state_dir or os.path.join(os.path.dirname(os.path.abspath(target)), "System")
+            master_key = load_or_create_os_master_key(os.path.join(s_dir, ".serenity_env_master.dpapi"))
+            if str(storage_key).startswith(SECRET_V2_PREFIX):
+                plaintext_key = secret_v2_decrypt(
+                    storage_key, master_key, field_ctx="env:storage_key"
                 )
-            except Exception:
-                sealed_val = storage_key
+            else:
+                plaintext_key = storage_key
+            sealed_val = secret_v2_encrypt(
+                plaintext_key, master_key, field_ctx="env:storage_key", kdf_id=SECRET_V2_KDF_OS_HKDF
+            )
+        except Exception as e:
+            print(f"[VAULT] Failed to seal .env storage key: {e}", file=sys.stderr)
+            return False
         lines = []
         key_found = False
         key_name = "SERENITY_ENCRYPTED_STORAGE_KEY"
