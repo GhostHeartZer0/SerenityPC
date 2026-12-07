@@ -1,6 +1,7 @@
 # SerenityPC TODO List
 
 ## Pending Verification
+- [ ] Push `SerenityPC` `main` to trigger GitHub CodeQL re-scan and confirm Alert #1 closes (`Legacy` branch `b3e06fa` is pre-PQC without `pqc_crypto.py`/`serenity_mail_courier.py`).
 - [ ] Live Android hardware launch (`SerenityDroid` & `Brainuke/brainuke_extension`) over ADB/device to verify `AndroidKeystoreVault.kt` TEE/StrongBox wrapping key (`serenity_droid_pqc_master_v2`) on real hardware (0 ADB devices/emulators attached during PQC v2 rollout).
 Total VRAM: 15.76 / 21.9 GB: That readout is summing Dedicated VRAM (5.10 GB) + Shared VRAM (10.65 GB) against 6.0 GB + 15.9 GB, rather than reporting the 6 GB physical pool separately.
 ### 0. v1.10.0 Release Verification (`Security, Users & P2P`, System Prompt Editor, 3-Mode Cecilia, Archive & Trim Oversight)

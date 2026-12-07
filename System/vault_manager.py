@@ -40,8 +40,8 @@ try:
     from System.pqc_crypto import (
         ARGON2ID_DESKTOP,
         ENCZ_V2_MAGIC,
-        SECRET_V2_KDF_OS_HKDF,
-        SECRET_V2_PREFIX,
+        PQC_V2_KDF_OS_HKDF,
+        PQC_V2_PREFIX,
         compute_vault_verifier_v2,
         derive_argon2id_key,
         encz_v2_decrypt,
@@ -57,8 +57,8 @@ except ImportError:
         from pqc_crypto import (
             ARGON2ID_DESKTOP,
             ENCZ_V2_MAGIC,
-            SECRET_V2_KDF_OS_HKDF,
-            SECRET_V2_PREFIX,
+            PQC_V2_KDF_OS_HKDF,
+            PQC_V2_PREFIX,
             compute_vault_verifier_v2,
             derive_argon2id_key,
             encz_v2_decrypt,
@@ -73,7 +73,7 @@ except ImportError:
         PQC_V2_AVAILABLE = False
         ARGON2ID_DESKTOP = (65536, 3, 4)
         ENCZ_V2_MAGIC = b"SERENITY_ENCZ_V2"
-        SECRET_V2_PREFIX = "pqc_v2:"
+        PQC_V2_PREFIX = "pqc_v2:"
 
 
 DISCLAIMER_WARNING_TEXT = (
@@ -208,7 +208,7 @@ class VaultManager:
         return None
 
     def _unseal_env_value(self, raw_val: str) -> str:
-        if raw_val and raw_val.startswith(SECRET_V2_PREFIX) and PQC_V2_AVAILABLE:
+        if raw_val and raw_val.startswith(PQC_V2_PREFIX) and PQC_V2_AVAILABLE:
             key_file = os.path.join(self.state_dir, ".serenity_env_master.dpapi")
             master_key = load_or_create_os_master_key(key_file)
             return secret_v2_decrypt(raw_val, master_key, field_ctx="env:storage_key").decode("utf-8")
@@ -276,21 +276,21 @@ class VaultManager:
         try:
             s_dir = state_dir or os.path.join(os.path.dirname(os.path.abspath(target)), "System")
             master_key = load_or_create_os_master_key(os.path.join(s_dir, ".serenity_env_master.dpapi"))
-            if str(storage_key).startswith(SECRET_V2_PREFIX):
+            if str(storage_key).startswith(PQC_V2_PREFIX):
                 plaintext_key = secret_v2_decrypt(
                     storage_key, master_key, field_ctx="env:storage_key"
                 )
             else:
                 plaintext_key = storage_key
-            sealed_val = secret_v2_encrypt(
-                plaintext_key, master_key, field_ctx="env:storage_key", kdf_id=SECRET_V2_KDF_OS_HKDF
+            encrypted_val = secret_v2_encrypt(
+                plaintext_key, master_key, field_ctx="env:storage_key", kdf_id=PQC_V2_KDF_OS_HKDF
             )
         except Exception as e:
             print(f"[VAULT] Failed to seal .env storage key: {e}", file=sys.stderr)
             return False
         lines = []
         key_found = False
-        key_name = "SERENITY_ENCRYPTED_STORAGE_KEY"
+        env_var_name = "SERENITY_ENCRYPTED_STORAGE_KEY"
         if os.path.isfile(target):
             try:
                 with open(target, "r", encoding="utf-8") as fp:
@@ -303,8 +303,8 @@ class VaultManager:
             stripped = line.strip()
             if not stripped.startswith("#") and "=" in stripped:
                 k = stripped.split("=", 1)[0].strip()
-                if k in (key_name, "SERENITY_STORAGE_KEY", "SERENITY_VAULT_KEY"):
-                    new_lines.append(f"{key_name}={sealed_val}\n")
+                if k in (env_var_name, "SERENITY_STORAGE_KEY", "SERENITY_VAULT_KEY"):
+                    new_lines.append(f"{env_var_name}={encrypted_val}\n")
                     key_found = True
                     continue
             new_lines.append(line)
@@ -312,7 +312,7 @@ class VaultManager:
         if not key_found:
             if new_lines and not new_lines[-1].endswith("\n"):
                 new_lines[-1] += "\n"
-            new_lines.append(f"{key_name}={sealed_val}\n")
+            new_lines.append(f"{env_var_name}={encrypted_val}\n")
 
         try:
             with open(target, "w", encoding="utf-8") as fp:
