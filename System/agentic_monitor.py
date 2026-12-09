@@ -11,7 +11,7 @@ import re
 import threading
 import time
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 
 def format_auto_label(index: int, dt: Optional[datetime] = None, suffix: str = "") -> str:
@@ -68,12 +68,9 @@ class AgenticMonitor:
     ):
         self.app = app
         self.workspace_dir = workspace_dir or getattr(app, "script_dir", None) or os.getcwd()
-        if custom_banks_dir:
-            self.custom_banks_dir = custom_banks_dir
-        else:
-            ts_banks = os.path.join(self.workspace_dir, "Training Station", "benchmarks", "wringer", "custom_test_banks")
-            legacy_banks = os.path.join(self.workspace_dir, "benchmarks", "wringer", "custom_test_banks")
-            self.custom_banks_dir = ts_banks if os.path.isdir(ts_banks) or os.path.isdir(os.path.join(self.workspace_dir, "Training Station")) else legacy_banks
+        self.custom_banks_dir = custom_banks_dir or os.path.join(
+            self.workspace_dir, "benchmarks", "wringer", "custom_test_banks"
+        )
         self.poll_interval_sec = max(2.0, float(poll_interval_sec))
         self._state_lock = threading.Lock()
         self.running = False

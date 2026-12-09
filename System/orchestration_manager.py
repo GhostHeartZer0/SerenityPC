@@ -34,10 +34,6 @@ _SEARCH_STOPWORDS = {
 }
 
 
-def _strip_thought_control_tags(text: str) -> str:
-    """Strips Gemma/DeepSeek/Qwen thought channel markers so raw tokens never leak to UI or diag logs."""
-    if not text:
-        return ""
 _EXTRA_TAG_STRIP_RE = re.compile(
     r'<\|channel>thought|<channel\|thought>|<\|channel\|?>analysis|<\|channel\|?>thought|'
     r'<\|channel\|?>reasoning|<\|channel\|?>final|<\|channel\|?>text|<\|channel\|?>assistant|'
@@ -99,12 +95,14 @@ class _SubagentThoughtDemux:
     _OPENERS = (
         "<|channel>thought", "<channel|thought>", "<|channel|>thought",
         "<|channel|>analysis", "<|channel|>reasoning", "<think>", "<thought>",
-        "<|think|>", "<|thought|>", "[thinking]", "[thought]", "[reasoning]"
+        "<|think|>", "<|thought|>", "[thinking]", "[thought]", "[reasoning]",
+        "<|content_thinking|>", "<|message_model|><|content_thinking|>",
     )
     _CLOSER_RE = re.compile(
         r'(?:<channel\|>|<\/channel\|?>|<\|channel\|?>final|<\|channel\|?>text|'
         r'<\|channel\|?>assistant|<\/think>|<\/thought>|<\/\|think\|>|<\/\|thought\|>|'
-        r'\[\/thinking\]|\[\/thought\]|\[\/reasoning\])',
+        r'\[\/thinking\]|\[\/thought\]|\[\/reasoning\]|'
+        r'(?:<\|end_message\|>\s*)?(?:<\|message_model\|>)?<\|content_text\|>)',
         re.IGNORECASE,
     )
 
@@ -126,7 +124,7 @@ class _SubagentThoughtDemux:
                 m = self._CLOSER_RE.search(self._buf)
                 if m:
                     self._in_thought = False
-                    self._buf = _strip_thought_control_tags(self._buf[m.end():])
+                    self._buf = self._buf[m.end():].lstrip("\r\n")
                     self._visible_emitted = 0
                     continue
                 return
@@ -794,7 +792,8 @@ class OrchestrationManager:
         """
         prof = self.get_subagent_profile(subagent_level)
         sub_params = dict(params or {})
-        sub_params["max_tokens"] = min(int(sub_params.get("max_tokens", prof.get("max_tokens", 1024))), int(prof.get("max_tokens", 1024)))
+        prof_max = int(prof.get("max_tokens", 2048))
+        sub_params["max_tokens"] = max(prof_max, min(int(sub_params.get("max_tokens", prof_max)), 4096))
         if "temperature" not in sub_params:
             sub_params["temperature"] = float(prof.get("temperature", 0.3))
 
@@ -820,7 +819,12 @@ class OrchestrationManager:
 
         demux.finish()
         clean_think, clean_ans = _split_subagent_thought_and_output(raw_out)
-        final_out = clean_ans if clean_ans else clean_think
+        if clean_ans:
+            final_out = clean_ans
+        elif clean_think:
+            final_out = f"[Subagent Lvl {subagent_level} truncated inside reasoning before emitting a final answer ({len(clean_think)} chars thought). Increase subagent max_tokens or narrow context_slice.]"
+        else:
+            final_out = ""
 
         # Log sanitized thought summary ONLY to diag_log if non-empty (zero raw channel tags)
         if clean_think and clean_ans:
