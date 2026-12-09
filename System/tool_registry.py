@@ -666,13 +666,19 @@ class GemmaToolRegistry:
             if subagent_lvl < 1 or subagent_lvl > max_sub:
                 return f"ERROR: 'subagent_level'={subagent_lvl} out of range (1..{max_sub} for Lvl {orch_lvl})."
             if orch and hasattr(orch, "run_subagent"):
+                active_params = {}
+                if self.app and hasattr(self.app, "_get_inference_params"):
+                    try:
+                        active_params = dict(self.app._get_inference_params(subagent_lvl) or {})
+                    except Exception:
+                        active_params = {}
                 res = orch.run_subagent(
                     orchestrator_level=orch_lvl,
                     subagent_level=subagent_lvl,
                     task_description=task_desc,
                     context_slice=ctx_slice,
                     search_query=search_q,
-                    params={},
+                    params=active_params,
                 )
                 return f"[SUBAGENT LVL {subagent_lvl} DISPATCH]\n{res.get('output', '')}"
             return f"[SUBAGENT LVL {subagent_lvl} DISPATCH]: Task '{task_desc}' received and queued for handoff."
@@ -1089,8 +1095,12 @@ class GemmaToolRegistry:
                 return f"Notice: File '{path}' was not found. Please proceed to answer based on available context and inform user that the path was not found."
 
             try:
+                total_size = os.path.getsize(target_path)
                 with open(target_path, 'r', encoding='utf-8', errors='ignore') as f:
-                    return f.read(5000)
+                    chunk = f.read(5000)
+                if len(chunk) >= 5000 and total_size > 5000:
+                    return f"{chunk}\n\n[TRUNCATED: showing first 5000 chars of {total_size} bytes. Use read_file_range(path, start, end) to inspect specific line ranges.]"
+                return chunk
             except Exception as e:
                 return f"Notice: Error reading file '{path}': {str(e)}"
 
@@ -1657,6 +1667,29 @@ class GemmaToolRegistry:
         valid_names: set,
         schema_props_map: Dict[str, List[str]],
     ) -> List[Tuple[str, Dict[str, Any]]]:
+        if not model_output:
+            return []
+
+        # Handle pre-opened reasoning channel (prompt ended with <think> or <|channel>thought)
+        _pre_m = re.search(
+            r'(?i)</(?:think|thought|\|think\||\|thought\|)>|<channel\|>|(?:<\|end_message\|>\s*)?(?:<\|message_model\|>)?<\|content_text\|>',
+            model_output,
+        )
+        if _pre_m and not re.search(
+            r'(?i)<(?:think|thought|\|think\||\|thought\|)>|<\|channel>thought|<\|content_thinking\|>',
+            model_output[:_pre_m.start()],
+        ):
+            model_output = model_output[_pre_m.end():].strip()
+
+        # Strip closed and unclosed reasoning channels before any tool-call regex runs
+        model_output = re.sub(
+            r'(?is)<(?:think|thought|\|think\||\|thought\|)>.*?(?:</(?:think|thought|\|think\||\|thought\|)>|$)'
+            r'|\[THOUGHT\].*?(?:\[/THOUGHT\]|$)'
+            r'|<\|channel>thought.*?(?:<channel\|>|$)'
+            r'|(?:<\|message_model\|>)?<\|content_thinking\|>.*?(?:<\|end_message\|>(?:\s*<\|message_model\|>)?<\|content_text\|>|<\|content_text\|>|<\|end_message\|>|$)',
+            '',
+            model_output,
+        ).strip()
         if not model_output:
             return []
 

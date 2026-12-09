@@ -2,7 +2,7 @@ import importlib
 import tkinter as tk
 from tkinter import scrolledtext, simpledialog, messagebox, filedialog, ttk
 import tkinter.font as tkFont
-import threading, traceback, sys, os, shutil, json, zlib, time, queue, subprocess, re, atexit, webbrowser, io, faulthandler, struct, random, difflib, ipaddress, socket, urllib.parse, weakref, contextlib, ctypes
+import threading, traceback, sys, os, shutil, json, zlib, time, queue, subprocess, re, atexit, webbrowser, io, faulthandler, struct, random, difflib, ipaddress, socket, urllib.parse, weakref, contextlib, ctypes, inspect
 try:
     import numpy as np
 except ImportError:
@@ -10035,7 +10035,7 @@ class ChatbotApp:
 
         step_thought, parse_target = ChatbotApp._split_step_thought_and_visible(full_resp)
         if not parse_target:
-            parse_target = full_resp
+            return full_resp
 
         valid_calls: List[Tuple[str, Dict[str, Any]]] = []
 
@@ -10043,8 +10043,6 @@ class ChatbotApp:
         if hasattr(self, "tool_registry") and hasattr(self.tool_registry, "parse_tool_calls"):
             try:
                 parsed_tools = self.tool_registry.parse_tool_calls(parse_target)
-                if not parsed_tools and parse_target != full_resp:
-                    parsed_tools = self.tool_registry.parse_tool_calls(full_resp)
                 if isinstance(parsed_tools, (list, tuple)):
                     for c_name, c_args in parsed_tools:
                         if _is_valid_call(c_name, c_args):
@@ -10056,59 +10054,14 @@ class ChatbotApp:
 
         if not valid_calls:
             static_cands = GemmaToolRegistry.parse_tool_calls_static(parse_target)
-            if not static_cands and parse_target != full_resp:
-                static_cands = GemmaToolRegistry.parse_tool_calls_static(full_resp)
             for c_name, c_args in static_cands:
                 if _is_valid_call(c_name, c_args):
                     valid_calls.append((c_name, dict(c_args) if isinstance(c_args, dict) else {}))
                 else:
                     print(f"[TOOL] Suppressing false-positive invocation of '{c_name}' with missing required args {c_args}.")
-                    return full_resp
+                    continue
 
-        if getattr(self, "stop_process", None) and self.stop_process.is_set() is True:
-            return full_resp
-
-        if not valid_calls:
-            # Mid-chain hesitation recovery: if the model deferred/asked permission instead of finishing or calling next tool
-            max_hes = int(cfg.get("max_tool_hesitation_retries", 2) or 0)
-            if depth > 0 and hesitation_retries < max_hes and ChatbotApp._looks_like_tool_hesitation(full_resp):
-                self.process_queue.put({"status": "thinking_status", "content": "Continuing tool chain..."})
-                cont_msg = (
-                    "[TOOL CHAIN CONTINUATION]: Do not pause, narrate next steps, or ask permission. "
-                    "Emit the next required tool call(s) immediately with exact full paths. "
-                    "Only write the final answer if every required step is already complete."
-                )
-                if isinstance(prompt_str, list):
-                    nudge_prompt = list(prompt_str) + [
-                        {"role": "assistant", "content": ChatbotApp._strip_thoughts_for_tool_check(full_resp) or str(full_resp)},
-                        {"role": "user", "content": cont_msg},
-                    ]
-                else:
-                    active_lvl_n = getattr(self, "active_persona_level", 2)
-                    if not isinstance(active_lvl_n, int):
-                        active_lvl_n = 2
-                    sys_nudge = system_prompt_override or f"{PERSONA_PROMPTS.get(active_lvl_n, 'You are Serenity.')}\n{cont_msg}"
-                    orig_hdr_n = f"Original User Request:\n{original_query}\n\n" if original_query else ""
-                    prior_vis = ChatbotApp._strip_thoughts_for_tool_check(full_resp) or str(full_resp)
-                    nudge_prompt = [
-                        {"role": "system", "content": sys_nudge},
-                        {"role": "user", "content": f"{orig_hdr_n}Prior Partial Response:\n{prior_vis[-1500:]}\n\n{cont_msg}"},
-                    ]
-                nudge_resp = self._run_blocking_inference(nudge_prompt, params)
-                if nudge_resp and len(nudge_resp.strip()) >= 5:
-                    return self._run_tool_loop(
-                        nudge_resp,
-                        nudge_prompt,
-                        params,
-                        depth=depth + 1,
-                        system_prompt_override=system_prompt_override,
-                        tool_cache=tool_cache,
-                        original_query=original_query,
-                        collect_evidence=collect_evidence,
-                        nested_cyc_tag=nested_cyc_tag,
-                        hesitation_retries=hesitation_retries + 1,
-                        cache_hit_streak=cache_hit_streak,
-                    )
+        if not valid_calls or (getattr(self, "stop_process", None) and self.stop_process.is_set() is True):
             return full_resp
 
         if step_thought and depth > 0:
@@ -14679,31 +14632,56 @@ class ChatbotApp:
                 )
                 for chunk in gen:
                     if self.stop_process.is_set(): break
-                    token = chunk["choices"][0]["text"]
-                    full_text += token
-                    if stream_to_ui:
-                        self.process_queue.put({"status": "streaming", "content": token})
-                    if callable(stream_callback):
-                        try: stream_callback(token)
-                        except Exception: pass
-                    time.sleep(0.005) 
+                    choice = chunk["choices"][0]
+                    token = choice.get("text")
+                    if token:
+                        full_text += token
+                        if stream_to_ui:
+                            self.process_queue.put({"status": "streaming", "content": token})
+                        if callable(stream_callback):
+                            try: stream_callback(token)
+                            except Exception: pass
+                    if choice.get("finish_reason") == "length":
+                        print("[INFERENCE] Warning: raw blocking inference hit max_tokens (finish_reason='length').")
             else:
                 # Chat Completion Path
                 self._ensure_model_chat_format(self.model)
                 gen, _ = self._open_guarded_chat_stream(
                     prompt_or_msgs, safe_params, tier=self.current_model_tier, level=self.active_persona_level
                 )
+                in_reasoning = False
                 for chunk in gen:
                     if self.stop_process.is_set(): break
-                    if "content" in chunk["choices"][0]["delta"]:
-                        txt = chunk["choices"][0]["delta"]["content"]
+                    choice = chunk["choices"][0]
+                    delta = choice.get("delta") or {}
+                    rc = delta.get("reasoning_content")
+                    if rc:
+                        if not in_reasoning:
+                            in_reasoning = True
+                            full_text += "<think>"
+                            if callable(stream_callback):
+                                try: stream_callback("<think>")
+                                except Exception: pass
+                        full_text += rc
+                        if callable(stream_callback):
+                            try: stream_callback(rc)
+                            except Exception: pass
+                    txt = delta.get("content")
+                    if txt:
+                        if in_reasoning:
+                            in_reasoning = False
+                            full_text += "</think>"
+                            if callable(stream_callback):
+                                try: stream_callback("</think>")
+                                except Exception: pass
                         full_text += txt
                         if stream_to_ui:
                             self.process_queue.put({"status": "streaming", "content": txt})
                         if callable(stream_callback):
                             try: stream_callback(txt)
                             except Exception: pass
-                    time.sleep(0.005)
+                    if choice.get("finish_reason") == "length":
+                        print("[INFERENCE] Warning: chat blocking inference hit max_tokens (finish_reason='length').")
         except Exception as e:
             print(f"[APEX] Blocking Inference Failure: {e}")
         
