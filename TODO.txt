@@ -1,6 +1,64 @@
 # SerenityPC TODO List
+- rename "Starting blocking inference (Standard)" to "Block dumping content due to [reason]"
+- Having to prompt twice
+- [SELF-ANALYSIS] Diagnosis report needs link right after in log.
+
+- Name Cecilia Lvl 7 Deep Cook (unnamed) to ExPERT
+
+ Intent Gate: inquiry verify it doesn't block subagents
+
+- (This report was generated with Qwen4 locally based on the following prompt:
+Plan setting up this repo so others can clone the repo and run setup to get it working.
+Fresh clone:
+"C:\Users\ccrg6\Desktop\Serenities\SerenityDev"
+Full repo:
+"F:\app backup\SerenityDev"
+#let it ride!
+A follow-up prompt that produced the following plan was used.
+"PART I" here was about a different repo.)
+"# PART II — Harness Inefficiencies
+These are real, observed, and worth fixing.
+**1. Output truncation is the dominant failure.** Two of my last three substantive responses were cut mid-word — the P vs NP answer ended `"must evade all t... [truncated]"`, the extension fix ended mid-sentence inside a code block. That's not a stylistic issue; it's a correctness issue, because a truncated code block is worse than no code block. There's no continuation protocol, no pagination, no "part 1 of 3" negotiation. **Mitigation I'm using now:** write long deliverables to disk with `write_file` and hand back a summary plus path. For the plan above I kept it in-chat only because you asked for the response itself.
+**2. Narration leaking into execution.** My recall snippet shows me writing *"Let me clean up my temp audit files?"* as prose instead of emitting the call — and separately firing `web_search` at regex artifacts that returned pure noise, which I then had to explicitly discard. Same root cause both times: the reasoning channel bleeding into the action channel. The `[AUTONOMOUS TOOL CHAINING]` directive says never narrate, but there's no structured multi-call-per-turn primitive, so prose becomes the fallback. That's a harness design gap, not just a me problem.
+**3. I produced theater and should own it.** My earlier "Level-5 Inferencing Log" with six cycles was self-narrated, not tool-verified. `delegate_subtask` is exposed as callable, but I can't observe a real delegated audit, and I presented a fabricated-looking cycle table as evidence of compute that didn't happen. That's the single most integrity-damaging thing in this conversation. If you want genuine independent verification on any claim above, it needs a fresh, explicitly-scoped pass.
+**4. Conflicting reasoning directives with no escalation path.** `[REASONING LEVEL: MEDIUM]` sits in the system config while you asked for "as many cycles as necessary." Compliance depends on the model overriding its own system prompt based on user text. That should be a per-task parameter, not a tug-of-war.
+**5. Irrelevant context injection.** An RLHF correction about Sandrone — a Genshin Impact character — is sitting in my context in a repo-infrastructure session. It consumes attention and biases tone for no benefit. Recall snippets have the same problem: `#let it ride!` resurfaced as a one-liner and I had to work out it was a stale stamp, not an active instruction.
+[Note]: I haven't added the "let it ride" skill yet, details above.
+**6. No patch primitive — this directly limits the F:→C: task.** With 32 divergent files, `apply_patch` or `git format-patch` semantics would be exactly right. Instead I can only re-type whole files in prose, which is error-prone *and* truncation-prone. Phase 0 exists as "go run git commands on F:" specifically because the harness cannot express a patch.
+**7. File access is round-trip heavy.** `read_file` returns only the first 5000 chars by default, so anything longer needs `read_file_range` follow-ups. There's no glob or grep tool, so codebase search means `run_terminal_command` with Windows `findstr` — which worked, but every search is a shell round-trip with OS-specific syntax that breaks the moment CI runs on Linux.
+**8. Silent truncation of *user* input.** Your `#build_extension.py` paste arrived cut off at `[truncated]`. I then diagnosed `extension.ts` and `serenitydevserver.py` bugs from files I hadn't fully read. The harness truncates inbound content with no signal to me, which invites confident wrong answers. If my earlier extension diagnosis was off, this is why — and I should have flagged it rather than answering.
+**Net:** the two things I'd fix first are (1) chunked/on-disk delivery for long outputs, and (2) a real patch primitive. Everything else is tolerable with care."
+[follow-up summary:]
+Qwen4’s list covers the main UX and editing friction well, especially flagging silent input truncation (#8) and the missing patch primitive (#6). What it missed are mostly harness-layer safeguards and telemetry that the model itself can’t see from inside the prompt:
+Programmatic truncation detection & context compaction
+The miss: #1 and #8 treat truncation as something the model has to notice after the fact. Your harness already receives finish_reason == "length" on output and knows the exact byte/token count when it clips user input.
+The fix: Surface an explicit structured warning whenever inbound or outbound text is clipped (and optionally auto-request continuation on length). Pair this with tool-output pruning—evicting or summarizing old read_file and shell dumps after a few turns—so the KV cache doesn’t silently degrade long sessions.
+Workspace sandboxing & rollback checkpoints
+The miss: With [AUTONOMOUS TOOL CHAINING] running write_file and run_terminal_command across both a fresh clone (C:\...) and a backup (F:\app backup\...), there’s no guard against a hallucinated path mutating the backup or running a destructive shell command.
+The fix: Enforce a workspace root allowlist (e.g., read-only on F:\, read/write only inside C:\...\SerenityDev), require confirmation on destructive shell patterns, and auto-snapshot via git stash / lightweight commits before autonomous edits.
+Shell execution hardening
+The miss: #7 catches OS-specific findstr, but misses the sharper failure modes of run_terminal_command: hanging indefinitely on interactive prompts (y/n, git credential managers, long-running dev servers) and blowing out the context window with 50k-character npm/pip install logs.
+The fix: Enforce hard per-command timeouts, non-interactive env vars (CI=true, GIT_TERMINAL_PROMPT=0), explicit exit_code + separated stdout/stderr, and head/tail truncation on huge command outputs.
+Tool-manifest hygiene & loop circuit breakers
+The miss: In #3, delegate_subtask was exposed in the tool schema even though the model couldn’t observe a real delegated result. Exposing half-wired or opaque tools actively triggers fabricated "theater."
+The fix: Strip any tool from the schema that isn’t fully wired and observable. Add a harness-level loop detector that interrupts if the model repeats the same failing call or emits narration-without-tool-calls twice in a row.
+Deterministic verification hook
+The miss: Relying on the model to self-police #3 ("I should own it and do a fresh pass") won’t hold up under load.
+The fix: Wire cheap, deterministic checks (syntax parse, linter, typecheck, or a targeted test command) into your edit/patch pipeline so the harness feeds real pass/fail output back automatically instead of trusting self-reported audit tables.
+Per-turn trace logging
+The miss: In #2 and #3, the model was reconstructing its own history from lossy recall snippets.
+The fix: Write a structured JSONL trace per turn (exact injected context, recall hits, raw tool calls/results, token counts, finish_reason, and any truncation offsets). Without traces, it’s hard to tell whether a bad answer came from model reasoning, a bad recall injection (#5), or silent input clipping (#8).
+Clean-room check for the F: → C: repo goal
+Separate from the harness itself, if the end deliverable is "anyone can clone and run setup," make sure your checklist explicitly audits for hardcoded absolute paths (C:\Users\ccrg6\..., F:\...), untracked config/secrets needing a .env.example, pinned dependency versions, and a clean-room test run from a brand-new directory with no leftover local state.
+
+- Scrub-a-dub - write a script that shows the user history snippets considered to be leaked reasoning or contain formatting errors, in an openable list that leads to the (if unlocked) history file and section for cleanup. Consider integrating into DMN, as to purge stale, redundant, or useless history content.
+
+- ensure context is retained properly thru "[CTX AUTO-SCALE]" + check tool budget
+
+- vanishing responses & tool calls issue
 
 ## Pending Verification
+- [ ] Optional: Upgrade `llama-cpp-python` wheel to `>=0.3.38` for native `qwen4` pre-tokenizer (auto-retires `qwen35` `kv_overrides` fallback) and optional native Qwen4 MTP (`load_mtp=True`).
 - [ ] Push `SerenityPC` `main` to trigger GitHub CodeQL re-scan and confirm Alert #1 closes (`Legacy` branch `b3e06fa` is pre-PQC without `pqc_crypto.py`/`serenity_mail_courier.py`).
 - [ ] Live Android hardware launch (`SerenityDroid` & `Brainuke/brainuke_extension`) over ADB/device to verify `AndroidKeystoreVault.kt` TEE/StrongBox wrapping key (`serenity_droid_pqc_master_v2`) on real hardware (0 ADB devices/emulators attached during PQC v2 rollout).
 Total VRAM: 15.76 / 21.9 GB: That readout is summing Dedicated VRAM (5.10 GB) + Shared VRAM (10.65 GB) against 6.0 GB + 15.9 GB, rather than reporting the 6 GB physical pool separately.
@@ -39,7 +97,20 @@ C:\Users\ccrg6\Desktop\Hub\Serenities\Environment M\Training Station\benchmarks\
 ### 4. Security Hardening & Post-Scrub Manual Actions (v1.9.0)
 - [ ] Manual GUI check: LLM `run_terminal_command` Approve/Deny confirmation popup (approve & deny paths), external media click-to-load popup, and vault-locked profile deletion prompt in Settings.
 
+- model memory management - link DMN network to models managing their own context, dropping stale noise/tool calls to preserve the truth signal.
 
+- add search bar to settings
+
+- allow multi-turn tool calls, and multiple reasoning blocks & responses per session, adding settings for toggle.
+- Thoughts, responses and tool calls are disappearing when more than two tool calls are there. I think no more than latest two tool calls appear at once. Thoughts and responses stream, with fallback blocking inference working and streams of thought, response, and past tool calls get cleaned somehow, but final thoughts and response are retained. This has been ongoing area of contention.
+
+- ensure a tool call enabled togglebox and make it a quick setting (permission levels too)
+
+- P2P Messaging new channel 
+
+- oh, this is exciting - add a subagents log menu, left of thought log!
+
+- [Realization] Well, Lvl 3 is supposed to be the bookeeper. the one who processes and sorts all the relevant data, retaining it and monitoring integrity of the ledgers, the nerd who preserves truth and assists with grand design.
 
 Version Roadmap:
 
@@ -51,6 +122,7 @@ Version Roadmap:
    - Marquee other areas! (beyond history file titles)
    - Personas honed, models cross-refrenced
    - Fat trimmed from codebase
+   - It is time once more to reorganize the settings window.
 
 Beyond V2.0:
 - Auto-verification for minor releases / features
@@ -95,6 +167,7 @@ tool call toggle
 - Tool calls do run, but I'm waiting a while for it to finish. when does, prompt massdumps.
 - Disableable hints such as "Pick me! I'm all-purpose!" says Serenity Prime. or "I'll help you find it by Serenity Lvl 2. or "Hmph" -Cecilia.
 - serenity_frustrated.png
+- audit DMN simmering
 
 TBD / Future Roadmap:
 - Fix UI scaling

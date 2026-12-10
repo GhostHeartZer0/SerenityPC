@@ -1,5 +1,6 @@
 import ctypes
 import importlib
+import weakref
 import tkinter as tk
 from tkinter import scrolledtext, simpledialog, messagebox, filedialog, ttk
 import tkinter.font as tkFont
@@ -125,6 +126,18 @@ from serenity_resources import (THEME, THEMES, TEXTURE_STYLES, apply_theme_to_gl
                               AVATAR_FILENAMES, ANIMATION_SEQUENCE, DEEP_COOK_PHASES, 
                               DEEP_COOK_SYSTEM_PROMPTS, APP_ICON, MEDIA_DIR, TOOLS_DIR,
                               TRI_ATTENTION_ENABLED, TRI_ATTENTION_BUDGET)
+
+# --- Canonical Orchestration Taxonomy + ExPERT Workflow (System/expert_workflow.py) ---
+try:
+    from System.expert_workflow import (
+        WORKFLOW_STAGES as EXPERT_WORKFLOW_STAGES,
+        CORE_OUTPUT_CONTRACT as EXPERT_CORE_OUTPUT_CONTRACT,
+        DEEP_COOK_TEST_DIRECTIVE as EXPERT_TEST_DIRECTIVE,
+        get_expert_stage_directive as _expert_stage_directive,
+    )
+    EXPERT_WORKFLOW_AVAILABLE = True
+except ImportError:
+    EXPERT_WORKFLOW_AVAILABLE = False
 # --- Debugging & Fault Handling ---
 enable_fault_debugging()
 
@@ -332,6 +345,26 @@ def _enable_inkling_control_detokenize(model):
         model.detokenize = _detok
         setattr(model, "_inkling_detok_patched", True)
 
+def _enable_control_token_detokenize(model):
+    """Preserves Inkling-2 and Qwen4 CONTROL/special channel tags (e.g. </think>, <tool_call>) during detokenize."""
+    arch = str((getattr(model, "metadata", None) or {}).get("general.architecture", "")).lower()
+    if (arch.startswith("inkling") or arch.startswith("qwen4")) and hasattr(type(model), "detokenize") and not getattr(model, "_control_detok_patched", False):
+        orig_detok = type(model).detokenize
+        try:
+            mdl_ref = weakref.ref(model)
+            def _detok(tokens, prev_tokens=None, special=True, _ref=mdl_ref, _orig=orig_detok):
+                m = _ref()
+                if m is None:
+                    raise RuntimeError("Model closed")
+                return _orig(m, tokens, prev_tokens=prev_tokens, special=True)
+        except TypeError:
+            _orig_bound = model.detokenize
+            def _detok(tokens, prev_tokens=None, special=True, _orig=_orig_bound):
+                return _orig(tokens, prev_tokens=prev_tokens, special=True)
+        model.detokenize = _detok
+        setattr(model, "_control_detok_patched", True)
+        setattr(model, "_inkling_detok_patched", True)
+
 class _ChatStreamDemux:
     """
     Live token-streaming demuxer for main chat_history.
@@ -357,10 +390,10 @@ class _ChatStreamDemux:
         re.IGNORECASE,
     )
 
-    def __init__(self, process_queue):
+    def __init__(self, process_queue, start_in_thought: bool = False):
         self._pq = process_queue
         self._buf = ""
-        self._in_thought = False
+        self._in_thought = bool(start_in_thought)
         self._thought_pos = 0
         self._visible_pos = 0
         self._suppress_tool = False
@@ -638,7 +671,7 @@ class ChatbotApp:
         
         # --- State Management ---
         self.state = ThreadSafeDict({
-            "running": False, "deep_cook": False, "initial_setup": False,
+            "running": False, "deep_cook": False, "initial_setup": False, "expert_workflow": False,
             "turbo": False, "persona_clicks": 0, "log_view": "thought",
             "deep_cook_behavior": "oneshot",
             "safety_margin_mb": 200, 
@@ -841,6 +874,9 @@ class ChatbotApp:
             "terminal_log_update": lambda msg: getattr(self, "_buffer_terminal_log", lambda _c: None)(msg.get("content", "")),
             "thinking_status": lambda msg: self.thinking_display.update_status(msg.get("content", "Thinking...")) if self.thinking_display and self.thinking_display.winfo_exists() else None,
             "subagent_status": lambda msg: getattr(self, "_handle_subagent_status", lambda _msg: None)(msg),
+            "subagent_spawn": lambda msg: getattr(self, "_handle_subagent_spawn", lambda _msg: None)(msg),
+            "subagent_stream": lambda msg: getattr(self, "_handle_subagent_stream", lambda _msg: None)(msg),
+            "subagent_done": lambda msg: getattr(self, "_handle_subagent_done", lambda _msg: None)(msg),
             "status_phase": lambda msg: self.thinking_display.set_phase(msg.get("phase", ""), msg.get("details", ""), msg.get("tokens", 0), msg.get("speed", 0.0), msg.get("progress_val", -1)) if self.thinking_display and self.thinking_display.winfo_exists() else None,
             "status_ttft": lambda msg: self.thinking_display.record_ttft(msg.get("ttft", 0.0)) if self.thinking_display and self.thinking_display.winfo_exists() else None,
             "streaming": lambda msg: self._buffer_text(msg.get("content", "")),
@@ -2429,6 +2465,10 @@ class ChatbotApp:
         btn_deep = self._add_btn(ctrl_frame, "Deep\nCook", self.toggle_deep_cook_mode, side=tk.RIGHT)
         self.deep_thought_button = btn_deep
         ToolTip(btn_deep, "Toggle Deep Cook multi-cycle recursive synthesis.", app=self)
+
+        btn_expert = self._add_btn(ctrl_frame, "ExPERT\nOff", self.toggle_expert_workflow, side=tk.RIGHT)
+        self.expert_workflow_button = btn_expert
+        ToolTip(btn_expert, "Toggle the ExPERT 5-stage workflow (Examine -> Plan -> Execute -> Refine -> Test) for Deep Cook. Adds the mandatory Test verification gate.", app=self)
         
         btn_halt = self._add_btn(ctrl_frame, "Halt", self.halt_process, side=tk.RIGHT)
         self.hurry_button = btn_halt
@@ -4100,6 +4140,24 @@ class ChatbotApp:
             print(f"[HALT] Progress commit notice: {_halt_save_err}")
 
 
+    def toggle_expert_workflow(self):
+        """Toggle the ExPERT 5-stage workflow option for Deep Cook (stage discipline + Test gate)."""
+        if not EXPERT_WORKFLOW_AVAILABLE:
+            self._log_and_display("ExPERT workflow module unavailable (System/expert_workflow.py missing).")
+            return
+        self.state["expert_workflow"] = not self.state.get("expert_workflow", False)
+        is_on = self.state["expert_workflow"]
+        if hasattr(self, "expert_workflow_button") and self.expert_workflow_button is not None:
+            bg = "#280064" if is_on else THEME["button_bg_color"]
+            self.expert_workflow_button.config(text=f"ExPERT\n{'On' if is_on else 'Off'}", bg=bg)
+        self._log_and_display(
+            f"ExPERT workflow {'ENABLED' if is_on else 'DISABLED'}"
+            + (" (Deep Cook now runs Examine -> Plan -> Execute -> Refine -> Test with mandatory verification)." if is_on else ".")
+        )
+
+    def _expert_workflow_on(self) -> bool:
+        return bool(EXPERT_WORKFLOW_AVAILABLE and self.state.get("expert_workflow", False))
+
     def _sync_deep_cook_ui(self):
         """Centralized source of truth for the Deep Cook button appearance."""
         if not hasattr(self, 'deep_thought_button') or self.deep_thought_button is None:
@@ -5449,12 +5507,20 @@ class ChatbotApp:
 
     @staticmethod
     def _read_gguf_header_meta(model_path: str) -> Dict[str, Any]:
-        """Read block_count, expert_count, expert_used_count, and sliding_window from GGUF header without mmap."""
+        """Read block_count, expert_count, hybrid/PLE metadata, and spine/expert sizes from GGUF header without mmap."""
         meta: Dict[str, Any] = {
             "block_count": 0,
             "expert_count": 0,
             "expert_used_count": 0,
             "sliding_window": 0,
+            "architecture": "",
+            "tokenizer_pre": "",
+            "has_lazy_ple": False,
+            "nextn_predict_layers": 0,
+            "full_attention_interval": 0,
+            "head_count_kv": 0,
+            "key_length": 0,
+            "value_length": 0,
             "non_exp_mb": 0.0,
             "exp_mb": 0.0,
             "exp_block_count": 0,
@@ -5508,15 +5574,33 @@ class ChatbotApp:
                         else:
                             raise ValueError(f"Unknown GGUF type: {val_type}")
 
+                    def _read_gguf_str(file_obj, val_type):
+                        if val_type == 8:
+                            return read_str(file_obj).rstrip("\x00")
+                        skip_value(file_obj, val_type)
+                        return None
+
                     for _ in range(kv_count):
                         key = read_str(f).rstrip("\x00")
                         val_type = struct.unpack("<I", f.read(4))[0]
+                        if ".ple.layers" in key or ".ple.head_offsets" in key:
+                            meta["has_lazy_ple"] = True
                         if key == "general.alignment":
                             val = _unpack_gguf_int(f, val_type)
                             if val and val > 0:
                                 alignment = int(val)
                             elif val is None:
                                 skip_value(f, val_type)
+                        elif key == "general.architecture":
+                            sval = _read_gguf_str(f, val_type)
+                            if sval:
+                                meta["architecture"] = sval.lower()
+                                if meta["architecture"] == "qwen4exp":
+                                    meta["has_lazy_ple"] = True
+                        elif key == "tokenizer.ggml.pre":
+                            sval = _read_gguf_str(f, val_type)
+                            if sval:
+                                meta["tokenizer_pre"] = sval.lower()
                         elif key.endswith(".block_count"):
                             val = _unpack_gguf_int(f, val_type)
                             if val is not None:
@@ -5541,12 +5625,44 @@ class ChatbotApp:
                                 meta["sliding_window"] = int(val)
                             else:
                                 skip_value(f, val_type)
+                        elif key.endswith(".nextn_predict_layers"):
+                            val = _unpack_gguf_int(f, val_type)
+                            if val is not None:
+                                meta["nextn_predict_layers"] = int(val)
+                            else:
+                                skip_value(f, val_type)
+                        elif key.endswith(".full_attention_interval"):
+                            val = _unpack_gguf_int(f, val_type)
+                            if val is not None:
+                                meta["full_attention_interval"] = int(val)
+                            else:
+                                skip_value(f, val_type)
+                        elif key.endswith(".attention.head_count_kv"):
+                            val = _unpack_gguf_int(f, val_type)
+                            if val is not None:
+                                meta["head_count_kv"] = int(val)
+                            else:
+                                skip_value(f, val_type)
+                        elif key.endswith(".attention.key_length"):
+                            val = _unpack_gguf_int(f, val_type)
+                            if val is not None:
+                                meta["key_length"] = int(val)
+                            else:
+                                skip_value(f, val_type)
+                        elif key.endswith(".attention.value_length"):
+                            val = _unpack_gguf_int(f, val_type)
+                            if val is not None:
+                                meta["value_length"] = int(val)
+                            else:
+                                skip_value(f, val_type)
                         else:
                             skip_value(f, val_type)
                     if tensor_count > 0:
                         t_entries = []
                         for _ in range(tensor_count):
                             t_name = read_str(f).rstrip("\x00")
+                            if t_name.startswith("per_layer_token_embd"):
+                                meta["has_lazy_ple"] = True
                             n_dims = struct.unpack("<I", f.read(4))[0]
                             f.read(8 * n_dims)
                             _t_type, t_off = struct.unpack("<IQ", f.read(12))
@@ -5556,14 +5672,28 @@ class ChatbotApp:
                         exp_bytes = 0
                         non_exp_bytes = 0
                         exp_blks = set()
+                        nextn_cnt = int(meta.get("nextn_predict_layers", 0) or 0)
+                        trunk_blocks = (
+                            max(0, meta["block_count"] - nextn_cnt)
+                            if (nextn_cnt > 0 and meta["block_count"] > nextn_cnt)
+                            else meta["block_count"]
+                        )
+                        is_qwen4exp = meta["architecture"] == "qwen4exp"
                         for idx, (t_off, t_name) in enumerate(t_entries):
                             nxt_off = t_entries[idx + 1][0] if idx + 1 < len(t_entries) else max(t_off, file_size - data_start)
                             sz = max(0, nxt_off - t_off)
+                            if t_name.startswith("per_layer_token_embd"):
+                                continue
+                            if is_qwen4exp and t_name == "token_embd.weight":
+                                continue
+                            parts = t_name.split(".")
+                            blk_idx = int(parts[1]) if (len(parts) > 1 and parts[0] == "blk" and parts[1].isdigit()) else -1
+                            if nextn_cnt > 0 and ("nextn" in t_name or (blk_idx >= trunk_blocks and trunk_blocks > 0)):
+                                continue
                             if "exps" in t_name:
                                 exp_bytes += sz
-                                parts = t_name.split(".")
-                                if len(parts) > 1 and parts[0] == "blk" and parts[1].isdigit():
-                                    exp_blks.add(int(parts[1]))
+                                if blk_idx >= 0:
+                                    exp_blks.add(blk_idx)
                             else:
                                 non_exp_bytes += sz
                         meta["non_exp_mb"] = non_exp_bytes / (1024 * 1024)
@@ -5589,10 +5719,26 @@ class ChatbotApp:
         v_fmt: str = "q8_0",
         n_ubatch: int = 512,
         swa_full: bool = False,
+        arch: str = "",
+        block_count: int = 0,
+        full_attn_interval: int = 0,
+        head_count_kv: int = 0,
+        key_length: int = 0,
+        value_length: int = 0,
     ) -> float:
-        """Estimate KV cache VRAM footprint in MiB for quantized KV and hybrid SWA models (e.g. Gemma-4)."""
+        """Estimate KV cache VRAM footprint in MiB for quantized KV, hybrid DeltaNet/QSA, and SWA models."""
         bpe_k = ChatbotApp._KV_TYPE_BPE.get(str(k_fmt or "q8_0").lower(), 1.0625)
         bpe_v = ChatbotApp._KV_TYPE_BPE.get(str(v_fmt or "q8_0").lower(), 1.0625)
+        if (arch == "qwen4exp" or full_attn_interval > 1) and head_count_kv > 0 and key_length > 0:
+            n_trunk = max(1, int(block_count or 40))
+            interval = max(1, int(full_attn_interval or 4))
+            n_full = max(1, n_trunk // interval)
+            n_recr = max(0, n_trunk - n_full)
+            v_len = int(value_length or key_length)
+            kv_mb = (n_full * head_count_kv * ctx_size * (key_length * bpe_k + v_len * bpe_v)) / (1024.0 * 1024.0)
+            idx_mb = (n_full * 128 * ctx_size * 2.125) / (1024.0 * 1024.0) if arch == "qwen4exp" else 0.0
+            rs_mb = n_recr * 2.15
+            return max(128.0, kv_mb + idx_mb + rs_mb)
         kv_scale = (bpe_k + bpe_v) / 2.125
         if sliding_window > 0 and not swa_full:
             swa_cells = sliding_window + max(512, int(n_ubatch or 512))
@@ -5723,13 +5869,26 @@ class ChatbotApp:
         )
         vram_per_layer = effective_weight_vram_mb / total_layers
 
-        # 3. Dynamic KV Cache Footprint Estimation (Adjusted for Quantized KV / SWA / Flash Attention)
+        # 3. Dynamic KV Cache Footprint Estimation (Adjusted for Quantized KV / SWA / Hybrid DeltaNet / Flash Attention)
         cfg = getattr(self, "config", {}) or {}
         k_fmt_est = str(cfg.get("k_cache_type", "q8_0") or "q8_0").lower()
         v_fmt_est = str(cfg.get("v_cache_type", "q8_0") or "q8_0").lower()
         swa_full_est = str(cfg.get("swa_kv_cache", "Auto") or "Auto") == "Full"
+        nextn_cnt = int(meta.get("nextn_predict_layers", 0) or 0)
+        trunk_blocks = (total_layers - nextn_cnt) if (nextn_cnt > 0 and total_layers > nextn_cnt) else total_layers
         kv_cache_vram_mb = ChatbotApp._estimate_kv_cache_vram_mb(
-            ctx_size, sliding_window, k_fmt=k_fmt_est, v_fmt=v_fmt_est, n_ubatch=512, swa_full=swa_full_est
+            ctx_size,
+            sliding_window,
+            k_fmt=k_fmt_est,
+            v_fmt=v_fmt_est,
+            n_ubatch=512,
+            swa_full=swa_full_est,
+            arch=meta.get("architecture", ""),
+            block_count=trunk_blocks,
+            full_attn_interval=int(meta.get("full_attention_interval", 0) or 0),
+            head_count_kv=int(meta.get("head_count_kv", 0) or 0),
+            key_length=int(meta.get("key_length", 0) or 0),
+            value_length=int(meta.get("value_length", 0) or 0),
         )
 
         # 4. Math: Allocate remaining VRAM budget to layers, then leftover to MoE GPU-resident experts / cache
@@ -5745,6 +5904,14 @@ class ChatbotApp:
                 "moe_cache_mib": 0,
                 "moe_cache_cpu_share": 0.0,
                 "sliding_window": sliding_window,
+                "has_lazy_ple": bool(meta.get("has_lazy_ple")),
+                "architecture": meta.get("architecture", ""),
+                "tokenizer_pre": meta.get("tokenizer_pre", ""),
+                "full_attention_interval": int(meta.get("full_attention_interval", 0) or 0),
+                "head_count_kv": int(meta.get("head_count_kv", 0) or 0),
+                "key_length": int(meta.get("key_length", 0) or 0),
+                "value_length": int(meta.get("value_length", 0) or 0),
+                "trunk_blocks": trunk_blocks,
             }
             print(f"[WARN] Cache footprint ({kv_cache_vram_mb:.1f}MB) saturates VRAM. Offloading 0 layers.")
             return 0
@@ -5765,7 +5932,7 @@ class ChatbotApp:
                 spine_mb=effective_weight_vram_mb,
                 kv_mb=kv_cache_vram_mb,
                 per_layer_exp_mb=per_layer_exp_mb,
-                total_blocks=total_layers,
+                total_blocks=trunk_blocks,
                 n_ubatch=512,
                 vram_floor_mb=550.0,
                 layer_offset=int(getattr(self, "state", {}).get("vram_layer_offset", 0) or 0),
@@ -5787,6 +5954,14 @@ class ChatbotApp:
             "sliding_window": sliding_window,
             "non_exp_mb": effective_weight_vram_mb,
             "per_layer_exp_mb": per_layer_exp_mb,
+            "has_lazy_ple": bool(meta.get("has_lazy_ple")),
+            "architecture": meta.get("architecture", ""),
+            "tokenizer_pre": meta.get("tokenizer_pre", ""),
+            "full_attention_interval": int(meta.get("full_attention_interval", 0) or 0),
+            "head_count_kv": int(meta.get("head_count_kv", 0) or 0),
+            "key_length": int(meta.get("key_length", 0) or 0),
+            "value_length": int(meta.get("value_length", 0) or 0),
+            "trunk_blocks": trunk_blocks,
         }
 
         print("--- DYNAMIC VRAM REPORT ---")
@@ -5966,9 +6141,31 @@ class ChatbotApp:
         return arr, keepalive
 
     @staticmethod
+    def _is_qwen4_model(model=None, model_path: str = "") -> bool:
+        arch = str((getattr(model, "metadata", None) or {}).get("general.architecture", "")).lower()
+        if arch.startswith("qwen4"):
+            return True
+        return "qwen4" in os.path.basename(model_path or "").lower()
+
+    def _build_chat_template_kwargs(self, thinking_enabled: bool, r_strength: str = "medium") -> Dict[str, Any]:
+        rs = str(r_strength or "medium").lower().strip()
+        if self._is_qwen4_model(getattr(self, "model", None), getattr(self, "model_path", "")):
+            if not thinking_enabled or rs == "off":
+                return {"enable_thinking": False, "reasoning_effort": "off"}
+            q4_effort = rs if rs in ("low", "high", "xhigh") else "high"
+            return {"enable_thinking": True, "reasoning_effort": q4_effort}
+        effort_mapped = rs if rs in ("low", "medium", "high", "xhigh") else "medium"
+        return {
+            "enable_thinking": bool(thinking_enabled),
+            "reasoning_effort": effort_mapped if thinking_enabled else "low",
+            "reasoning_strength": rs if thinking_enabled else "low",
+        }
+
+    @staticmethod
     def _create_llama_instance(**llama_kwargs):
-        """Instantiate Llama, bridging override_tensors to model_params.tensor_buft_overrides via Ctypes when unsupported by wheel."""
+        """Instantiate Llama, bridging override_tensors and n_rs_seq via Ctypes when unsupported by wheel."""
         use_cuda_host = bool(llama_kwargs.pop("use_cuda_host", False))
+        n_rs_seq = int(llama_kwargs.pop("n_rs_seq", 0) or 0)
         override_tensors = llama_kwargs.get("override_tensors")
         try:
             import inspect as _inspect
@@ -5976,6 +6173,10 @@ class ChatbotApp:
         except Exception:
             _sig_params = {}
 
+        if "n_rs_seq" in _sig_params and n_rs_seq > 0:
+            llama_kwargs["n_rs_seq"] = n_rs_seq
+
+        c_arr, keepalive = (None, [])
         if (
             override_tensors
             and "override_tensors" not in _sig_params
@@ -5983,42 +6184,69 @@ class ChatbotApp:
             and Llama is getattr(llama_cpp, "Llama", None)
         ):
             c_arr, keepalive = ChatbotApp._build_tensor_buft_overrides(override_tensors)
+
+        need_ctx_wrap = (
+            n_rs_seq > 0
+            and "n_rs_seq" not in _sig_params
+            and llama_cpp is not None
+            and Llama is getattr(llama_cpp, "Llama", None)
+        )
+
+        if c_arr is not None or need_ctx_wrap:
+            from llama_cpp import _internals as _lcpp_internals
+            with ChatbotApp._LLAMA_OVERRIDE_LOCK:
+                if c_arr is not None and not getattr(_lcpp_internals.LlamaModel.__init__, "_serenity_buft_wrapped", False):
+                    _orig_lm_init = _lcpp_internals.LlamaModel.__init__
+
+                    def _wrapped_lm_init(self_lm, *args, **kwargs):
+                        pending = getattr(ChatbotApp._LLAMA_OVERRIDE_TLS, "pending_buft", None)
+                        if pending is not None:
+                            p_arr, _p_keep, p_cuda_host = pending
+                            mparams = kwargs.get("params")
+                            if mparams is not None and hasattr(mparams, "tensor_buft_overrides"):
+                                mparams.tensor_buft_overrides = ctypes.cast(p_arr, ctypes.c_void_p)
+                                self_lm._c_buft_overrides_keepalive = (p_arr, _p_keep)
+                            # Default no_host=True routes CPU-overridden MoE experts to CPU_REPACK RAM
+                            # (avoids Windows WDDM Shared VRAM); opt-in CUDA_Host keeps no_host=False.
+                            if mparams is not None and hasattr(mparams, "no_host"):
+                                mparams.no_host = not bool(p_cuda_host)
+                        return _orig_lm_init(self_lm, *args, **kwargs)
+
+                    _wrapped_lm_init._serenity_buft_wrapped = True
+                    _lcpp_internals.LlamaModel.__init__ = _wrapped_lm_init
+
+                if need_ctx_wrap and hasattr(_lcpp_internals, "LlamaContext") and not getattr(_lcpp_internals.LlamaContext.__init__, "_serenity_ctx_wrapped", False):
+                    _orig_lc_init = _lcpp_internals.LlamaContext.__init__
+
+                    def _wrapped_lc_init(self_lc, *args, **kwargs):
+                        pending_rs = int(getattr(ChatbotApp._LLAMA_OVERRIDE_TLS, "pending_ctx_n_rs_seq", 0) or 0)
+                        if pending_rs > 0:
+                            cparams = kwargs.get("params")
+                            if cparams is not None and hasattr(cparams, "n_rs_seq"):
+                                cparams.n_rs_seq = pending_rs
+                        return _orig_lc_init(self_lc, *args, **kwargs)
+
+                    _wrapped_lc_init._serenity_ctx_wrapped = True
+                    _lcpp_internals.LlamaContext.__init__ = _wrapped_lc_init
+
             if c_arr is not None:
-                from llama_cpp import _internals as _lcpp_internals
-                with ChatbotApp._LLAMA_OVERRIDE_LOCK:
-                    if not getattr(_lcpp_internals.LlamaModel.__init__, "_serenity_buft_wrapped", False):
-                        _orig_lm_init = _lcpp_internals.LlamaModel.__init__
-
-                        def _wrapped_lm_init(self_lm, *args, **kwargs):
-                            pending = getattr(ChatbotApp._LLAMA_OVERRIDE_TLS, "pending_buft", None)
-                            if pending is not None:
-                                p_arr, _p_keep, p_cuda_host = pending
-                                mparams = kwargs.get("params")
-                                if mparams is not None and hasattr(mparams, "tensor_buft_overrides"):
-                                    mparams.tensor_buft_overrides = ctypes.cast(p_arr, ctypes.c_void_p)
-                                    self_lm._c_buft_overrides_keepalive = (p_arr, _p_keep)
-                                # Default no_host=True routes CPU-overridden MoE experts to CPU_REPACK RAM
-                                # (avoids Windows WDDM Shared VRAM); opt-in CUDA_Host keeps no_host=False.
-                                if mparams is not None and hasattr(mparams, "no_host"):
-                                    mparams.no_host = not bool(p_cuda_host)
-                            return _orig_lm_init(self_lm, *args, **kwargs)
-
-                        _wrapped_lm_init._serenity_buft_wrapped = True
-                        _lcpp_internals.LlamaModel.__init__ = _wrapped_lm_init
-
                 ChatbotApp._LLAMA_OVERRIDE_TLS.pending_buft = (c_arr, keepalive, use_cuda_host)
-                try:
-                    if "mtp_model_path" not in _sig_params:
-                        llama_kwargs.pop("mtp_model_path", None)
-                    if "n_mtp_steps" not in _sig_params:
-                        llama_kwargs.pop("n_mtp_steps", None)
-                    mdl = Llama(**llama_kwargs)
-                finally:
-                    ChatbotApp._LLAMA_OVERRIDE_TLS.pending_buft = None
+            if need_ctx_wrap:
+                ChatbotApp._LLAMA_OVERRIDE_TLS.pending_ctx_n_rs_seq = n_rs_seq
+            try:
+                if "mtp_model_path" not in _sig_params:
+                    llama_kwargs.pop("mtp_model_path", None)
+                if "n_mtp_steps" not in _sig_params:
+                    llama_kwargs.pop("n_mtp_steps", None)
+                mdl = Llama(**llama_kwargs)
+            finally:
+                ChatbotApp._LLAMA_OVERRIDE_TLS.pending_buft = None
+                ChatbotApp._LLAMA_OVERRIDE_TLS.pending_ctx_n_rs_seq = 0
+            if c_arr is not None:
                 mdl._c_buft_overrides_keepalive = (c_arr, keepalive)
                 _host_label = "CUDA_Host (no_host=False)" if use_cuda_host else "CPU_REPACK (no_host=True)"
                 print(f"[ENGINE] Applied Ctypes tensor_buft_overrides: {override_tensors} -> {_host_label}")
-                return mdl
+            return mdl
 
         if "mtp_model_path" not in _sig_params:
             llama_kwargs.pop("mtp_model_path", None)
@@ -6049,11 +6277,25 @@ class ChatbotApp:
         exact_spine_mb = 0.0
         exact_exp_mb = 0.0
         exp_block_count = 0
+        has_lazy_ple = False
+        arch = ""
+        full_attn_interval = 0
+        head_count_kv = 0
+        key_length = 0
+        value_length = 0
+        trunk_blocks = 0
         if matching_plan:
             is_moe_model = bool(matching_plan.get("is_moe"))
             total_blocks = int(matching_plan.get("total_blocks", 0) or 0)
             sliding_window = int(matching_plan.get("sliding_window", 0) or 0)
             exact_spine_mb = float(matching_plan.get("non_exp_mb", 0.0) or 0.0)
+            has_lazy_ple = bool(matching_plan.get("has_lazy_ple"))
+            arch = str(matching_plan.get("architecture", "") or "")
+            full_attn_interval = int(matching_plan.get("full_attention_interval", 0) or 0)
+            head_count_kv = int(matching_plan.get("head_count_kv", 0) or 0)
+            key_length = int(matching_plan.get("key_length", 0) or 0)
+            value_length = int(matching_plan.get("value_length", 0) or 0)
+            trunk_blocks = int(matching_plan.get("trunk_blocks", 0) or 0) or total_blocks
         else:
             meta = ChatbotApp._read_gguf_header_meta(model_path)
             total_blocks = int(meta.get("block_count", 0) or 0)
@@ -6061,6 +6303,14 @@ class ChatbotApp:
             exact_spine_mb = float(meta.get("non_exp_mb", 0.0) or 0.0)
             exact_exp_mb = float(meta.get("exp_mb", 0.0) or 0.0)
             exp_block_count = int(meta.get("exp_block_count", 0) or 0)
+            has_lazy_ple = bool(meta.get("has_lazy_ple"))
+            arch = str(meta.get("architecture", "") or "")
+            full_attn_interval = int(meta.get("full_attention_interval", 0) or 0)
+            head_count_kv = int(meta.get("head_count_kv", 0) or 0)
+            key_length = int(meta.get("key_length", 0) or 0)
+            value_length = int(meta.get("value_length", 0) or 0)
+            nextn_cnt = int(meta.get("nextn_predict_layers", 0) or 0)
+            trunk_blocks = (total_blocks - nextn_cnt) if (nextn_cnt > 0 and total_blocks > nextn_cnt) else total_blocks
             if meta["header_parsed"]:
                 is_moe_model = meta["expert_count"] > 0
             else:
@@ -6083,10 +6333,21 @@ class ChatbotApp:
                 if free_vram_mb and free_vram_mb > 0:
                     file_mb = os.path.getsize(model_path) / (1024 * 1024)
                     spine_mb = exact_spine_mb if exact_spine_mb > 0 else (file_mb * 0.12)
-                    exp_blocks = exp_block_count or total_blocks
+                    exp_blocks = exp_block_count or trunk_blocks or total_blocks
                     per_layer_exp_mb = (exact_exp_mb if exact_exp_mb > 0 else (file_mb * 0.88)) / exp_blocks
                     kv_mb = ChatbotApp._estimate_kv_cache_vram_mb(
-                        n_ctx, sliding_window, k_fmt=k_fmt_use, v_fmt=v_fmt_use, n_ubatch=n_ubatch, swa_full=swa_full
+                        n_ctx,
+                        sliding_window,
+                        k_fmt=k_fmt_use,
+                        v_fmt=v_fmt_use,
+                        n_ubatch=n_ubatch,
+                        swa_full=swa_full,
+                        arch=arch,
+                        block_count=trunk_blocks or total_blocks,
+                        full_attn_interval=full_attn_interval,
+                        head_count_kv=head_count_kv,
+                        key_length=key_length,
+                        value_length=value_length,
                     )
                     st = getattr(self, "state", {}) or {}
                     extra_safety = max(0.0, float(st.get("safety_margin_mb", 200) or 200) - 200.0)
@@ -6095,13 +6356,13 @@ class ChatbotApp:
                         spine_mb=spine_mb,
                         kv_mb=kv_mb,
                         per_layer_exp_mb=per_layer_exp_mb,
-                        total_blocks=total_blocks,
+                        total_blocks=trunk_blocks or total_blocks,
                         n_ubatch=n_ubatch,
                         vram_floor_mb=550.0 + extra_safety,
                         layer_offset=int(st.get("vram_layer_offset", 0) or 0),
                     )
                     print(
-                        f"[ENGINE] MoE Auto Split: {gpu_exp_layers}/{total_blocks} expert layers in VRAM "
+                        f"[ENGINE] MoE Auto Split: {gpu_exp_layers}/{trunk_blocks or total_blocks} expert layers in VRAM "
                         f"(free={free_vram_mb:.0f} MiB, spine={spine_mb:.0f} MiB, kv={kv_mb:.0f} MiB, exp/blk={per_layer_exp_mb:.0f} MiB)"
                     )
             override_tensors = (
@@ -6112,7 +6373,11 @@ class ChatbotApp:
         else:
             override_tensors = []
 
-        use_mmap_val = False if (override_tensors and HardwareProfile.get_total_ram_gb() >= 20) else True
+        if has_lazy_ple:
+            use_mmap_val = True
+            print(f"[ENGINE] Lazy PLE/Engram detected ({arch or 'ple'}): keeping use_mmap=True for SSD on-demand reads.")
+        else:
+            use_mmap_val = False if (override_tensors and HardwareProfile.get_total_ram_gb() >= 20) else True
         return override_tensors, use_mmap_val, matching_plan, is_moe_model
 
     def _load_model_worker(self, target_level, target_tier, is_subagent_swap=False, load_gen=None):
@@ -6159,7 +6424,7 @@ class ChatbotApp:
                     fluff_trim_enabled=bool(self.config.get("fluff_trim_enabled", True)),
                     fluff_trim_endpoint=str(self.config.get("fluff_trim_endpoint", "")) or None,
                     oversight_controller=getattr(self, "oversight_controller", None),
-                    backup_guard=getattr(self, "backup_guard", None) if (self.config.get("auto_backup_before_trim", True) and self.config.get("kv_trim_oversight_enabled", False)) else None,
+                    backup_guard=getattr(self, "backup_guard", None) if self.config.get("auto_backup_before_trim", True) else None,
                     history_dir=hist_dir,
                     vault_manager=getattr(self, "vault_manager", None),
                     active_level=int(target_level or 3),
@@ -6425,6 +6690,15 @@ class ChatbotApp:
             # Keep ubatch at 512 so CUDA0 compute (~533 MiB vs 1054 MiB) and CUDA_Host staging (~174 MiB vs 504 MiB)
             # stay compact, freeing >500 MiB Dedicated VRAM for an extra GPU expert layer and minimizing Shared VRAM.
             resolved_n_ubatch = 512
+            gguf_meta = ChatbotApp._read_gguf_header_meta(self.model_path)
+            resolved_n_rs_seq = (
+                2
+                if (
+                    gguf_meta.get("architecture") == "qwen4exp"
+                    or int(gguf_meta.get("full_attention_interval") or 0) > 1
+                )
+                else 0
+            )
             override_tensors, use_mmap_val, moe_plan, _is_moe_model = self._resolve_moe_override_config(
                 self.model_path,
                 n_ctx=n_ctx,
@@ -6513,6 +6787,7 @@ class ChatbotApp:
                                         cand_path = os.path.join(model_dir, f)
                                         if (
                                             f.lower().endswith(".gguf")
+                                            and not re.search(r"-(?:0*[2-9]\d*|\d{2,}0+)-of-\d+\.gguf$", f, re.IGNORECASE)
                                             and norm_main
                                             and os.path.normcase(os.path.abspath(cand_path)) != norm_main
                                             and any(k in f.lower() for k in ["assistant", "mtp", "dflash", "drafter"])
@@ -6580,7 +6855,7 @@ class ChatbotApp:
                     print(f"[ENGINE] Diffusion model detected. Initializing DiffusionCLIWrapper with context={diffusion_ctx}.")
                 else:
                     try:
-                        model = ChatbotApp._create_llama_instance(
+                        _load_kwargs = dict(
                             model_path=self.model_path, 
                             n_gpu_layers=n_layers,       # Dynamic HAO
                             n_ctx=n_ctx,                 # Dynamic Context Window
@@ -6592,7 +6867,7 @@ class ChatbotApp:
                             chat_handler=chat_handler,
                             chat_format=resolved_format, # FIXED: Prevents template collisions on Gemma-4 structures
                             verbose=True, 
-                            use_mmap=use_mmap_val,       # False when CPU_REPACK avoids double-mapping on 32GB+ RAM
+                            use_mmap=use_mmap_val,       # True for lazy PLE/Engram; False for standard CPU_REPACK on 32GB+ RAM
                             flash_attn=use_flash,        # Dynamic Flash Attention
                             type_k=t_k, type_v=t_v,      # Dynamic KV Quantization
                             offload_kqv=not no_kv_offload,
@@ -6601,10 +6876,20 @@ class ChatbotApp:
                             rpc_servers=None,
                             override_tensors=override_tensors,
                             use_cuda_host=use_cuda_host,
+                            n_rs_seq=resolved_n_rs_seq,
                             draft_model=draft_model,      # Speculative GgufDraftModel or PromptLookup
                             mtp_model_path=mtp_model_path,
                             **params
                         )
+                        try:
+                            model = ChatbotApp._create_llama_instance(**_load_kwargs)
+                        except ValueError:
+                            if gguf_meta.get("tokenizer_pre") == "qwen4" and "kv_overrides" not in _load_kwargs:
+                                print("[ENGINE] Installed llama.cpp rejected pre-tokenizer 'qwen4'; retrying with kv_overrides={'tokenizer.ggml.pre': 'qwen35'} (non-destructive).")
+                                _load_kwargs["kv_overrides"] = {"tokenizer.ggml.pre": "qwen35"}
+                                model = ChatbotApp._create_llama_instance(**_load_kwargs)
+                            else:
+                                raise
                         if mtp_model_path and hasattr(model, "_model") and hasattr(model._model, "model"):
                             import llama_cpp
                             has_mtp = getattr(llama_cpp, "llama_model_has_mtp_assistant", lambda m: False)(model._model.model)
@@ -6621,7 +6906,8 @@ class ChatbotApp:
                                 def to_chat_handler(self): return None
                             _lcf.Jinja2ChatFormatter = _SafeJ2
                             try:
-                                model = ChatbotApp._create_llama_instance(
+                                _j2_fallback_fmt = resolved_format or ("gemma" if is_gemma_family else ("chatml" if "qwen" in (self.model_path or "").lower() else None))
+                                _j2_kwargs = dict(
                                     model_path=self.model_path,
                                     n_gpu_layers=n_layers,
                                     n_ctx=n_ctx,
@@ -6631,7 +6917,7 @@ class ChatbotApp:
                                     n_keep=resolved_n_keep,
                                     n_seq_max=1,
                                     chat_handler=chat_handler,
-                                    chat_format=resolved_format or "gemma",
+                                    chat_format=_j2_fallback_fmt,
                                     verbose=True,
                                     use_mmap=use_mmap_val,
                                     flash_attn=use_flash,
@@ -6642,8 +6928,12 @@ class ChatbotApp:
                                     rpc_servers=None,
                                     override_tensors=override_tensors,
                                     use_cuda_host=use_cuda_host,
+                                    n_rs_seq=resolved_n_rs_seq,
                                     **params
                                 )
+                                if gguf_meta.get("tokenizer_pre") == "qwen4" and "kv_overrides" not in _j2_kwargs:
+                                    _j2_kwargs["kv_overrides"] = {"tokenizer.ggml.pre": "qwen35"}
+                                model = ChatbotApp._create_llama_instance(**_j2_kwargs)
                             finally:
                                 _lcf.Jinja2ChatFormatter = _orig_j2
                         elif draft_model is not None or mtp_model_path is not None:
@@ -6826,6 +7116,7 @@ class ChatbotApp:
                 })
 
             self._cached_chat_handler = chat_handler
+            _enable_control_token_detokenize(model)
             self._ensure_model_chat_format(model)
             if getattr(self, "kv_manager", None) is not None:
                 self.kv_manager.set_tokenizer(ChatbotApp._get_model_tokenize_fn_for(model))
@@ -6871,6 +7162,10 @@ class ChatbotApp:
                     )
                     if "swa_full" in _llama_sig_params and swa_kv != "Full" and n_ctx > 2048:
                         retry_kwargs["swa_full"] = False
+                    if resolved_n_rs_seq > 0:
+                        retry_kwargs["n_rs_seq"] = resolved_n_rs_seq
+                    if gguf_meta.get("tokenizer_pre") == "qwen4":
+                        retry_kwargs["kv_overrides"] = {"tokenizer.ggml.pre": "qwen35"}
                     model = ChatbotApp._create_llama_instance(**retry_kwargs)
                     try:
                         bos_id = model.token_bos() if hasattr(model, 'token_bos') else -1
@@ -6878,6 +7173,7 @@ class ChatbotApp:
                         print(f"[ENGINE] Tokenizer BOS Verification (Retry): BOS ID={bos_id} (Valid: {bos_id != -1}), EOS ID={eos_id}")
                     except Exception: pass
                     self._cached_chat_handler = chat_handler
+                    _enable_control_token_detokenize(model)
                     self._ensure_model_chat_format(model)
                     if getattr(self, "kv_manager", None) is not None:
                         self.kv_manager.set_tokenizer(ChatbotApp._get_model_tokenize_fn_for(model))
@@ -7156,12 +7452,9 @@ class ChatbotApp:
 
             thinking_enabled = (r_strength != "off") and bool(self.config.get("thinking_checkbox", True))
             if not is_diffusion:
-                effort_mapped = r_strength if r_strength in ("low", "medium", "high", "xhigh") else "medium"
-                params.setdefault("chat_template_kwargs", {}).update({
-                    "enable_thinking": thinking_enabled,
-                    "reasoning_effort": effort_mapped if thinking_enabled else "low",
-                    "reasoning_strength": r_strength if thinking_enabled else "low"
-                })
+                params.setdefault("chat_template_kwargs", {}).update(
+                    self._build_chat_template_kwargs(thinking_enabled, r_strength)
+                )
             if is_diffusion and thinking_enabled:
                 if not sys_clean.startswith("<|think|>"):
                     sys_clean = "<|think|>\n" + sys_clean
@@ -7292,9 +7585,11 @@ class ChatbotApp:
             self.process_queue.put({"status": "status_phase", "phase": "prefill", "details": "Ingesting prompt context..."})
             
             # GIL-Safety: Internal Streaming with Thought Stream Demuxing & Draft Rollback Protection
+            thinking_enabled = (r_strength != "off") and bool(self.config.get("thinking_checkbox", True))
+            preopened_thought = bool(self._is_qwen4_model(getattr(self, "model", None), getattr(self, "model_path", "")) and thinking_enabled)
             full_resp = ""
-            in_thought_channel = False
-            thought_detected = False
+            in_thought_channel = preopened_thought
+            thought_detected = preopened_thought
             stream_lead_buffer = ""
             streamed_draft_to_ui = False
             streamed_answer_chars = 0
@@ -7554,7 +7849,7 @@ class ChatbotApp:
                 final_answer = final_answer[best_split:].strip()
             else:
                 has_thought_openers = bool(re.search(r'<think>|<thought>|\[DRAFT\]|\[thinking\]|\[thought\]|\[reasoning\]|\[THOUGHT\]|<\|channel>thought|<channel\s*\|?>|<\|channel\|?>analysis|<\|channel\|?>thought|<\|channel\|?>reasoning|<\|think\|>|<\|thought\|>|<\|im_start\|?>thought|to=self|^thought\s+|here\'s a thinking process|here is a thinking process|[\u27e6⟦]', final_answer, re.IGNORECASE))
-                if has_thought_openers or _is_thought_opening(final_answer):
+                if has_thought_openers or _is_thought_opening(final_answer) or preopened_thought:
                     think_log = final_answer
                     final_answer = ""
                 else:
@@ -7730,15 +8025,25 @@ class ChatbotApp:
                 budget = max(400, max_chars - len(header) - 64)
                 for e in reversed(evidence_list):
                     block = f"[{e['tool']} {json.dumps(e['args'], ensure_ascii=False, default=str)}]:\n{e['result']}"
-                    if len(block) > 1200:
-                        block = block[:1200] + "\n...[truncated]"
-                    if len(block) + 2 <= budget or not chunks:
-                        chunks.append(block[:budget] if not chunks and len(block) > budget else block)
-                        budget -= len(chunks[-1]) + 2
+                    cap = min(1200, budget - 20)
+                    if cap < 200:
+                        if chunks:
+                            break
+                        cap = 400
+                    block = block[:cap] + ("\n...[truncated]" if len(block) > cap else "")
+                    chunks.append(block)
+                    budget -= len(block) + 2
                     if budget <= 120:
                         break
                 chunks.reverse()
-                return f"{header}\n\n[VERIFIED TOOL DATA]:\n" + "\n\n".join(chunks)
+                withheld = len(evidence_list) - len(chunks)
+                tail = (
+                    f"\n\n[WITHHELD OBSERVATIONS: {withheld} of {len(evidence_list)} executed "
+                    f"call(s) have NO observation in this digest. Their results were never "
+                    f"delivered to you. Restating, paraphrasing, or reconstructing them is "
+                    f"fabrication. Re-issue the call if the data is required.]"
+                ) if withheld > 0 else ""
+                return f"{header}\n\n[VERIFIED TOOL DATA]:\n" + "\n\n".join(chunks) + tail
 
             def _is_stagnant_or_stall(candidate: str, prior_texts: List[str]) -> bool:
                 if not candidate:
@@ -7793,6 +8098,10 @@ class ChatbotApp:
                     pass
                 if subagent_level and subagent_role:
                     sys_msg += f"\n[ACTIVE SUBAGENT DELEGATION]: You are operating as Subagent Level {subagent_level} ({subagent_role}). Apply your specialized analytical lens rigorously to this step." 
+                if self._expert_workflow_on():
+                    _exp_dir = _expert_stage_directive(ctype if ctype else "")
+                    if _exp_dir:
+                        sys_msg += f"\n[EXPERT STAGE]: {_exp_dir}"
                 if self.model_path and "muse" in self.model_path.lower() and "glimmer" in self.model_path.lower():
                     r_str = self.config.get("muse_reasoning_strength", "xhigh")
                     if r_str != "off": sys_msg += f"\nReasoning strength: {r_str}"
@@ -8340,6 +8649,34 @@ class ChatbotApp:
                 )
                 critique_txt = _run_step_streaming("Final Critique", critique_prompt, "Exhaustive Verification...", ctype="memory", cnum=current_cycle, dnum=88)
                 print("[DEEP COOK] Final critique and verification complete.")
+
+            # --- ExPERT TEST GATE (stage 5/5): mandatory verification before final synthesis ---
+            if self._expert_workflow_on():
+                self.process_queue.put({"status": "thinking_status", "content": "ExPERT Test gate: verifying final answer against the request..."})
+                test_prompt = (
+                    f"Original Request: {user_msg}\n"
+                    f"Critique: {critique_txt[-1500:]}\n"
+                    f"{EXPERT_TEST_DIRECTIVE}\n"
+                    "If tool access is available and any load-bearing claim is unverified, call the decisive tool NOW with the exact full verbatim path."
+                )
+                test_txt = _run_step_streaming(
+                    "ExPERT Test Gate", test_prompt, "Verifying final answer...",
+                    ctype="memory", cnum=current_cycle, dnum=99,
+                )
+                clean_test = self._clean_deep_cook_step_text(test_txt)
+                self.process_queue.put({
+                    "status": "deep_cook_ui_batch",
+                    "ctype": "memory", "cnum": current_cycle, "dnum": 99,
+                    "title": "ExPERT Test Gate", "text": clean_test,
+                })
+                crit_extra = f"\n[EXPERT TEST GATE RESULT]:\n{clean_test}"
+                critique_txt = (critique_txt or "") + crit_extra
+                if re.search(r'(?i)\[TEST:\s*FAIL\]', clean_test):
+                    final_status = "Test Gate Failed"
+                    self.process_queue.put({"status": "log_update", "content": "\n[EXPERT] Test gate FAILED — unverified claims carried into synthesis as explicit caveats.\n"})
+                else:
+                    self.process_queue.put({"status": "log_update", "content": "\n[EXPERT] Test gate passed.\n"})
+                print(f"[DEEP COOK] ExPERT Test gate complete (status={final_status}).")
 
             # 6. FINAL SYNTHESIS & 7. SUMMARY
             synth_evidence = _format_evidence_digest(session_evidence, max_chars=4500)
@@ -9996,12 +10333,33 @@ class ChatbotApp:
                     if tool_cache is not None and call_name in READ_ONLY_CACHEABLE and ok:
                         tool_cache[cache_key] = obs_str
                     if collect_evidence is not None:
-                        collect_evidence.append({
+                        rec = {
                             "tool": call_name,
                             "args": dict(args),
                             "result": obs_str[:4000],
                             "ok": ok,
-                        })
+                        }
+                        collect_evidence.append(rec)
+                        try:
+                            _log_dir = os.path.join(
+                                os.path.dirname(os.path.abspath(__file__)),
+                                "System", "Logs",
+                            )
+                            os.makedirs(_log_dir, exist_ok=True)
+                            _rec = dict(rec)
+                            _rec["ts"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+                            _rec["call_id"] = call_id
+                            _rec["cached"] = bool(cached)
+                            _path = os.path.join(_log_dir, "tool_evidence.jsonl")
+                            with open(_path, "a", encoding="utf-8", newline="\n") as _ef:
+                                _ef.write(json.dumps(_rec, ensure_ascii=False) + "\n")
+                                _ef.flush()
+                                try:
+                                    os.fsync(_ef.fileno())
+                                except OSError:
+                                    pass
+                        except Exception:
+                            pass
 
                 obs_str = str(observation)
                 self.process_queue.put({
@@ -10148,7 +10506,11 @@ class ChatbotApp:
             if use_live_ui_stream:
                 try:
                     if "stream_callback" in inspect.signature(self._run_blocking_inference).parameters:
-                        ui_demux = _ChatStreamDemux(self.process_queue)
+                        _q4_think = bool(
+                            self._is_qwen4_model(getattr(self, "model", None), getattr(self, "model_path", ""))
+                            and bool(((params or {}).get("chat_template_kwargs") or {}).get("enable_thinking", True))
+                        )
+                        ui_demux = _ChatStreamDemux(self.process_queue, start_in_thought=_q4_think)
                 except Exception:
                     ui_demux = None
 
@@ -11878,6 +12240,26 @@ class ChatbotApp:
             self.state.pop("active_subagent", None)
             self._revert_status_label()
 
+    def _handle_subagent_spawn(self, msg):
+        """Updates status bar when a subagent is being initialized."""
+        lvl = msg.get("level", "?")
+        label = msg.get("label", f"Lvl {lvl}")
+        self._update_status_label_text(f"Spawning: {label}...", tooltip_text=f"Initializing Subagent {label}")
+
+    def _handle_subagent_stream(self, msg):
+        """Streams subagent reasoning/output to the thinking display."""
+        chunk = msg.get("chunk", "")
+        if self.thinking_display and self.thinking_display.winfo_exists():
+            preview = chunk[:40].strip() if len(chunk) > 40 else chunk
+            self.thinking_display.update_status(f"Subagent: {preview}...")
+
+    def _handle_subagent_done(self, msg):
+        """Clears subagent status upon completion."""
+        lvl = msg.get("level", "?")
+        dur = msg.get("duration_ms", 0) / 1000.0
+        self._update_status_label_text(f"Subagent Lvl {lvl} Finished ({dur:.1f}s)", tooltip_text=f"Completed in {dur:.1f} seconds.")
+
+
     def _synthesis_worker(self, task):
         """Background worker for master summary generation."""
         try:
@@ -11983,11 +12365,7 @@ class ChatbotApp:
             history_subset = reasoning_history[-10000:] if len(reasoning_history) > 10000 else reasoning_history
             synth_params = dict(params)
             synth_params["max_tokens"] = 4096
-            synth_params["chat_template_kwargs"] = {
-                "enable_thinking": False,
-                "reasoning_effort": "low",
-                "reasoning_strength": "off"
-            }
+            synth_params["chat_template_kwargs"] = self._build_chat_template_kwargs(False, "off")
 
             instr_text = prompt_override if prompt_override else "Convert the reasoning above into a direct final response. Speak directly to the user now. Output ONLY the final response."
             final_prompt = (
@@ -12090,11 +12468,7 @@ class ChatbotApp:
 
             synth_params = dict(params)
             synth_params["max_tokens"] = 4096
-            synth_params["chat_template_kwargs"] = {
-                "enable_thinking": False,
-                "reasoning_effort": "low",
-                "reasoning_strength": "off"
-            }
+            synth_params["chat_template_kwargs"] = self._build_chat_template_kwargs(False, "off")
 
             msgs = [
                 {"role": "system", "content": _l7_sys},
@@ -12158,11 +12532,7 @@ class ChatbotApp:
             )
             synth_params = dict(params)
             synth_params["max_tokens"] = 4096
-            synth_params["chat_template_kwargs"] = {
-                "enable_thinking": False,
-                "reasoning_effort": "low",
-                "reasoning_strength": "off"
-            }
+            synth_params["chat_template_kwargs"] = self._build_chat_template_kwargs(False, "off")
             msgs = [
                 {"role": "system", "content": _l6_sys},
                 {"role": "user", "content": final_prompt}
@@ -13738,6 +14108,7 @@ class ChatbotApp:
             ("deep_cook_cycles", "3"),
             ("deep_cook_agent_coop", "otl_per_step"),
             ("deep_cook_formatting", "inline"),
+            ("expert_workflow_enabled", False),
             ("normal_generation_formatting", "inline"),
             ("delegation_enabled", True),
             ("delegation_architecture", "tool_driven"),
@@ -14101,6 +14472,7 @@ class ChatbotApp:
             'deep_cook_cycles': self.config.get("deep_cook_cycles", "3"),
             'deep_cook_agent_coop': self.config.get("deep_cook_agent_coop", "otl_per_step"),
             'deep_cook_formatting': self.config.get("deep_cook_formatting", "inline"),
+            'expert_workflow_enabled': bool(self.state.get("expert_workflow", self.config.get("expert_workflow_enabled", False))),
             'normal_generation_formatting': self.config.get("normal_generation_formatting", "inline"),
             'delegation_enabled': bool(self.config.get("delegation_enabled", True)),
             'delegation_architecture': self.config.get("delegation_architecture", "tool_driven"),
@@ -14307,12 +14679,9 @@ class ChatbotApp:
         r_strength = str(self.config.get("reasoning_strength", self.config.get("muse_reasoning_strength", "medium"))).lower().strip()
         thinking_enabled = (r_strength != "off") and bool(self.config.get("thinking_checkbox", True))
         if "diffusion" not in m_lower:
-            effort_mapped = r_strength if r_strength in ("low", "medium", "high", "xhigh") else "medium"
-            inf_params.setdefault("chat_template_kwargs", {}).update({
-                "enable_thinking": thinking_enabled,
-                "reasoning_effort": effort_mapped if thinking_enabled else "low",
-                "reasoning_strength": r_strength if thinking_enabled else "low"
-            })
+            inf_params.setdefault("chat_template_kwargs", {}).update(
+                self._build_chat_template_kwargs(thinking_enabled, r_strength)
+            )
 
         # --- Sampler Hygiene: Filter unsupported params for llama-cpp-python stability ---
         supported_keys = {

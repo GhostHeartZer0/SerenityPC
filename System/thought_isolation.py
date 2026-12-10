@@ -45,6 +45,7 @@ _CONTROL_TAG_RES = [
         r"</?think>",
         r"<start_of_turn>", r"<end_of_turn>",
         r"<\|turn\|>", r"<\|turn>[a-z_]*\n?", r"<turn\|>", r"</turn>",
+        r"<\|im_start\|>", r"<\|im_end\|>", r"<\|endoftext\|>",
         r"<bos>", r"<eos>",
         r"\[/DRAFT\]", r"\[/thinking\]", r"\[/thought\]", r"\[/reasoning\]",
         r"\[DRAFT\]", r"\[thinking\]", r"\[thought\]", r"\[reasoning\]",
@@ -99,6 +100,14 @@ class ThoughtIsolation:
         """
         t_cleaned = self.strip_control_tags(thought_stream or "")
         r_cleaned = (raw_response or "").strip()
+
+        # Handle pre-opened thought channel (e.g. Qwen4 prompt ending with <think>)
+        _pre_close_m = re.search(r'</(?:think|thought|\|thought\|)>', r_cleaned, re.IGNORECASE)
+        if _pre_close_m and not re.search(r'<(?:think|thought|\|thought\|)>', r_cleaned[:_pre_close_m.start()], re.IGNORECASE):
+            pre_thought = self.strip_control_tags(r_cleaned[:_pre_close_m.start()].strip())
+            if pre_thought:
+                t_cleaned = f"{t_cleaned}\n{pre_thought}".strip() if t_cleaned else pre_thought
+            r_cleaned = r_cleaned[_pre_close_m.end():].strip()
 
         # Extract all embedded thought blocks in raw_response (including unclosed EOF blocks)
         extracted_thoughts = []

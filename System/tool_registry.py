@@ -620,17 +620,46 @@ class GemmaToolRegistry:
             max_sub = 5 if orch_lvl == 6 else 6
             if subagent_lvl < 1 or subagent_lvl > max_sub:
                 return f"ERROR: 'subagent_level'={subagent_lvl} out of range (1..{max_sub} for Lvl {orch_lvl})."
-            if orch and hasattr(orch, "run_subagent"):
+            try:
+                from System.orchestration_manager import get_available_subagents
+            except ImportError:
+                try:
+                    from orchestration_manager import get_available_subagents
+                except ImportError:
+                    get_available_subagents = None
+            if get_available_subagents is not None:
+                allowed = get_available_subagents(orch_lvl)
+                if subagent_lvl not in allowed:
+                    return (
+                        f"[DISPATCH REFUSED] Lvl {subagent_lvl} is not visible to "
+                        f"Orchestrator Lvl {orch_lvl} (allowed: {allowed}). "
+                        f"No subagent was executed and none was queued. Do not "
+                        f"describe this delegation as dispatched."
+                    )
+            active_params = {}
+            if self.app and hasattr(self.app, "_get_inference_params"):
+                try:
+                    overrides = self.app._get_inference_params()
+                    if overrides:
+                        active_params = dict(overrides)
+                except Exception as _param_e:
+                    print(f"[TOOL ERROR] Failed to fetch subagent params for Lvl {subagent_lvl}: {_param_e}")
+            if orch and hasattr(orch, "run_subagent"): 
                 res = orch.run_subagent(
                     orchestrator_level=orch_lvl,
                     subagent_level=subagent_lvl,
                     task_description=task_desc,
                     context_slice=ctx_slice,
                     search_query=search_q,
-                    params={},
+                    params=active_params,
                 )
                 return f"[SUBAGENT LVL {subagent_lvl} DISPATCH]\n{res.get('output', '')}"
-            return f"[SUBAGENT LVL {subagent_lvl} DISPATCH]: Task '{task_desc}' received and queued for handoff."
+            return (
+                f"[DISPATCH FAILED] Orchestrator Lvl {orch_lvl} has no attached "
+                f"OrchestrationManager.run_subagent, so Lvl {subagent_lvl} was NOT "
+                f"invoked and the task was NOT queued. Nothing was handed off. "
+                f"Report this as a failure; do not narrate subagent output."
+            )
 
         @self.registry.register("exact_circuit_sandbox")
         def handle_exact_circuit_sandbox(args: Any) -> str:
