@@ -1,1 +1,6 @@
-{'_comment': 'Copy to engine_release.json (same folder) and fill in a GitHub Release asset URL for a VERIFIED PRE-AVX2 llama-cpp-python wheel (built with -DGGML_NATIVE=OFF -DGGML_AVX=OFF -DGGML_AVX2=OFF -DGGML_FMA=OFF -DGGML_F16C=OFF -DGGML_BMI2=OFF -DGGML_SSE42=ON; PE-scan ggml-cpu.dll for 0 vzeroupper/VEX before publishing). setup.py downloads + SHA-256-verifies it automatically.', 'url': 'https://github.com/GhostHeartZer0/SerenityPC/releases/download/engine-legacy-v0.0.0/llama_cpp_python-0.3.26-py3-none-win_amd64-preavx2.whl', 'sha256': 'REPLACE_WITH_ACTUAL_SHA256', 'version': '0.3.26+serenity.preavx2'}
+{
+  "_comment": "Copy to engine_release.json (same folder) and fill in a GitHub Release asset URL for a pre-AVX2-safe llama-cpp-python wheel. setup.py downloads + SHA-256-verifies it automatically when no local wheel/source is present.",
+  "url": "https://github.com/GhostHeartZer0/SerenityPC/releases/download/engine-v0.0.0/llama_cpp_python-0.3.37-py3-none-win_amd64.whl",
+  "sha256": "REPLACE_WITH_ACTUAL_SHA256",
+  "version": "0.3.37+legacy-sse42"
+}

@@ -13,6 +13,11 @@
 
 ## Current Version:
 
+### Version 1.10.1 (Release) — [2026-12-12] (`setup.py`, `main.py`, `run.bat`, `requirements.txt`, `System/engine_release.example.json`, `serenitypc_readme.md`)
+- **Fresh-clone readiness (`de7d4e2`)**: Rewrote `setup.py` with pre-AVX2-safe baseline flags, `cuDriverGetVersion` gate, VEX-scan of local wheels, and CLI flags; slimmed `requirements.txt` + added `requirements-optional.txt`; rewrote `run.bat` for portable launch; fixed `LIVE_ICON` + doc refs.
+- **Path B wheelhouses & `inkling2_loop` shim**: Added AVX-scanned `install_from_wheelhouse()` (`JamePeng` CUDA -> `abetlen` Vulkan -> `abetlen` CPU, skipped under `--pre-avx2`) to `setup.py`; added `inkling2_loop` Issue `#32755` looped-core GPU pinning + `n_ubatch=32` clamp to `main.py`.
+- **Post-audit fixes**: Fixed `--no-venv` / active-venv silent no-op in `setup.py` (unbreaking `run.bat` venv self-heal), seeded `.cache/*` instead of unignored `cache/*`, fixed inverted `--pre-avx2` warning, prevented TTY prompt from overwriting explicit `--engine`, rewrote `System/engine_release.example.json` as valid JSON, and deduplicated `setup.py` in `serenitypc_readme.md`.
+
 ### Version 1.10.0 (Release)
 - **Wave 1 PQC v2 & Argon2id Cryptographic Migration (`System/pqc_crypto.py`, `System/vault_manager.py`, `System/serenity_mail_courier.py`, `System/semantic_vault.py`, `System/history_oversight.py`, `System/tool_registry.py`, `System/serenity_p2p_ui_wiring.py`, `System/settings_tabs.py`, `System/settings_ui.py`, `Tools/pre_commit_secret_check.py`, `SerenityPC.spec`, `Docs/pqc_test_vectors.json`, `System/tests/test_pqc_crypto_v2.py`)**:
   - Ported `SerenityPC` Wave 1 PQC v2 core (`X25519 + ML-KEM-768` -> `HKDF-SHA256` -> `AES-256-GCM`, `Ed25519 + ML-DSA-65` Pure FIPS 204 hybrid signatures, `Argon2id` `65536,3,4` KDF with atomic v1 PBKDF2 -> v2 Argon2id migration, `SERENITY_ENCZ_V2`, `SERENITY_SMP_V2`, `serenity-peer://v2/` invites, `X-PQC-Sig-V2` HTTP auth, Windows DPAPI `pqc_v2:` secrets, and DPAPI-sealed SQLite columns in `SerenityMailboxVault` and `SemanticVault`) while preserving Legacy CPU-only `run_auto_detect` guards and PyInstaller packaging (`SerenityPC.spec` hiddenimports).

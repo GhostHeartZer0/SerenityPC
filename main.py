@@ -5455,6 +5455,10 @@ class ChatbotApp:
             "expert_count": 0,
             "expert_used_count": 0,
             "sliding_window": 0,
+            "architecture": "",
+            "loop_start": 0,
+            "loop_end": 0,
+            "loop_count": 0,
             "non_exp_mb": 0.0,
             "exp_mb": 0.0,
             "exp_block_count": 0,
@@ -5535,10 +5539,35 @@ class ChatbotApp:
                                 meta["expert_used_count"] = int(val)
                             else:
                                 skip_value(f, val_type)
+                        elif key == "general.architecture":
+                            if val_type == 8:
+                                sval = read_str(f).rstrip("\x00")
+                                if sval:
+                                    meta["architecture"] = sval.lower()
+                            else:
+                                skip_value(f, val_type)
                         elif key.endswith(".attention.sliding_window"):
                             val = _unpack_gguf_int(f, val_type)
                             if val is not None:
                                 meta["sliding_window"] = int(val)
+                            else:
+                                skip_value(f, val_type)
+                        elif key.endswith(".loop.start"):
+                            val = _unpack_gguf_int(f, val_type)
+                            if val is not None:
+                                meta["loop_start"] = int(val)
+                            else:
+                                skip_value(f, val_type)
+                        elif key.endswith(".loop.end"):
+                            val = _unpack_gguf_int(f, val_type)
+                            if val is not None:
+                                meta["loop_end"] = int(val)
+                            else:
+                                skip_value(f, val_type)
+                        elif key.endswith(".loop.count"):
+                            val = _unpack_gguf_int(f, val_type)
+                            if val is not None:
+                                meta["loop_count"] = int(val)
                             else:
                                 skip_value(f, val_type)
                         else:
@@ -5620,15 +5649,89 @@ class ChatbotApp:
         return max(0, min(total_blocks, adj_layers)), int(leftover_mb)
 
     @staticmethod
-    def _build_partial_moe_exps_override(total_blocks: int, gpu_exp_layers: int) -> List[str]:
-        """Keep layers 0..(gpu_exp_layers-1) experts in CUDA0 VRAM; send remaining experts to CPU_REPACK RAM."""
+    def _build_partial_moe_exps_override(
+        total_blocks: int,
+        gpu_exp_layers: int,
+        loop_start: int = 0,
+        loop_end: int = 0,
+    ) -> List[str]:
+        """Keep `gpu_exp_layers` experts in CUDA0 VRAM (pinning looped core [loop_start, loop_end) first); send rest to CPU_REPACK RAM."""
         k = max(0, min(total_blocks, int(gpu_exp_layers)))
         if k <= 0:
             return ["exps=CPU"]
         if k >= total_blocks:
             return []
-        cpu_blocks = "|".join(str(i) for i in range(k, total_blocks))
+        if 0 <= loop_start < loop_end <= total_blocks:
+            core = list(range(loop_start, loop_end))
+            outer = list(range(0, loop_start)) + list(range(loop_end, total_blocks))
+            gpu_set = set((core + outer)[:k])
+            cpu_blocks = "|".join(str(i) for i in range(total_blocks) if i not in gpu_set)
+        else:
+            cpu_blocks = "|".join(str(i) for i in range(k, total_blocks))
+        if not cpu_blocks:
+            return []
         return [rf"blk\.({cpu_blocks})\.ffn_.*_exps=CPU"]
+
+    @staticmethod
+    def _apply_inkling2_loop_ubatch_guard(
+        gguf_meta: Optional[Dict[str, Any]],
+        override_tensors: Optional[List[str]],
+        n_layers: Any,
+        resolved_n_ubatch: int,
+    ) -> int:
+        """
+        Upstream llama.cpp Issue #32755 guard for `inkling2_loop`:
+        When looped middle blocks (default 6..17) have experts on CPU, host op-offloading
+        with n_ubatch > 40 corrupts activations. Clamp n_ubatch=32 whenever any looped-core
+        block is on CPU; keep fast n_ubatch when the looped core is pinned on GPU.
+        """
+        meta = gguf_meta or {}
+        arch = str(meta.get("architecture", "") or "").lower()
+        total_blocks = int(meta.get("block_count", 0) or 0)
+        l_start = int(meta.get("loop_start", 0) or 0)
+        l_end = int(meta.get("loop_end", 0) or 0)
+        if arch == "inkling2_loop" and l_end <= l_start and total_blocks > 6:
+            l_start, l_end = 6, min(18, total_blocks)
+        if arch != "inkling2_loop" and l_end <= l_start:
+            return resolved_n_ubatch
+
+        try:
+            n_lay = int(n_layers or 0)
+        except Exception:
+            n_lay = 0
+        overrides = list(override_tensors or [])
+        core_on_cpu = (n_lay == 0) or (total_blocks > 0 and 0 < n_lay < total_blocks)
+        if not core_on_cpu and overrides:
+            for spec in overrides:
+                s = str(spec).strip()
+                if "=" not in s:
+                    continue
+                pat, tgt = s.split("=", 1)
+                if tgt.strip().upper() != "CPU":
+                    continue
+                if pat.strip() == "exps":
+                    core_on_cpu = True
+                    break
+                try:
+                    rx = re.compile(pat.strip())
+                    if any(rx.search(f"blk.{b}.ffn_gate_exps.weight") for b in range(l_start, l_end)):
+                        core_on_cpu = True
+                        break
+                except re.error:
+                    pass
+
+        if core_on_cpu and int(resolved_n_ubatch or 512) > 32:
+            print(
+                f"[ENGINE] inkling2_loop Issue #32755 guard: looped core blocks [{l_start}..{l_end - 1}] "
+                f"hit CPU -> clamping n_ubatch {resolved_n_ubatch} -> 32."
+            )
+            return 32
+        if overrides and not core_on_cpu:
+            print(
+                f"[ENGINE] inkling2_loop: looped core blocks [{l_start}..{l_end - 1}] pinned on GPU; "
+                f"outer experts offloaded to CPU (n_ubatch={resolved_n_ubatch})."
+            )
+        return resolved_n_ubatch
 
     def calculate_dynamic_gpu_layers(self, model_path, ctx_size, targeted_reserve_vram_mb=5400):
         if not model_path or not os.path.exists(model_path):
@@ -5745,6 +5848,9 @@ class ChatbotApp:
                 "moe_cache_mib": 0,
                 "moe_cache_cpu_share": 0.0,
                 "sliding_window": sliding_window,
+                "architecture": meta.get("architecture", ""),
+                "loop_start": int(meta.get("loop_start", 0) or 0),
+                "loop_end": int(meta.get("loop_end", 0) or 0),
             }
             print(f"[WARN] Cache footprint ({kv_cache_vram_mb:.1f}MB) saturates VRAM. Offloading 0 layers.")
             return 0
@@ -5787,6 +5893,9 @@ class ChatbotApp:
             "sliding_window": sliding_window,
             "non_exp_mb": effective_weight_vram_mb,
             "per_layer_exp_mb": per_layer_exp_mb,
+            "architecture": meta.get("architecture", ""),
+            "loop_start": int(meta.get("loop_start", 0) or 0),
+            "loop_end": int(meta.get("loop_end", 0) or 0),
         }
 
         print("--- DYNAMIC VRAM REPORT ---")
@@ -6056,11 +6165,17 @@ class ChatbotApp:
         exact_spine_mb = 0.0
         exact_exp_mb = 0.0
         exp_block_count = 0
+        arch = ""
+        loop_start = 0
+        loop_end = 0
         if matching_plan:
             is_moe_model = bool(matching_plan.get("is_moe"))
             total_blocks = int(matching_plan.get("total_blocks", 0) or 0)
             sliding_window = int(matching_plan.get("sliding_window", 0) or 0)
             exact_spine_mb = float(matching_plan.get("non_exp_mb", 0.0) or 0.0)
+            arch = str(matching_plan.get("architecture", "") or "")
+            loop_start = int(matching_plan.get("loop_start", 0) or 0)
+            loop_end = int(matching_plan.get("loop_end", 0) or 0)
         else:
             meta = ChatbotApp._read_gguf_header_meta(model_path)
             total_blocks = int(meta.get("block_count", 0) or 0)
@@ -6068,6 +6183,9 @@ class ChatbotApp:
             exact_spine_mb = float(meta.get("non_exp_mb", 0.0) or 0.0)
             exact_exp_mb = float(meta.get("exp_mb", 0.0) or 0.0)
             exp_block_count = int(meta.get("exp_block_count", 0) or 0)
+            arch = str(meta.get("architecture", "") or "")
+            loop_start = int(meta.get("loop_start", 0) or 0)
+            loop_end = int(meta.get("loop_end", 0) or 0)
             if meta["header_parsed"]:
                 is_moe_model = meta["expert_count"] > 0
             else:
@@ -6111,8 +6229,12 @@ class ChatbotApp:
                         f"[ENGINE] MoE Auto Split: {gpu_exp_layers}/{total_blocks} expert layers in VRAM "
                         f"(free={free_vram_mb:.0f} MiB, spine={spine_mb:.0f} MiB, kv={kv_mb:.0f} MiB, exp/blk={per_layer_exp_mb:.0f} MiB)"
                     )
+            if arch.lower() == "inkling2_loop" and loop_end <= loop_start and total_blocks > 6:
+                loop_start, loop_end = 6, min(18, total_blocks)
             override_tensors = (
-                ChatbotApp._build_partial_moe_exps_override(total_blocks, gpu_exp_layers)
+                ChatbotApp._build_partial_moe_exps_override(
+                    total_blocks, gpu_exp_layers, loop_start=loop_start, loop_end=loop_end
+                )
                 if total_blocks > 0
                 else ["exps=CPU"]
             )
@@ -6434,6 +6556,7 @@ class ChatbotApp:
             # Keep ubatch at 512 so CUDA0 compute (~533 MiB vs 1054 MiB) and CUDA_Host staging (~174 MiB vs 504 MiB)
             # stay compact, freeing >500 MiB Dedicated VRAM for an extra GPU expert layer and minimizing Shared VRAM.
             resolved_n_ubatch = 512
+            gguf_meta = ChatbotApp._read_gguf_header_meta(self.model_path)
             if int(n_layers or 0) == 0:
                 override_tensors, use_mmap_val, moe_plan, _is_moe_model = [], True, {}, False
                 resolved_n_batch = max(1024, self.n_batch_config.get(target_tier, 512))
@@ -6449,6 +6572,9 @@ class ChatbotApp:
                 )
                 resolved_n_batch = max(2048 if override_tensors else 1024, self.n_batch_config.get(target_tier, 512))
                 use_cuda_host = bool(override_tensors and str(self.config.get("hao_preset", "Auto") or "Auto") == "CUDA_Host")
+            resolved_n_ubatch = ChatbotApp._apply_inkling2_loop_ubatch_guard(
+                gguf_meta, override_tensors, n_layers, resolved_n_ubatch
+            )
 
             # Pass llama.cpp v1.0.0 GPU MoE expert cache flags only if supported by installed llama-cpp-python wheel
             if override_tensors and moe_plan.get("moe_cache_mib", 0) > 0:
