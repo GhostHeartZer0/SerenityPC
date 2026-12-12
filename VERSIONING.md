@@ -20,6 +20,7 @@ This document establishes the official versioning specification for SerenityPC a
 - **Version 1.8.0**: Stability upgrade & Deep Cook vision pipeline validation.
 - **Version 1.9.0**: Verifications complete, test suite passing, and settings reorganization.
 - **Version 1.10.0**: 3-mode Cecilia (`true_signal`), tool-driven orchestration, pre-KV fluff trimming, fail-closed oversight backups, Security/Users/P2P tab, Expanded System Prompt Editor, and Wringer persona parity.
+- **Version 1.10.1**: Fresh-clone readiness, Path B community wheelhouses, runtime `chat_template_kwargs` & `inkling2_loop` (`#32755`) shims, and setup/script hardening.
 - **Version 2.0.0**: Major milestone release (Full stability, validated verifications, complete modernized architecture).
 
 ---

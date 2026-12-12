@@ -52,7 +52,8 @@ Communicate and share context across states or offline machines with zero cloud 
 - **Offline Push-to-Talk Dictation (`🎙️`)**: Record voice prompts completely offline via `STTManager` (local Vosk, PocketSphinx, or multimodal ASR fallback).
 
 ### 7. Non-Destructive Markdown/LaTeX Engine, 9 Themes & Cryptographic Vault
-- **Zero-Mutation Markdown & LaTeX (`markdown_engine.py`)**: Renders GFM tables (Unicode box grids), code blocks, and complex nested LaTeX math (`rac`, `\sum`, `\dot{Q}`, multi-letter subscripts `ho_{Pl}`, single-letter variables `$U$`) via non-destructive Tkinter `md_hidden` elision overlays—protecting currency (`$200`) and multiplication (`3*3*5`) while keeping raw text intact for copy-paste.
+- **Zero-Mutation Markdown & LaTeX (`markdown_engine.py`)**: Renders GFM tables (Unicode box grids), code blocks, and complex nested LaTeX math (`rac`, `\sum`, `\dot{Q}`, multi-letter subscripts `
+ho_{Pl}`, single-letter variables `$U$`) via non-destructive Tkinter `md_hidden` elision overlays—protecting currency (`$200`) and multiplication (`3*3*5`) while keeping raw text intact for copy-paste.
 - **9 Dynamic Themes & 7 Material Textures**: Choose from *Apex*, *Goth*, *Obsidian Dark*, *Crystal Cavern*, *Yellow Blacket*, *Natural*, *Matrix*, *Persona (Level Dynamic)*, and *Cecilia*, combined with *Frosted Glass*, *Gloss*, *Metallic*, *Muted*, *Iridescent*, or *Pearlescent* textures, pure `#000000` OLED Dark Mode, and a live **Text Size & Scaling Center** (`70%–250%`, `Ctrl + Plus/Minus/0`).
 - **Multi-User Profiles, 72-Hour Trust Gate & AES-256-GCM Vault**: Separate `Users/<username>/` and `History/<username>/` workspaces protected by `PBKDF2-HMAC-SHA256` (250,000 rounds) + `AES-256-GCM` archive encryption (`.history.encz`), inactivity auto-lock timers (`15s` to `30m`), and a **72-Hour Profile Age Gate** protecting full-repository file reads and mutating MCP `/execute` tools.
 
@@ -69,7 +70,6 @@ SerenityPC/
 ├── main.py                         # Primary GUI Application, Generation Workers & Stream Demuxer
 ├── serenity_resources.py           # 7-Tier Persona Matrix, Prompts, 9 Themes, 7 Textures & Assets
 ├── setup.py                        # User-facing one-shot installer & .venv bootstrapper
-├── setup.py                        # Developer build orchestrator (CUDA 13.3+ / MSVC native compile)
 ├── SerenityPC.spec / build_exe.bat # PyInstaller onedir / onefile standalone packager
 ├── llama-cpp-python-src/           # Custom C++/CUDA llama.cpp fork (Gemma-4, Muse-Glimmer,
 │                                   # Spark-X2.5 3D strided QKV, Nemotron-3.5 Hybrid SSM/MoE)

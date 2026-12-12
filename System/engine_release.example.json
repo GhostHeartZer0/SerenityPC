@@ -1,1 +1,6 @@
-{'_comment': 'Copy to engine_release.json (same folder) and fill in a GitHub Release asset URL for the Serenity-patched llama-cpp-python wheel. setup.py downloads + SHA-256-verifies it automatically when no local wheel/source is present.', 'url': 'https://github.com/GhostHeartZer0/SerenityPC/releases/download/engine-v0.0.0/llama_cpp_python-0.3.37-py3-none-win_amd64.whl', 'sha256': 'REPLACE_WITH_ACTUAL_SHA256', 'version': '0.3.37+serenity'}
+{
+  "_comment": "Copy to engine_release.json (same folder) and fill in a GitHub Release asset URL for the Serenity-patched llama-cpp-python wheel. setup.py downloads + SHA-256-verifies it automatically when no local wheel/source is present.",
+  "url": "https://github.com/GhostHeartZer0/SerenityPC/releases/download/engine-v0.0.0/llama_cpp_python-0.3.37-py3-none-win_amd64.whl",
+  "sha256": "REPLACE_WITH_ACTUAL_SHA256",
+  "version": "0.3.37+serenity"
+}

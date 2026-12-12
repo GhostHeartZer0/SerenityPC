@@ -91,6 +91,81 @@ def patch_llama_deallocator():
     except Exception:
         pass
 
+
+def patch_llama_chat_template_kwargs():
+    """
+    Ensures llama_cpp.Llama.create_chat_completion forwards chat_template_kwargs
+    and enable_thinking to Jinja chat templates and active self.chat_handler instances.
+    Safe fallback for unpatched llama-cpp-python wheels; no-op if natively supported.
+    """
+    try:
+        import inspect
+        import llama_cpp
+        orig = getattr(llama_cpp.Llama, "create_chat_completion", None)
+        if not orig or getattr(orig, "_chat_template_kwargs_patched", False):
+            return
+
+        sig = inspect.signature(orig)
+        if "chat_template_kwargs" in sig.parameters:
+            return
+
+        from llama_cpp import llama_chat_format
+
+        def _filter_kwargs_for_handler(handler, tpl_kwargs):
+            try:
+                hsig = inspect.signature(handler)
+                if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in hsig.parameters.values()):
+                    return tpl_kwargs
+                return {k: v for k, v in tpl_kwargs.items() if k in hsig.parameters}
+            except Exception:
+                return tpl_kwargs
+
+        def wrapped_create_chat_completion(self, *args, chat_template_kwargs=None, **kwargs):
+            template_kwargs = dict(chat_template_kwargs or {})
+            if "enable_thinking" in kwargs:
+                template_kwargs.setdefault("enable_thinking", kwargs.pop("enable_thinking"))
+
+            if template_kwargs:
+                active_ch = getattr(self, "chat_handler", None)
+                if active_ch is not None:
+                    filtered = _filter_kwargs_for_handler(active_ch, template_kwargs)
+                    if filtered:
+                        def injected_active_handler(**h_kwargs):
+                            h_kwargs.update(filtered)
+                            return active_ch(**h_kwargs)
+                        self.chat_handler = injected_active_handler
+                        try:
+                            return orig(self, *args, **kwargs)
+                        finally:
+                            self.chat_handler = active_ch
+                    return orig(self, *args, **kwargs)
+
+                fmt = getattr(self, "chat_format", None) or "chat_template.default"
+                handlers = getattr(self, "_chat_handlers", {})
+                h = handlers.get(fmt) or llama_chat_format.get_chat_completion_handler(fmt)
+                if h:
+                    filtered = _filter_kwargs_for_handler(h, template_kwargs)
+                    if filtered:
+                        def injected_handler(**h_kwargs):
+                            h_kwargs.update(filtered)
+                            return h(**h_kwargs)
+                        orig_h = handlers.get(fmt)
+                        handlers[fmt] = injected_handler
+                        try:
+                            return orig(self, *args, **kwargs)
+                        finally:
+                            if orig_h is not None:
+                                handlers[fmt] = orig_h
+                            else:
+                                handlers.pop(fmt, None)
+            return orig(self, *args, **kwargs)
+
+        wrapped_create_chat_completion._chat_template_kwargs_patched = True
+        llama_cpp.Llama.create_chat_completion = wrapped_create_chat_completion
+    except Exception as e:
+        print(f"[THOUGHT HOOK] Notice: create_chat_completion template wrapper skipped: {e}")
+
+
 class BatchRelativeScoresView:
     """
     Maps absolute [n_past : n_past + n_tokens] slices and [idx] lookups into a fixed (n_batch, n_vocab) buffer.

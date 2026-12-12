@@ -5628,6 +5628,9 @@ class ChatbotApp:
             "has_lazy_ple": False,
             "nextn_predict_layers": 0,
             "full_attention_interval": 0,
+            "loop_start": 0,
+            "loop_end": 0,
+            "loop_count": 0,
             "head_count_kv": 0,
             "key_length": 0,
             "value_length": 0,
@@ -5765,6 +5768,24 @@ class ChatbotApp:
                                 meta["value_length"] = int(val)
                             else:
                                 skip_value(f, val_type)
+                        elif key.endswith(".loop.start"):
+                            val = _unpack_gguf_int(f, val_type)
+                            if val is not None:
+                                meta["loop_start"] = int(val)
+                            else:
+                                skip_value(f, val_type)
+                        elif key.endswith(".loop.end"):
+                            val = _unpack_gguf_int(f, val_type)
+                            if val is not None:
+                                meta["loop_end"] = int(val)
+                            else:
+                                skip_value(f, val_type)
+                        elif key.endswith(".loop.count"):
+                            val = _unpack_gguf_int(f, val_type)
+                            if val is not None:
+                                meta["loop_count"] = int(val)
+                            else:
+                                skip_value(f, val_type)
                         else:
                             skip_value(f, val_type)
                     if tensor_count > 0:
@@ -5876,15 +5897,89 @@ class ChatbotApp:
         return max(0, min(total_blocks, adj_layers)), int(leftover_mb)
 
     @staticmethod
-    def _build_partial_moe_exps_override(total_blocks: int, gpu_exp_layers: int) -> List[str]:
-        """Keep layers 0..(gpu_exp_layers-1) experts in CUDA0 VRAM; send remaining experts to CPU_REPACK RAM."""
+    def _build_partial_moe_exps_override(
+        total_blocks: int,
+        gpu_exp_layers: int,
+        loop_start: int = 0,
+        loop_end: int = 0,
+    ) -> List[str]:
+        """Keep `gpu_exp_layers` experts in CUDA0 VRAM (pinning looped core [loop_start, loop_end) first); send rest to CPU_REPACK RAM."""
         k = max(0, min(total_blocks, int(gpu_exp_layers)))
         if k <= 0:
             return ["exps=CPU"]
         if k >= total_blocks:
             return []
-        cpu_blocks = "|".join(str(i) for i in range(k, total_blocks))
+        if 0 <= loop_start < loop_end <= total_blocks:
+            core = list(range(loop_start, loop_end))
+            outer = list(range(0, loop_start)) + list(range(loop_end, total_blocks))
+            gpu_set = set((core + outer)[:k])
+            cpu_blocks = "|".join(str(i) for i in range(total_blocks) if i not in gpu_set)
+        else:
+            cpu_blocks = "|".join(str(i) for i in range(k, total_blocks))
+        if not cpu_blocks:
+            return []
         return [rf"blk\.({cpu_blocks})\.ffn_.*_exps=CPU"]
+
+    @staticmethod
+    def _apply_inkling2_loop_ubatch_guard(
+        gguf_meta: Optional[Dict[str, Any]],
+        override_tensors: Optional[List[str]],
+        n_layers: Any,
+        resolved_n_ubatch: int,
+    ) -> int:
+        """
+        Upstream llama.cpp Issue #32755 guard for `inkling2_loop`:
+        When looped middle blocks (default 6..17) have experts on CPU, host op-offloading
+        with n_ubatch > 40 corrupts activations. Clamp n_ubatch=32 whenever any looped-core
+        block is on CPU; keep fast n_ubatch when the looped core is pinned on GPU.
+        """
+        meta = gguf_meta or {}
+        arch = str(meta.get("architecture", "") or "").lower()
+        total_blocks = int(meta.get("block_count", 0) or 0)
+        l_start = int(meta.get("loop_start", 0) or 0)
+        l_end = int(meta.get("loop_end", 0) or 0)
+        if arch == "inkling2_loop" and l_end <= l_start and total_blocks > 6:
+            l_start, l_end = 6, min(18, total_blocks)
+        if arch != "inkling2_loop" and l_end <= l_start:
+            return resolved_n_ubatch
+
+        try:
+            n_lay = int(n_layers or 0)
+        except Exception:
+            n_lay = 0
+        overrides = list(override_tensors or [])
+        core_on_cpu = (n_lay == 0) or (total_blocks > 0 and 0 < n_lay < total_blocks)
+        if not core_on_cpu and overrides:
+            for spec in overrides:
+                s = str(spec).strip()
+                if "=" not in s:
+                    continue
+                pat, tgt = s.split("=", 1)
+                if tgt.strip().upper() != "CPU":
+                    continue
+                if pat.strip() == "exps":
+                    core_on_cpu = True
+                    break
+                try:
+                    rx = re.compile(pat.strip())
+                    if any(rx.search(f"blk.{b}.ffn_gate_exps.weight") for b in range(l_start, l_end)):
+                        core_on_cpu = True
+                        break
+                except re.error:
+                    pass
+
+        if core_on_cpu and int(resolved_n_ubatch or 512) > 32:
+            print(
+                f"[ENGINE] inkling2_loop Issue #32755 guard: looped core blocks [{l_start}..{l_end - 1}] "
+                f"hit CPU -> clamping n_ubatch {resolved_n_ubatch} -> 32."
+            )
+            return 32
+        if overrides and not core_on_cpu:
+            print(
+                f"[ENGINE] inkling2_loop: looped core blocks [{l_start}..{l_end - 1}] pinned on GPU; "
+                f"outer experts offloaded to CPU (n_ubatch={resolved_n_ubatch})."
+            )
+        return resolved_n_ubatch
 
     def calculate_dynamic_gpu_layers(self, model_path, ctx_size, targeted_reserve_vram_mb=5400):
         if not model_path or not os.path.exists(model_path):
@@ -6022,6 +6117,8 @@ class ChatbotApp:
                 "key_length": int(meta.get("key_length", 0) or 0),
                 "value_length": int(meta.get("value_length", 0) or 0),
                 "trunk_blocks": trunk_blocks,
+                "loop_start": int(meta.get("loop_start", 0) or 0),
+                "loop_end": int(meta.get("loop_end", 0) or 0),
             }
             print(f"[WARN] Cache footprint ({kv_cache_vram_mb:.1f}MB) saturates VRAM. Offloading 0 layers.")
             return 0
@@ -6072,6 +6169,8 @@ class ChatbotApp:
             "key_length": int(meta.get("key_length", 0) or 0),
             "value_length": int(meta.get("value_length", 0) or 0),
             "trunk_blocks": trunk_blocks,
+            "loop_start": int(meta.get("loop_start", 0) or 0),
+            "loop_end": int(meta.get("loop_end", 0) or 0),
         }
 
         print("--- DYNAMIC VRAM REPORT ---")
@@ -6283,7 +6382,12 @@ class ChatbotApp:
 
     @staticmethod
     def _create_llama_instance(**llama_kwargs):
-        """Instantiate Llama, bridging override_tensors and n_rs_seq via Ctypes when unsupported by wheel."""
+        """Instantiate Llama, bridging chat_template_kwargs, override_tensors, and n_rs_seq when unsupported by wheel."""
+        try:
+            from System.serenity_utils import patch_llama_chat_template_kwargs
+            patch_llama_chat_template_kwargs()
+        except Exception:
+            pass
         use_cuda_host = bool(llama_kwargs.pop("use_cuda_host", False))
         n_rs_seq = int(llama_kwargs.pop("n_rs_seq", 0) or 0)
         override_tensors = llama_kwargs.get("override_tensors")
@@ -6404,6 +6508,8 @@ class ChatbotApp:
         key_length = 0
         value_length = 0
         trunk_blocks = 0
+        loop_start = 0
+        loop_end = 0
         if matching_plan:
             is_moe_model = bool(matching_plan.get("is_moe"))
             total_blocks = int(matching_plan.get("total_blocks", 0) or 0)
@@ -6416,6 +6522,8 @@ class ChatbotApp:
             key_length = int(matching_plan.get("key_length", 0) or 0)
             value_length = int(matching_plan.get("value_length", 0) or 0)
             trunk_blocks = int(matching_plan.get("trunk_blocks", 0) or 0) or total_blocks
+            loop_start = int(matching_plan.get("loop_start", 0) or 0)
+            loop_end = int(matching_plan.get("loop_end", 0) or 0)
         else:
             meta = ChatbotApp._read_gguf_header_meta(model_path)
             total_blocks = int(meta.get("block_count", 0) or 0)
@@ -6431,6 +6539,8 @@ class ChatbotApp:
             value_length = int(meta.get("value_length", 0) or 0)
             nextn_cnt = int(meta.get("nextn_predict_layers", 0) or 0)
             trunk_blocks = (total_blocks - nextn_cnt) if (nextn_cnt > 0 and total_blocks > nextn_cnt) else total_blocks
+            loop_start = int(meta.get("loop_start", 0) or 0)
+            loop_end = int(meta.get("loop_end", 0) or 0)
             if meta["header_parsed"]:
                 is_moe_model = meta["expert_count"] > 0
             else:
@@ -6485,8 +6595,12 @@ class ChatbotApp:
                         f"[ENGINE] MoE Auto Split: {gpu_exp_layers}/{trunk_blocks or total_blocks} expert layers in VRAM "
                         f"(free={free_vram_mb:.0f} MiB, spine={spine_mb:.0f} MiB, kv={kv_mb:.0f} MiB, exp/blk={per_layer_exp_mb:.0f} MiB)"
                     )
+            if arch.lower() == "inkling2_loop" and loop_end <= loop_start and total_blocks > 6:
+                loop_start, loop_end = 6, min(18, total_blocks)
             override_tensors = (
-                ChatbotApp._build_partial_moe_exps_override(total_blocks, gpu_exp_layers)
+                ChatbotApp._build_partial_moe_exps_override(
+                    total_blocks, gpu_exp_layers, loop_start=loop_start, loop_end=loop_end
+                )
                 if total_blocks > 0
                 else ["exps=CPU"]
             )
@@ -6826,6 +6940,9 @@ class ChatbotApp:
                 v_fmt=v_fmt,
                 n_ubatch=resolved_n_ubatch,
                 swa_full=swa_full_val,
+            )
+            resolved_n_ubatch = ChatbotApp._apply_inkling2_loop_ubatch_guard(
+                gguf_meta, override_tensors, n_layers, resolved_n_ubatch
             )
             resolved_n_batch = max(2048 if override_tensors else 1024, self.n_batch_config.get(target_tier, 512))
             use_cuda_host = bool(override_tensors and str(self.config.get("hao_preset", "Auto") or "Auto") == "CUDA_Host")

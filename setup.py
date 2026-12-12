@@ -251,6 +251,125 @@ def install_from_release_manifest(py: Path) -> bool:
         return False
 
 
+def _cuda_maj_min(cuda_root):
+    if not cuda_root:
+        return (0, 0)
+    import re
+    m = re.search(r"v?(\d+)\.(\d+)", Path(cuda_root).name)
+    if m:
+        return (int(m.group(1)), int(m.group(2)))
+    maj = cuda_major(cuda_root)
+    return (maj, 0) if maj else (0, 0)
+
+
+def _download_wheel(url: str, fname: Path) -> bool:
+    import urllib.request
+    dest_dir = fname.parent
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    if not fname.exists():
+        log(f"Downloading wheelhouse asset: {url}")
+        req = urllib.request.Request(url, headers={"User-Agent": "SerenitySetup"})
+        with urllib.request.urlopen(req, timeout=60) as resp, open(fname, "wb") as out:
+            shutil.copyfileobj(resp, out)
+    return fname.exists()
+
+
+def _pick_release_asset(releases, tag_re, py_tag: str, plat_tag: str, score_fn):
+    import re
+    candidates = []
+    for rel in releases:
+        tag = rel.get("tag_name") or ""
+        m = re.search(tag_re, tag, re.IGNORECASE)
+        if not m:
+            continue
+        score = score_fn(m)
+        if score is None:
+            continue
+        for asset in rel.get("assets", []):
+            name = asset.get("name") or ""
+            if not name.endswith(".whl") or plat_tag not in name:
+                continue
+            if f"-{py_tag}-" in name or "-py3-none-" in name:
+                candidates.append((score, rel.get("published_at") or "", name, asset.get("browser_download_url") or ""))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    _, _, name, url = candidates[0]
+    return (name, url) if url else None
+
+
+def install_from_wheelhouse(py: Path, args) -> bool:
+    """Path B: install prebuilt community wheels (JamePeng CUDA -> abetlen Vulkan -> abetlen CPU)."""
+    import urllib.request
+    py_tag = f"cp{sys.version_info.major}{sys.version_info.minor}"
+    plat_tag = "win_amd64" if IS_WIN else "linux_x86_64"
+    plat_rx = "win" if IS_WIN else "linux"
+    has_gpu, _ = detect_gpu()
+    cuda_root = find_cuda_root() if (has_gpu and not args.cpu) else None
+    det_cuda = _cuda_maj_min(cuda_root)
+
+    # 1) CUDA wheel from JamePeng/llama-cpp-python GitHub Releases
+    if has_gpu and not args.cpu and (det_cuda[0] >= 12 or args.cuda):
+        try:
+            req = urllib.request.Request(
+                "https://api.github.com/repos/JamePeng/llama-cpp-python/releases?per_page=30",
+                headers={"User-Agent": "SerenitySetup"},
+            )
+            releases = json.loads(urllib.request.urlopen(req, timeout=15).read().decode("utf-8"))
+
+            def _cu_score(m):
+                maj, minor = int(m.group(1)), int(m.group(2))
+                if det_cuda[0] >= 12 and (maj, minor) > det_cuda:
+                    return None
+                return (maj, minor)
+
+            picked = _pick_release_asset(
+                releases, rf"-cu(\d{{2}})(\d)-{plat_rx}-", py_tag, plat_tag, _cu_score
+            )
+            if picked:
+                name, url = picked
+                whl = CACHE_DIR / "engine" / name
+                if _download_wheel(url, whl) and pip_install(py, str(whl), optional=True):
+                    if verify_engine(py):
+                        return True
+                    run([py, "-m", "pip", "uninstall", "-y", "llama-cpp-python"])
+        except Exception as exc:
+            warn(f"JamePeng CUDA wheelhouse lookup skipped: {exc}")
+
+    # 2) Vulkan wheel from abetlen/llama-cpp-python GitHub Releases (no CUDA toolkit required)
+    if not args.cpu and not args.cuda:
+        try:
+            req = urllib.request.Request(
+                "https://api.github.com/repos/abetlen/llama-cpp-python/releases?per_page=15",
+                headers={"User-Agent": "SerenitySetup"},
+            )
+            releases = json.loads(urllib.request.urlopen(req, timeout=15).read().decode("utf-8"))
+            picked = _pick_release_asset(
+                releases, r"^v?(\d+)\.(\d+)\.(\d+)-vulkan$", py_tag,
+                "win_amd64" if IS_WIN else "manylinux",
+                lambda m: (int(m.group(1)), int(m.group(2)), int(m.group(3))),
+            )
+            if picked:
+                name, url = picked
+                whl = CACHE_DIR / "engine" / name
+                if _download_wheel(url, whl) and pip_install(py, str(whl), optional=True):
+                    if verify_engine(py):
+                        return True
+                    run([py, "-m", "pip", "uninstall", "-y", "llama-cpp-python"])
+        except Exception as exc:
+            warn(f"abetlen Vulkan wheelhouse lookup skipped: {exc}")
+
+    # 3) Prebuilt CPU wheel from abetlen index
+    if not args.cuda:
+        log("Trying prebuilt CPU wheelhouse (abetlen/whl/cpu)...")
+        if pip_install(py, "llama-cpp-python", "--extra-index-url",
+                       "https://abetlen.github.io/llama-cpp-python/whl/cpu", optional=True):
+            if verify_engine(py):
+                return True
+            run([py, "-m", "pip", "uninstall", "-y", "llama-cpp-python"])
+    return False
+
+
 def install_engine(py: Path, args) -> bool:
     """Install the llama-cpp-python inference engine. Returns True on success."""
     if args.engine == "skip":
@@ -269,7 +388,11 @@ def install_engine(py: Path, args) -> bool:
     if args.engine in ("auto", "local") and install_from_release_manifest(py):
         return verify_engine(py)
 
-    # 3) Local patched source tree (build)
+    # 3) Path B prebuilt community wheelhouses (JamePeng CUDA -> abetlen Vulkan -> abetlen CPU)
+    if args.engine == "auto" and install_from_wheelhouse(py, args):
+        return True
+
+    # 4) Local patched source tree (build)
     if args.engine in ("auto", "source"):
         src = find_engine_source()
         if src:
@@ -278,10 +401,9 @@ def install_engine(py: Path, args) -> bool:
             die("No llama-cpp-python source tree found (expected llama-cpp-python-src/).")
             return False
 
-    # 4) PyPI fallback (plain CPU build; lacks Serenity patches - degraded mode)
+    # 5) PyPI fallback (runtime shims in main.py/serenity_utils.py handle chat_template_kwargs + inkling2_loop)
     if args.engine in ("auto", "pypi"):
-        warn("Falling back to PyPI llama-cpp-python (CPU build, without Serenity patches).")
-        warn("For full model support, publish/fetch the patched wheel via System/engine_release.json.")
+        warn("Falling back to PyPI llama-cpp-python (CPU build; runtime Python shims active).")
         if pip_install(py, "llama-cpp-python"):
             return verify_engine(py)
 
@@ -337,7 +459,7 @@ def verify_engine(py: Path) -> bool:
 
 def seed_workspace() -> None:
     for rel in ("Logs", "History", "Models", "Users/Default", "System",
-                "cache/cuda", "cache/triton", "cache/torch_extensions", "cache/pip"):
+                ".cache/cuda", ".cache/triton", ".cache/torch_extensions", ".cache/pip"):
         (ROOT / rel).mkdir(parents=True, exist_ok=True)
 
     env_stub = ROOT / ".env"
@@ -371,11 +493,8 @@ def make_shortcuts(py: Path, args) -> None:
 def main(argv) -> int:
     args = parse_args(argv)
 
-    if not args._in_venv:
-        rc = ensure_venv(args)
-        if rc != 0:
-            return rc
-        return 0  # re-exec child already did the real work
+    if not args._in_venv and not args.no_venv and not in_venv():
+        return ensure_venv(args)
 
     if check_python() != 0:
         return 1
@@ -399,7 +518,7 @@ def main(argv) -> int:
         warn("requirements.txt missing - skipping core dependency install.")
 
     # Inference engine
-    if not args.yes and sys.stdin.isatty():
+    if not args.yes and args.engine == "auto" and sys.stdin.isatty():
         choice = input("Engine install: [A]uto [L]ocal/source [P]yPI [S]kip? (default A): ").strip().lower()
         args.engine = {"a": "auto", "l": "local", "p": "pypi", "s": "skip"}.get(choice, "auto")
     if not install_engine(py, args):
