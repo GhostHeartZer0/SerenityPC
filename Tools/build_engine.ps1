@@ -48,7 +48,7 @@ if (-not $vcvars) {
 
 $cmakeArgs = "-DGGML_CUDA=on -DGGML_CUDA_FA=ON -DGGML_CUDA_FA_ALL_QUANTS=ON -DCMAKE_CUDA_ARCHITECTURES=$archs"
 if ($cudaDir) {
-    $cmakeArgs += " -T ``"cuda=$cudaDir``""
+    $cmakeArgs += " -T `"cuda=$cudaDir`""
     $env:CUDA_PATH = $cudaDir
     $env:CUDA_HOME = $cudaDir
 }

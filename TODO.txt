@@ -155,3 +155,7 @@ also tryna free up space, analyze codebase for old & outdated content, inferior 
 - [ ] Git commit decision: EnvM tree dirty (True Autonomy patches); SPC tree dirty (Edit-A + True Autonomy). Commit with EXPLICIT paths only when Chris approves (ledger F-9/F-15/F-17).
 - [ ] Lvl 2 subagent file-access failure this session (harness could not extract repo contents) — investigate subagent wiring/retention gates (ties to F-4, "Nahida's garden" F-21, subagent-wiring priority in Note_to_Cecilia).
 - [ ] F-21: re-run tool-turn-cap sweep over wider scope (launcher/harness config/agentic loop) before building on either hypothesis.
+
+- [ ] Finish S2S advertised-name + subagent routing (`PERSONA_ADVERTISED_NAMES` / `persona_name` wire handling).
+- [x] Decide llama backend distribution path: Path B (community prebuilt wheelhouses: JamePeng CUDA / abetlen Vulkan / CPU + runtime `patch_llama_chat_template_kwargs` & `inkling2_loop` `#32755` shims).
+- [x] Commit + push post-audit fixes, Path B + shims across all 4 repos (`Environment M`, `SerenityPC`, `SerenityPC Local Legacy`, `SerenityDev`).

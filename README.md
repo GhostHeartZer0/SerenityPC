@@ -17,6 +17,7 @@ run.bat
 2. Installs `requirements.txt`.
 3. Installs the inference engine (`llama-cpp-python`) in priority order:
    local wheel (`dist/`, `wheels/`) → pinned release wheel (`System/engine_release.json`)
+   → prebuilt community wheelhouses (`JamePeng` CUDA / `abetlen` Vulkan / `abetlen` CPU)
    → local patched source (`llama-cpp-python-src/`) → PyPI CPU fallback.
 4. Seeds folders (`.env` stub, `System/subagents.json`, `Models/`, `Logs/`, ...).
 
@@ -48,11 +49,14 @@ Nothing else is required — the app starts cleanly with an empty `Models/` dire
 ## Engine distribution note
 
 The git repo intentionally does **not** carry prebuilt wheels or the patched
-`llama-cpp-python` source (both are gitignored). To give every downloader the fully
-patched engine (chat-template kwargs + Inkling2 offload support), publish the wheel as a
-GitHub Release asset and point `System/engine_release.json` (copy from
-`System/engine_release.example.json`) at it. Without it, setup falls back to the plain
-PyPI CPU engine — the app runs, but Serenity-specific model features are degraded.
+`llama-cpp-python` source (both are gitignored). By default, `setup.py` uses **Path B**
+(prebuilt community wheelhouses: `JamePeng/llama-cpp-python` CUDA releases when a CUDA
+toolkit is detected, `abetlen/llama-cpp-python` Vulkan releases for GPU without CUDA,
+and `abetlen` CPU wheels) paired with runtime Python shims in `main.py` and
+`System/serenity_utils.py` (`patch_llama_chat_template_kwargs` and `inkling2_loop`
+Issue `#32755` looped-core pinning / `-ub 32` guard). `System/engine_release.json`
+(copy from `System/engine_release.example.json`) remains available as an optional
+pinned-wheel override.
 
 ## Layout
 

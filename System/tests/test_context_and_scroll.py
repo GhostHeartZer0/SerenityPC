@@ -253,5 +253,102 @@ class TestContextAndScroll(unittest.TestCase):
                     dummy, [{"role": "user", "content": "hi"}], {"max_tokens": 512}, tier="transcendent", level=6
                 )
 
+    def test_unstarted_guarded_stream_releases_lock_on_close_and_gc(self):
+        import threading
+        from main import ChatbotApp
+        dummy = type("DummyApp", (), {})()
+        dummy._inference_lock = threading.RLock()
+        dummy._inference_gate = lambda: dummy._inference_lock
+        dummy._open_guarded_chat_stream_inner = lambda *a, **k: (dummy._wrap_inference_stream(iter([{"choices": [{"delta": {"content": "ok"}}]}])), [])
+        dummy._wrap_inference_stream = lambda it: ChatbotApp._wrap_inference_stream(dummy, it)
+        errs = []
+
+        # Case 1: worker opens stream, drops it without ever calling next()
+        def _drop_unstarted():
+            try:
+                stream, _ = ChatbotApp._open_guarded_chat_stream(dummy, [{"role": "user", "content": "hi"}], {}, tier="low", level=1)
+                del stream
+            except BaseException as exc:
+                errs.append(exc)
+
+        t1 = threading.Thread(target=_drop_unstarted)
+        t1.start()
+        t1.join(timeout=2.0)
+        self.assertEqual(errs, [])
+        self.assertTrue(dummy._inference_lock.acquire(timeout=0.5))
+        dummy._inference_lock.release()
+
+        # Case 2: worker opens stream, explicitly calls close() without calling next()
+        def _close_unstarted():
+            try:
+                stream, _ = ChatbotApp._open_guarded_chat_stream(dummy, [{"role": "user", "content": "hi"}], {}, tier="low", level=1)
+                stream.close()
+            except BaseException as exc:
+                errs.append(exc)
+
+        t2 = threading.Thread(target=_close_unstarted)
+        t2.start()
+        t2.join(timeout=2.0)
+        self.assertEqual(errs, [])
+        self.assertTrue(dummy._inference_lock.acquire(timeout=0.5))
+        dummy._inference_lock.release()
+
+    def test_inkling2_loop_pinning_and_ubatch_guard(self):
+        from main import ChatbotApp
+        # 24-block inkling2_loop: core = [6..17] (12 blocks); 12 GPU expert layers -> pin 6..17, offload 0..5 & 18..23
+        overrides = ChatbotApp._build_partial_moe_exps_override(24, 12, loop_start=6, loop_end=18)
+        self.assertEqual(overrides, [r"blk\.(0|1|2|3|4|5|18|19|20|21|22|23)\.ffn_.*_exps=CPU"])
+
+        meta = {"architecture": "inkling2_loop", "block_count": 24, "loop_start": 6, "loop_end": 18}
+        # Core pinned on GPU -> keep n_ubatch=512
+        self.assertEqual(ChatbotApp._apply_inkling2_loop_ubatch_guard(meta, overrides, 25, 512), 512)
+        # Core hits CPU via exps=CPU, partial overlap, or n_layers < total_blocks -> clamp to 32
+        self.assertEqual(ChatbotApp._apply_inkling2_loop_ubatch_guard(meta, ["exps=CPU"], 25, 512), 32)
+        self.assertEqual(ChatbotApp._apply_inkling2_loop_ubatch_guard(meta, [r"blk\.(6|7)\.ffn_.*_exps=CPU"], 25, 512), 32)
+        self.assertEqual(ChatbotApp._apply_inkling2_loop_ubatch_guard(meta, overrides, 12, 512), 32)
+
+    def test_patch_llama_chat_template_kwargs_shim(self):
+        import types, sys
+        from System.serenity_utils import patch_llama_chat_template_kwargs
+        captured = {}
+
+        def _handler(**kw):
+            captured.update(kw)
+            return {"choices": [{"message": {"content": "ok"}}]}
+
+        class _LegacyLlama:
+            def __init__(self):
+                self.chat_format = "chat_template.default"
+                self._chat_handlers = {"chat_template.default": _handler}
+
+            def create_chat_completion(self, messages, **kwargs):
+                return self._chat_handlers[self.chat_format](messages=messages, **kwargs)
+
+        fake_mod = types.ModuleType("llama_cpp")
+        fake_mod.Llama = _LegacyLlama
+        fake_fmt = types.ModuleType("llama_cpp.llama_chat_format")
+        fake_fmt.get_chat_completion_handler = lambda fmt: _handler
+        fake_mod.llama_chat_format = fake_fmt
+
+        orig_mod = sys.modules.get("llama_cpp")
+        orig_fmt = sys.modules.get("llama_cpp.llama_chat_format")
+        try:
+            sys.modules["llama_cpp"] = fake_mod
+            sys.modules["llama_cpp.llama_chat_format"] = fake_fmt
+            patch_llama_chat_template_kwargs()
+            inst = _LegacyLlama()
+            inst.create_chat_completion([{"role": "user", "content": "hi"}], chat_template_kwargs={"enable_thinking": False, "reasoning_effort": "off"})
+            self.assertEqual(captured.get("enable_thinking"), False)
+            self.assertEqual(captured.get("reasoning_effort"), "off")
+        finally:
+            if orig_mod is not None:
+                sys.modules["llama_cpp"] = orig_mod
+            else:
+                sys.modules.pop("llama_cpp", None)
+            if orig_fmt is not None:
+                sys.modules["llama_cpp.llama_chat_format"] = orig_fmt
+            else:
+                sys.modules.pop("llama_cpp.llama_chat_format", None)
+
 if __name__ == "__main__":
     unittest.main()
