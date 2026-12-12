@@ -1,0 +1,419 @@
+"""
+Tests for chained tool calling, anti-hesitation continuation recovery,
+cache-hit loop breaking, thought-separation safety, balanced inline PTC parsing,
+and research-role chained tool execution.
+"""
+
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+if os.path.isfile(os.path.join(ROOT, "System", "autonomy_core.py")):
+    from System.autonomy_core import AccessTier, TokenBudgetConfig
+    from System.autonomous_research_loop import AutonomousResearchOrchestrator
+    HAS_AUTONOMY_CORE = True
+else:
+    AccessTier = None
+    TokenBudgetConfig = None
+    AutonomousResearchOrchestrator = None
+    HAS_AUTONOMY_CORE = False
+from System.tool_registry import GemmaToolRegistry
+from main import ChatbotApp
+
+
+def _make_mock_app(config=None):
+    app = MagicMock(spec=ChatbotApp)
+    app.config = config if config is not None else {}
+    app.active_persona_level = 3
+    app.model_path = "qwen3-coder.gguf"
+    app.stop_process = MagicMock()
+    app.stop_process.is_set.return_value = False
+    app.process_queue = MagicMock()
+    app.script_dir = ROOT
+    tr = GemmaToolRegistry(app)
+    app.tool_registry = tr
+    app._run_tool_loop = lambda *a, **kw: ChatbotApp._run_tool_loop(app, *a, **kw)
+    return app, tr
+
+
+class TestChainedToolCalling(unittest.TestCase):
+    def test_three_step_sequential_tool_chain_list_prompt(self):
+        app, tr = _make_mock_app()
+        seen_prompts = []
+
+        def fake_infer(msgs, params):
+            seen_prompts.append(msgs)
+            step = len(seen_prompts)
+            if step == 1:
+                return 'read_file(path="alpha.py")'
+            if step == 2:
+                return 'research_knowledge_search(query="Relativization barrier")' if HAS_AUTONOMY_CORE else 'read_file(path="beta.py")'
+            return "Verified alpha.py against Relativization barrier: complete."
+
+        app._run_blocking_inference = fake_infer
+        first_resp = 'list_directory(path="System")'
+        init_msgs = [
+            {"role": "system", "content": "System"},
+            {"role": "user", "content": "Inspect System and check barrier."},
+        ]
+
+        with patch.object(
+            tr,
+            "execute",
+            side_effect=[
+                "alpha.py",
+                "def solve(): return 1",
+                "Baker-Gill-Solovay (1975) relativization barrier",
+            ],
+        ) as mock_exec:
+            res = ChatbotApp._run_tool_loop(
+                app,
+                first_resp,
+                init_msgs,
+                {},
+                tool_cache={},
+                original_query="Inspect System and check barrier.",
+            )
+
+        self.assertEqual(mock_exec.call_count, 3)
+        self.assertEqual(res, "Verified alpha.py against Relativization barrier: complete.")
+        # Step 1 follow-up should encourage chaining, not premature single-shot completion
+        follow1 = seen_prompts[0][-1]["content"]
+        self.assertIn("emit the next tool call immediately", follow1)
+        self.assertNotIn("Deliver the final response now based on these results", follow1)
+
+    def test_batch_plus_sequential_followup_str_prompt(self):
+        app, tr = _make_mock_app()
+        seen_prompts = []
+
+        def fake_infer(msgs, params):
+            seen_prompts.append(msgs)
+            if len(seen_prompts) == 1:
+                return 'read_file(path="notes.md")'
+            return "Batch and follow-up complete."
+
+        app._run_blocking_inference = fake_infer
+        first_resp = 'list_directory(path="docs")\nget_system_stats()'
+
+        with patch.object(
+            tr,
+            "execute",
+            side_effect=["notes.md", '{"cpu": "12%"}', "Docs body"],
+        ) as mock_exec:
+            res = ChatbotApp._run_tool_loop(
+                app,
+                first_resp,
+                "Read docs and check stats",
+                {},
+                tool_cache={},
+                original_query="Read docs and check stats",
+            )
+
+        self.assertEqual(mock_exec.call_count, 3)
+        self.assertEqual(res, "Batch and follow-up complete.")
+        # Non-Gemma string follow-up retains Python stubs so chained calls continue seamlessly
+        self.assertIn("[TOOL EXECUTION]", seen_prompts[0][0]["content"])
+        self.assertIn("def read_file", seen_prompts[0][0]["content"])
+
+    def test_mid_chain_hesitation_recovery_and_bound(self):
+        app, tr = _make_mock_app({"max_tool_hesitation_nudges": 2})
+        calls = {"n": 0}
+
+        def fake_infer(msgs, params):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return "I see foo.py in the listing. Next I will read foo.py. Would you like me to proceed?"
+            if calls["n"] == 2:
+                return 'read_file(path="foo.py")'
+            return "Finished reading foo.py: contains helper()."
+
+        app._run_blocking_inference = fake_infer
+        with patch.object(tr, "execute", side_effect=["foo.py", "def helper(): pass"]) as mock_exec:
+            res = ChatbotApp._run_tool_loop(
+                app,
+                'list_directory(path="src")',
+                [{"role": "user", "content": "Inspect src/foo.py"}],
+                {},
+                tool_cache={},
+            )
+
+        self.assertEqual(mock_exec.call_count, 2)
+        self.assertEqual(calls["n"], 3)
+        self.assertEqual(res, "Finished reading foo.py: contains helper().")
+
+        # Bounded cap: if model keeps hesitating indefinitely, stops after max_tool_hesitation_nudges=1
+        app2, tr2 = _make_mock_app({"max_tool_hesitation_nudges": 1})
+        nudge_calls = {"n": 0}
+
+        def always_hesitate(msgs, params):
+            nudge_calls["n"] += 1
+            return "Shall I continue inspecting the file?"
+
+        app2._run_blocking_inference = always_hesitate
+        with patch.object(tr2, "execute", return_value="foo.py"):
+            res2 = ChatbotApp._run_tool_loop(
+                app2,
+                'list_directory(path="src")',
+                [{"role": "user", "content": "Check src"}],
+                {},
+                tool_cache={},
+            )
+
+        self.assertLessEqual(nudge_calls["n"], 3)  # bounded hesitation nudge cap
+        self.assertEqual(res2, "Shall I continue inspecting the file?")
+
+    def test_thought_isolation_prevents_false_hesitation(self):
+        think_only_defer = "<think>Let me check foo.py next.</think>\nFinal verified answer: 42."
+        inkling_defer = "<|content_thinking|>Next I'll inspect bar.py<|content_text|>All done and verified."
+        visible_defer = "<think>Analyzing...</think>\nNext, I'll check foo.py. Should I proceed?"
+
+        self.assertFalse(ChatbotApp._looks_like_tool_hesitation(think_only_defer))
+        self.assertFalse(ChatbotApp._looks_like_tool_hesitation(inkling_defer))
+        self.assertTrue(ChatbotApp._looks_like_tool_hesitation(visible_defer))
+
+    def test_cached_repeat_loop_breaker(self):
+        app, tr = _make_mock_app()
+        infer_count = {"n": 0}
+
+        def looping_infer(msgs, params):
+            infer_count["n"] += 1
+            if "Do NOT emit any tool calls" in str(msgs):
+                return "Synthesized answer after loop break."
+            return 'read_file(path="same.txt")'
+
+        app._run_blocking_inference = looping_infer
+        with patch.object(tr, "execute", return_value="file body") as mock_exec:
+            res = ChatbotApp._run_tool_loop(
+                app,
+                'read_file(path="same.txt")',
+                [{"role": "user", "content": "Read same.txt"}],
+                {},
+                tool_cache={},
+            )
+
+        self.assertEqual(mock_exec.call_count, 1)
+        self.assertLessEqual(infer_count["n"], 4)
+        self.assertEqual(res, "Synthesized answer after loop break.")
+
+    def test_balanced_inline_ptc_nested_parens_and_multiline(self):
+        _, tr = _make_mock_app()
+        first_fn = "lean4_verify" if HAS_AUTONOMY_CORE else "read_file"
+        first_arg_k = "lean_code" if HAS_AUTONOMY_CORE else "path"
+        text = (
+            'Checking proof now:\n'
+            f'{first_fn}({first_arg_k}="theorem t (n : Nat) : n = n := rfl")\n'
+            'Then writing helper:\n'
+            'write_file(path="src/a.py", content="def f(x):\\n    return (x + 1)")\n'
+        )
+        calls = tr.parse_tool_calls(text)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0][0], first_fn)
+        self.assertEqual(calls[0][1][first_arg_k], "theorem t (n : Nat) : n = n := rfl")
+        self.assertEqual(calls[1][0], "write_file")
+        self.assertEqual(calls[1][1]["path"], "src/a.py")
+        self.assertIn("return (x + 1)", calls[1][1]["content"])
+
+    @unittest.skipUnless(HAS_AUTONOMY_CORE, "System.autonomy_core not present in this repo")
+    def test_research_orchestrator_call_role_chained_tools_and_tier_gate(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            tmp_path = Path(tmpdir)
+            app, tr = _make_mock_app()
+
+            # 1) READ_ONLY blocks lean4_verify cleanly while permitting research_knowledge_search
+            seen_prompts_ro = []
+
+            def fake_llm_ro(sys_p, user_p, gkw):
+                seen_prompts_ro.append((sys_p, user_p))
+                if len(seen_prompts_ro) == 1:
+                    return 'research_knowledge_search(query="AC0 parity")\nlean4_verify(lean_code="theorem x : True := trivial")', 40
+                return "PASS: Grounded claim under Tier 0.", 20
+
+            orch_ro = AutonomousResearchOrchestrator(
+                app=app,
+                llm_generate_fn=fake_llm_ro,
+                db_path=str(tmp_path / "state_ro.db"),
+                knowledge_db_path=str(tmp_path / "kb_ro.db"),
+                max_access_tier=AccessTier.READ_ONLY,
+            )
+            with patch.object(tr, "execute", return_value="Furst-Saxe-Sipser parity bound") as mock_exec_ro:
+                out_ro, _, tok_ro = orch_ro._call_role("auditor", "Investigate parity", cycle_num=1)
+
+            self.assertEqual(mock_exec_ro.call_count, 1)
+            self.assertEqual(mock_exec_ro.call_args[0][0], "research_knowledge_search")
+            self.assertIn("[TOOL BLOCKED: `lean4_verify`", seen_prompts_ro[1][1])
+            self.assertEqual(out_ro, "PASS: Grounded claim under Tier 0.")
+            self.assertEqual(tok_ro, 60)
+
+            # 2) VERIFIED_COMPUTE chains research_knowledge_search -> lean4_verify -> final output
+            seen_prompts_vc = []
+
+            def fake_llm_vc(sys_p, user_p, gkw):
+                seen_prompts_vc.append((sys_p, user_p))
+                step = len(seen_prompts_vc)
+                if step == 1:
+                    return 'research_knowledge_search(query="Nat commutativity")', 25
+                if step == 2:
+                    return 'lean4_verify(lean_code="theorem add_zero_eq (n : Nat) : n + 0 = n := rfl")', 30
+                return "PASS: Verified theorem add_zero_eq cleanly.", 20
+
+            orch_vc = AutonomousResearchOrchestrator(
+                app=app,
+                llm_generate_fn=fake_llm_vc,
+                db_path=str(tmp_path / "state_vc.db"),
+                knowledge_db_path=str(tmp_path / "kb_vc.db"),
+                max_access_tier=AccessTier.VERIFIED_COMPUTE,
+                budget=TokenBudgetConfig(max_tokens_per_cycle=5000),
+            )
+            with patch.object(
+                tr,
+                "execute",
+                side_effect=["Mathlib Nat.add_zero", "VERIFIED (0 errors)"],
+            ) as mock_exec_vc:
+                out_vc, _, tok_vc = orch_vc._call_role("prover", "Prove n + 0 = n", cycle_num=2)
+
+            self.assertEqual(mock_exec_vc.call_count, 2)
+            self.assertEqual(mock_exec_vc.call_args_list[0][0][0], "research_knowledge_search")
+            self.assertEqual(mock_exec_vc.call_args_list[1][0][0], "lean4_verify")
+            self.assertEqual(out_vc, "PASS: Verified theorem add_zero_eq cleanly.")
+            self.assertEqual(tok_vc, 75)
+
+
+class TestToolRegistryAndOrchestrationSync(unittest.TestCase):
+    def test_colon_prefixed_tool_calls_and_multi_call(self):
+        from System.tool_registry import GemmaToolRegistry
+        single = ':read_file:{"path":"System/pqc_crypto.py"}'
+        parsed_single = GemmaToolRegistry.parse_tool_calls_static(single)
+        self.assertEqual(parsed_single, [("read_file", {"path": "System/pqc_crypto.py"})])
+
+        multi = (
+            'Reading the file now:: :read_file:{"path":"C:\\\\SerenityPC\\\\System\\\\pqc_crypto.py"} '
+            ':list_directory:{"path":"C:\\\\SerenityPC\\\\System"} '
+            ':read_file:{"path":"C:\\\\SerenityPC\\\\System\\\\signal_ledger.md"}'
+        )
+        parsed_multi = GemmaToolRegistry.parse_tool_calls_static(multi)
+        self.assertEqual(len(parsed_multi), 3)
+        self.assertEqual(parsed_multi[0][0], "read_file")
+        self.assertEqual(parsed_multi[1][0], "list_directory")
+        self.assertEqual(parsed_multi[2][0], "read_file")
+
+    def test_pair_serenity_peer_aliases_deaddrop_and_errors(self):
+        import json
+        import tempfile
+        from System.tool_registry import GemmaToolRegistry
+
+        app = MagicMock()
+        app.config = {}
+        tr = GemmaToolRegistry(app)
+        tr.courier = MagicMock()
+        tr.courier.mailbox.identity = {
+            "peer_id": "self_peer",
+            "display_name": "Self",
+            "fingerprint": "fp123",
+            "app_edition": "SerenityPC-Main",
+            "ed25519_pub": "aa" * 32,
+            "x25519_pub": "bb" * 32,
+        }
+        tr.courier.mailbox.list_peers.return_value = [{"peer_id": "p1"}]
+        tr.courier.mailbox.register_peer_from_invite.return_value = {"peer_id": "p2"}
+        tr.courier.mailbox.set_peer_dead_drop.return_value = True
+
+        with tempfile.TemporaryDirectory() as tmpd:
+            dd_dir = os.path.join(tmpd, "drop_zone")
+            with patch("System.serenity_mail_courier.CrossStateP2PTransport.discover_wan_endpoint", return_value="1.2.3.4:8443"), \
+                 patch("System.serenity_mail_courier.CrossStateP2PTransport.generate_invite_code", return_value="INVITE_OK"):
+                res_gen = json.loads(tr.execute("pair_serenity_peer", {"action": "generate", "dead_drop_path": dd_dir}))
+            self.assertEqual(res_gen["status"], "invite_generated")
+            self.assertTrue(os.path.isdir(dd_dir))
+
+            res_dd = json.loads(tr.execute("pair_serenity_peer", {"action": "set_dead_drop", "peer_id": "p1", "dead_drop_path": dd_dir}))
+            self.assertEqual(res_dd["status"], "dead_drop_updated")
+            tr.courier.mailbox.set_peer_dead_drop.assert_called_once_with("p1", dd_dir)
+
+        res_acc = json.loads(tr.execute("pair_serenity_peer", {"action": "accept", "invite_code": "CODE"}))
+        self.assertEqual(res_acc["status"], "peer_paired")
+
+        res_list = json.loads(tr.execute("pair_serenity_peer", {"action": "list"}))
+        self.assertEqual(res_list["status"], "ok")
+        self.assertEqual(res_list["count"], 1)
+
+        res_err = json.loads(tr.execute("pair_serenity_peer", {"action": "bogus_action"}))
+        self.assertEqual(res_err["status"], "error")
+        self.assertIn("Unrecognized action", res_err["error"])
+
+    def test_s2s_enforcement_and_outbox_statuses(self):
+        import json
+        from System.tool_registry import GemmaToolRegistry
+
+        app = MagicMock()
+        app.config = {}
+        app.messages = [{"role": "user", "content": "hi"}]
+        tr = GemmaToolRegistry(app)
+        tr.courier = MagicMock()
+        tr.courier.dispatch_s2s_packet.return_value = {"status": "sent", "channel": "s2s"}
+        tr.courier.mailbox.list_outbox.return_value = [{"id": 1, "status": "queued_offline"}]
+
+        res_msg = json.loads(tr.execute("send_peer_message", {"peer_id": "p1", "message": "hello"}))
+        res_mail = json.loads(tr.execute("send_peer_mail", {"peer_id": "p1", "body": "mail body"}))
+        res_share = json.loads(tr.execute("share_chat_with_peer", {"peer_id": "p1"}))
+        self.assertEqual(res_msg["channel"], "s2s")
+        self.assertEqual(res_mail["channel"], "s2s")
+        self.assertEqual(res_share["channel"], "s2s")
+        self.assertEqual(tr.courier.dispatch_s2s_packet.call_count, 3)
+
+        res_out = json.loads(tr.execute("check_serenity_mailbox", {"folder": "outbox", "sync_deaddrop": False}))
+        self.assertEqual(res_out["folder"], "outbox")
+        tr.courier.mailbox.list_outbox.assert_called_once_with(("pending", "queued_offline", "failed"))
+
+    def test_delegate_subtask_no_positional_arg_and_stop_merge_all_tiers(self):
+        from System.tool_registry import GemmaToolRegistry
+        from System.orchestration_manager import OrchestrationManager, _SubagentThoughtDemux
+
+        app = MagicMock()
+        app.config = {}
+        app.active_persona_level = 6
+        app.current_model_tier = "high"
+        app.stop_strings_config = {"high": "<|im_end|>,<eos>", "quick": "<eos>"}
+        app._get_inference_params = MagicMock(return_value={"temperature": 0.4})
+        app.orchestration_manager = MagicMock()
+        app.orchestration_manager.run_subagent.return_value = {"output": "ok"}
+
+        tr = GemmaToolRegistry(app)
+        out = tr.execute("delegate_subtask", {"subagent_level": 2, "task_description": "Check"})
+        self.assertIn("ok", out)
+        app._get_inference_params.assert_called_once_with()
+
+        seen_params = []
+        def fake_infer(msgs, params, stream_callback=None):
+            seen_params.append(params)
+            if stream_callback:
+                stream_callback("<think>reasoning</think>final")
+            return "<think>reasoning</think>final"
+
+        app._run_blocking_inference = fake_infer
+        app._is_qwen4_model = MagicMock(return_value=False)
+        mgr = OrchestrationManager(app)
+        for lvl in (1, 2, 3, 4, 5, 6):
+            _, ans = mgr._invoke_subagent_llm(
+                lvl, f"sub_{lvl}", "sys", "Task: Verify tier stop merge", None, lambda *a, **kw: None, lambda *a: None
+            )
+            self.assertEqual(ans, "final")
+            self.assertTrue(seen_params[-1].get("stop"), f"Empty stop for lvl {lvl}")
+
+        emitted = []
+        dm = _SubagentThoughtDemux(emitted.append, activity_label="Lvl 2: Inspect auth")
+        dm.feed("<think>secret</think>done")
+        dm.finish()
+        self.assertNotIn("[Reasoning internally...]", emitted)
+        self.assertTrue(any("Lvl 2: Inspect auth" in c for c in emitted))
+        self.assertTrue(any("done" in c for c in emitted))
+
+
+if __name__ == "__main__":
+    unittest.main()

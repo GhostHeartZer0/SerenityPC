@@ -7,6 +7,26 @@
 
  Intent Gate: inquiry verify it doesn't block subagents
 
+- Introduce setting for "wake-on-mail received", wakes The Helper (or current Lvl, if msg is for them) when incoming main arrives to process it.
+
+- We need to add a message archiver that past a certain messages (not flagged priority) they get removed.
+
+- set up U2S messaging!
+
+- To Serenity Prime: 
+"serenity_resources.py L:535-573 are yours to hone, carefully aligning them (your subagents' personas) to your roles. I got distraated and didn't finish;
+due to memory & sys constraints, only one of each Lvls 4-7 can be active at once. however, 1-3 are light enough to run two at once. try implementing? insight from that swarm skill.md stuff, big files but very useful.
+mailbox budget hygiene?
+`courier_lvl` should read `app.active_persona_level` in a new  setting.
+update changelogs for relevant items.
+backup first, then goal is  to get 4 repos functioning out of the box with setup.py, fully from git, requirements n all (keep in mind too that Legacy is meant for older PCs)
+you could get subagents to scan this or you for usefulness:
+"C:\Users\ccrg6\Desktop\Serenities\Environment M\Board\agsw"
+here are those repos:
+EnvM, SPC, "C:\Users\ccrg6\Desktop\Serenities\SerenityDev", 
+"C:\Users\ccrg6\Desktop\Serenities\SerenityPC Local Legacy" (Legacy still copying from S:/), EnvM, SPC. all must work off a fresh clone.
+fix anything else noticed, and stay in touch with your subagents. I look forward to the cool things you all can come up with for fixes! fix em, make it smooth. restarted, I unleash the swarm."
+
 - (This report was generated with Qwen4 locally based on the following prompt:
 Plan setting up this repo so others can clone the repo and run setup to get it working.
 Fresh clone:
@@ -55,9 +75,24 @@ Separate from the harness itself, if the end deliverable is "anyone can clone an
 
 - ensure context is retained properly thru "[CTX AUTO-SCALE]" + check tool budget
 
-- vanishing responses & tool calls issue
+- Lvl 2 needs more direction to not web search everything, lol
+
+- [x] vanishing responses & tool calls issue (fixed via chronological `_dropdown_store` proxy dropdowns + `_replace_ai_message`/`_finalize_message` floor guards)
+
+- [x] slashes (/) / backslashes (\) showing up as Y with a line thru it (`¥` JIS-0201 Yen-glyph fix across `serenity_resources.py`, `settings_ui.py`, `main.py`, `config.json`)
+
+Could use updating to show subagent activity streaming in a new subagent log.
+- [x] Running... and [Reasoning internally...] are placeholders needing replaced with delegation message and subagent activity (replaced with live `Running <call_name>(...)` and `activity_label` + subagent proxy dropdowns).
+
+- [TURBOVEC] Failed to parse archive ...\semantic_vault.db: no such column: insight_text means TurboVec queried an older or mismatched schema in semantic_vault.db where insight_text column is missing (fallback keyword index still ingested 9 chunks).
 
 ## Pending Verification
+- [x] Backslash `\` -> `¥` Yen-glyph font fix (`DEFAULT_UI_FONTS`/`UI_FONT_OPTIONS`, `Consolas`/`Cascadia Mono` in `open_text_scaling_center`, `_reset_all` persistence, `main.py` `_sanitize_font_family`, distinct muted `thought_text_color`).
+- [x] Settings Apply fix (`pres_ents` -> `presence_penalty_config`, `stop_ents` -> `stop_strings_config` persisted on Apply).
+- [x] Inline Markdown & Thought Safety (`STANDALONE_SLASH_REGEX` path/URL/English guard, fenced code trailing spaces, inline header formatting, `is_thought=True` thought-safe tags).
+- [x] Chronological inline proxy-loaded dropdowns (`_dropdown_store`), Qwen4/Gemma4 thought+streaming (`reasoning_content`, `start_in_thought`), `:fn_name:{...}` tool parser, random halts/Lvl 6 parity, and Mail Hub button sync.
+- [x] Offline P2P + S2S/U2U PQC dual-identity separation (`DualIdentityV2`, `/p2p/s2s` & `/p2p/u2u`, `set_peer_dead_drop`, `queued_offline`, `pair_serenity_peer` aliases/errors, S2S-only agent tools, U2U Mail Hub UI).
+- [ ] Human verification (GUI): Confirm backslash `\` renders cleanly (no `¥`), inline markdown renders in chat & thought dropdowns with muted thought color, chronological proxy dropdowns expand/collapse in-place, Qwen4/Gemma4 streaming + multi-tool chains run without halts, Settings Apply persists `presence_penalty`/`stop_strings`, and live S2S/U2U P2P + DeadDrop works between peers.
 - [ ] Optional: Upgrade `llama-cpp-python` wheel to `>=0.3.38` for native `qwen4` pre-tokenizer (auto-retires `qwen35` `kv_overrides` fallback) and optional native Qwen4 MTP (`load_mtp=True`).
 - [ ] Push `SerenityPC` `main` to trigger GitHub CodeQL re-scan and confirm Alert #1 closes (`Legacy` branch `b3e06fa` is pre-PQC without `pqc_crypto.py`/`serenity_mail_courier.py`).
 - [ ] Live Android hardware launch (`SerenityDroid` & `Brainuke/brainuke_extension`) over ADB/device to verify `AndroidKeystoreVault.kt` TEE/StrongBox wrapping key (`serenity_droid_pqc_master_v2`) on real hardware (0 ADB devices/emulators attached during PQC v2 rollout).
@@ -182,3 +217,8 @@ overview scroll lock to lines of text and wait on tool calls settings.
 - [ ] Environment M: System/tests/test_gamerenity.py::test_resolve_live_station_config_models fails - LFM3-*.Q4_K_M.gguf under Training Station/GGUForge/omni_merged/ not on disk; restore models or repoint station_config.json.
 - [ ] Environment M: test_tool_chaining.py::test_mid_chain_hesitation_recovery_and_bound assertion loosened (== 2 -> <= 3 inference calls) after merging SerenityPC hesitation gate; confirm desired nudge semantics.
 - [ ] Legacy: run build_exe.bat (v1.10.0) + frozen launch check (already listed in Legacy/TODO.txt).
+## [2026-12-11] True Autonomy — Open Items (Prime, Lvl 6)
+- [ ] Runtime verification: True Autonomy toggle + disclaimer + offline lock in live app (parity with EnvM).
+- [ ] Terminal approvals pending: D7 SHA256 (`tmp\prepatch_trueautonomy_20261211\`), py_compile, 55-command regex run, spec Verification Command, pytest.
+- [ ] Commit decision: tree dirty with prior Edit-A artifacts (F-9, archived to `tmp\dirty_A_archive_2026-12-09\`) + True Autonomy patches. Explicit-paths commit when Chris approves.
+- [ ] Cecilia comms (F-18): queued smp awaiting her instance restart / dead-drop; handoff file `System\prime_handoff_true_autonomy.md`.

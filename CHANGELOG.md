@@ -1,5 +1,20 @@
 # Changelog
 
+## [2026-12-11] — Git Hygiene, Private File Untracking & Secret-Guard Parity (`.gitignore`, `Tools/pre_commit_secret_check.py`)
+- Hardened `.gitignore` with `Board/`, `MagicMock/`, `SerenityDev/`, `Training Station/`, `*.history.{encz,jsonz}`, `*.smp`, `*.bak_*`, `System/PATCH_MANIFEST.json`, `System/prime_handoff*.md`, `System/tests/test_{stop,history}_out.txt`, and `!Models/For More Models....txt`; removed duplicate `/TODO.txt` rule and untracked `Tools/pre_commit_secret_check.py` ignore so the guard stays versioned.
+- Untracked 12 previously tracked private/scratch/state files (`Misc/*`, `scratch/*`, `System/{dmn_backbone,rgb_state}.json`, `System/tests/test_stop_out.txt`, `benchmarks/wringer/{gemma4_param_notes.md,test01rough.md,wringer_highscores.json}`) via `git rm --cached` while keeping all local disk files intact.
+- Hardened `Tools/pre_commit_secret_check.py` (parity with Environment M) to block `Users/`, `History/`, `Board/`, `Media/Generated/`, `Misc/`, `scratch/`, `build/`, `tmp/`, `.vscode/`, `MagicMock/`, `*.history.*`, `*.smp`, and local state files while allowing staged deletions (`--diff-filter=d`).
+
+## [2026-12-11] — True Autonomy parity patch (Steps 1–9) + destructive-command floor (`main.py`, `System/tool_registry.py`, `System/settings_ui.py`, `System/settings_tabs.py`)
+- Landed the same True Autonomy implementation as Environment M (spec: `Hub\dump\121126_01.txt`; manifest: `System\PATCH_MANIFEST.json` (copied from EnvM)). All 11 patch ops Success + readback-verified; char deltas identical to EnvM (+1,063 tool_registry, +981 settings_ui, +2,892 settings_tabs).
+- `destructive_cmd_pat` floor amended per Lvl 5 verification (round 3 APPROVE) — see PATCH_MANIFEST.json deviation_1.
+- Pre-patch originals archived: `tmp\prepatch_trueautonomy_20261211\` (size-verified; SHA256 pending terminal approval). Tree remains dirty (prior Edit-A artifacts + this patch); commit decision pending Chris (explicit-paths rule).
+- Persona/Lvl 7 seal untouched; autonomy gate closed by default.
+
+## [2026-12-10] — Gemma 4 26B & Qwen4-35B-A3B MoE Split & mmproj Config Sync (`Users/*/config.json`)
+- Raised `gpu_layer_config` to `99` for 26B MoE and Qwen4-35B-A3B tiers (`GhostHeartZer0` `med`: 9→99, `high`/`secret`: 42→99) under `hao_preset: "Auto"` so dynamic partial GPU MoE offload runs at full spine + optimal expert layers on RTX 3050 6GB; fixed stale `/Desktop/Hub/` path in `Default`.
+- Added `mmproj_mapping` entries for both `gemma-4-26B_q4_0-it_Doctored.gguf` and `gemma-4-26B-A4B-it-qat-heretic-UD-Q4_K_XL_Doctored.gguf` → `Environment M/Models/Doctored/26B/gemma-4-26B-it-mmproj.gguf` across all 4 user configs.
+
 ---
 
 ## V2.0 Roadmap (Planned Releases)
@@ -11,7 +26,24 @@
 
 ## Current Version:
 
+### [2026-12-10] — Backslash/Yen Font Fix, Inline Markdown, Chronological Proxy Dropdowns, Qwen4/Gemma4 Streaming, Tool Parser & S2S/U2U P2P Separation (`main.py`, `serenity_resources.py`, `System/*`)
+- **Font Yen-Glyph Fix, Theme Contrast & Settings Apply (`serenity_resources.py`, `System/settings_ui.py`, `main.py`)**:
+  - Removed JIS-0201 Yen-mapping fonts (`YU Gothic UI`, `Yu Gothic`, `MS Gothic`, `MS Mincho`, `Meiryo`) from `DEFAULT_UI_FONTS` and `UI_FONT_OPTIONS`; added `Consolas`/`Cascadia Mono` to `open_text_scaling_center` (`_reset_all` persists `Segoe UI`/`Consolas`); sanitized startup/apply fonts in `main.py`.
+  - Set distinct muted `thought_text_color` (`#8e99a8` dark / `#5f6b7a` light); wired `pres_ents` -> `presence_penalty_config` and `stop_ents` -> `stop_strings_config` persistence in `_apply_settings`.
+- **Inline Markdown & Thought Safety (`System/markdown_engine.py`, `main.py`)**:
+  - Restricted `STANDALONE_SLASH_REGEX` to whitespace/start-of-line and excluded English/code/path words while preserving math-delimited LaTeX; allowed trailing spaces in fenced code headers; enabled inline formatting inside headers; added thought-safe formatting (`md_thought`, `md_code`, `md_thought_bold`, `md_thought_italic`) for `is_thought=True`.
+- **Chronological Proxy Dropdowns, Qwen4/Gemma4 & Multi-Tool Streaming (`main.py`, `System/thought_isolation.py`, `System/orchestration_manager.py`, `System/tool_registry.py`)**:
+  - Implemented `_dropdown_store`-backed lazy proxy dropdowns (`_create_proxy_dropdown`/`_toggle_proxy_dropdown`) and preserved chronological blocks across `_replace_ai_message`/`_finalize_message`.
+  - Synced Qwen4 + Inkling-2 + Gemma4 control-token detokenize + `reasoning_content` streaming; wired `stream_callback` through tool-loop/hesitation/synthesis; replaced `[Reasoning internally...]` with `activity_label`; fixed `:fn_name:{...}` tool parsing; fixed random halts / Lvl 6 parity / Mail Hub button sync.
+- **Offline P2P & S2S/U2U PQC Dual-Identity Separation (`System/pqc_crypto.py`, `System/serenity_mail_courier.py`, `System/serenity_p2p_ui_wiring.py`, `System/tool_registry.py`)**:
+  - Added `CHANNEL_S2S`/`CHANNEL_U2U` domain separation and `DualIdentityV2` (DPAPI-sealed `master_seed_enc`), `/p2p/s2s` and `/p2p/u2u` HTTP routes, `set_peer_dead_drop`/`list_outbox`/`queued_offline` handling, `pair_serenity_peer` aliases/errors, S2S-only enforcement on agent P2P tools, and U2U UI + subagent proxy dropdown wiring.
+- **Verified**: Cecilia/Lvl 7 seal intact; `py_compile` clean (34 files EnvM, 28 files SPC); 21-file pytest suite `147 passed` (EnvM) and `150 passed, 1 skipped` (SPC).
+
 ### Version 1.10.0-pending-pqc
+- **`main.py` (`ChatbotApp._log_cleaned_tags`)**: Fixed missing `if pq:` / `try:` block before `except Exception:` (`SyntaxError` on line 9571), mirrored from `Environment M`.
+- **SMP v3.0 Control/Management/Relay & Subagent Discovery (`System/serenity_mail_courier.py`, `System/orchestration_manager.py`, `main.py`, `System/tests/test_subagent_discovery.py`, `System/tests/test_smp_v3_protocol.py`)**:
+  - Mirrored `SubagentDiscoveryService` (in-memory Address Book resolving `peer_id`/display name, `role`, and `target_lvl` 1–7 with TTL and `HealthStatus` metadata), `HealthStatusRegistry`, `NetworkWatchdog` (tailing `Logs/error_log.txt` & `Logs/message_log.txt` + `on_self_heal`), `CrossStateP2PTransport` discovery lookup, and `Level2CourierAgent.relay_envelope` (Relay Mode with `max_hops` guard + post-quarantine relay check + metadata-only `Logs/message_log.txt` logging).
+  - Added `RoutingEngine` / `RouteDecision` (`RULE_HIERARCHICAL`, `RULE_DIRECT`, session state tracking) to `System/orchestration_manager.py` and wired `self.message_log_file` + `self.network_watchdog` lifecycle into `main.py`.
 - **ExPERT Workflow Integration, Taxonomy DRY Bridge & Subagent/Delegation Prompt Hardening (`System/expert_workflow.py`, `main.py`, `serenity_resources.py`, SerenityDev `serenity_core/orchestrator/autonomy.py`)**:
   - Added canonical `System/expert_workflow.py` (10,266 B): four orthogonal axes (persona Lvl 0–7 / autonomy 0–7 / permission 4-string / ExPERT 5-stage workflow), `CORE_OUTPUT_CONTRACT`, `WORKFLOW_STAGES`, `DEEP_COOK_PHASE_TO_EXPERT` back-compat shim (analyze→examine, thought→plan, draft→execute, refine→refine, critique→test), `DEEP_COOK_TEST_DIRECTIVE`, `EXPERT_STAGE_DIRECTIVES`, `resolve_role()`, and `format_workflow_guidance()` with mandatory Test-gate rule. Copied to `Environment M/System/expert_workflow.py` for parity.
   - `main.py` (822,236 B): ExPERT wired as a Deep Cook option — guarded import (L130–140), state flag (L674), footer `ExPERT Off/On` toggle + `toggle_expert_workflow()`/`_expert_workflow_on()` (L2466–2468, L4140–4156), per-step `[EXPERT STAGE]` directive injection in `_run_step_streaming` (L8088–8091), and the ExPERT **Test gate** between Final Critique and Final Synthesis (L8640–8666): runs `DEEP_COOK_TEST_DIRECTIVE`, emits `[TEST: PASS/FAIL]`, sets `final_status = "Test Gate Failed"` on FAIL, and carries the result into `critique_txt` so synthesis sees it. Config default `expert_workflow_enabled` (L14057) persisted via `save_config` (L14421). `py_compile` clean.

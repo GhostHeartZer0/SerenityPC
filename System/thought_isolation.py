@@ -37,6 +37,7 @@ _CONTROL_TAG_RES = [
     re.compile(pat, re.IGNORECASE | re.DOTALL)
     for pat in (
         r"</?\|thought\|>",
+        r"</?\|think\|>",
         r"<\|channel\|?>\s*(?:thought|text|final|assistant|analysis|reasoning)?",
         r"<channel\|>\s*(?:thought|text|final|assistant|analysis|reasoning)?",
         r"</?channel\|?>",
@@ -49,15 +50,18 @@ _CONTROL_TAG_RES = [
         r"<bos>", r"<eos>",
         r"\[/DRAFT\]", r"\[/thinking\]", r"\[/thought\]", r"\[/reasoning\]",
         r"\[DRAFT\]", r"\[thinking\]", r"\[thought\]", r"\[reasoning\]",
+        r"<\|message_model\|>", r"<\|content_thinking\|>", r"<\|content_text\|>",
+        r"<\|end_message\|>", r"<\|content_model_end_sampling\|>",
         r"[\u27e6\u27e7⟦⟧]",
     )
 ]
 
 _THOUGHT_BLOCK_RE = re.compile(
     r'(?s)(?:'
-    r'<(?:think|thought|\|thought\|)>(.*?)(?:</(?:think|thought|\|thought\|)>|$)'
+    r'<(?:think|thought|\|think\||\|thought\|)>(.*?)(?:</(?:think|thought|\|think\||\|thought\|)>|$)'
     r'|(?:<\|channel\|?>|<channel\|>)\s*(?:thought|analysis|reasoning)(.*?)(?:<\|channel\|?>\s*(?:final|text|assistant)|<channel\|>|</channel\|?>|$)'
     r'|\[(?:thinking|thought|reasoning)\](.*?)(?:\[/(?:thinking|thought|reasoning)\]|$)'
+    r'|(?:<\|message_model\|>[^<]*)?<\|content_thinking\|>(.*?)(?:<\|end_message\|>(?:\s*<\|message_model\|>)?<\|content_text\|>|<\|content_text\|>|<\|end_message\|>|$)'
     r')',
     re.IGNORECASE,
 )
@@ -101,9 +105,17 @@ class ThoughtIsolation:
         t_cleaned = self.strip_control_tags(thought_stream or "")
         r_cleaned = (raw_response or "").strip()
 
-        # Handle pre-opened thought channel (e.g. Qwen4 prompt ending with <think>)
-        _pre_close_m = re.search(r'</(?:think|thought|\|thought\|)>', r_cleaned, re.IGNORECASE)
-        if _pre_close_m and not re.search(r'<(?:think|thought|\|thought\|)>', r_cleaned[:_pre_close_m.start()], re.IGNORECASE):
+        # Handle pre-opened thought channel (e.g. Qwen4 <think>, Gemma-4 <|channel>thought, Inkling-2 <|content_thinking|>)
+        _pre_close_m = re.search(
+            r'</(?:think|thought|\|think\||\|thought\|)>|<channel\|>|(?:<\|end_message\|>\s*)?(?:<\|message_model\|>)?<\|content_text\|>',
+            r_cleaned,
+            re.IGNORECASE,
+        )
+        if _pre_close_m and not re.search(
+            r'<(?:think|thought|\|think\||\|thought\|)>|<\|channel\|?>\s*(?:thought|analysis|reasoning)|<\|content_thinking\|>',
+            r_cleaned[:_pre_close_m.start()],
+            re.IGNORECASE,
+        ):
             pre_thought = self.strip_control_tags(r_cleaned[:_pre_close_m.start()].strip())
             if pre_thought:
                 t_cleaned = f"{t_cleaned}\n{pre_thought}".strip() if t_cleaned else pre_thought
