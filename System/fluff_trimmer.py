@@ -170,17 +170,28 @@ class StyleTransplanter:
             if not is_pinned:
                 if any(pat.match(line) for pat in _FILLER_LINE_PATTERNS):
                     continue
+                indent_len = len(line) - len(line.lstrip(" \t"))
+                indent = line[:indent_len]
+                body = line[indent_len:]
                 for pat in _FILLER_PREFIX_PATTERNS:
-                    line = pat.sub("", line).lstrip()
+                    new_body = pat.sub("", body)
+                    if new_body != body:
+                        body = new_body.lstrip(" \t")
                 for pat in _FILLER_SUFFIX_PATTERNS:
-                    line = pat.sub("", line).rstrip()
-            if line.strip() or (kept_lines and kept_lines[-1] != ""):
-                kept_lines.append(line.strip())
+                    body = pat.sub("", body).rstrip()
+                line = (indent + body) if body.strip() else ""
+            if line.strip():
+                kept_lines.append(line.rstrip())
+            elif kept_lines and kept_lines[-1] != "":
+                kept_lines.append("")
 
-        out = "\n".join(kept_lines).strip()
+        while kept_lines and kept_lines[-1] == "":
+            kept_lines.pop()
+
+        out = "\n".join(kept_lines)
         if not pinned_lower:
             for pat in _FILLER_SUFFIX_PATTERNS:
-                out = pat.sub("", out).strip()
+                out = pat.sub("", out).rstrip()
 
         for idx, block in enumerate(preserved):
             out = out.replace(f"__SERENITY_CODE_TOKEN_{idx}__", block)

@@ -1,0 +1,138 @@
+{
+	"backtraceGraph" : 
+	{
+		"commands" : 
+		[
+			"install"
+		],
+		"files" : 
+		[
+			"vendor/llama.cpp/ggml/CMakeLists.txt"
+		],
+		"nodes" : 
+		[
+			{
+				"file" : 0
+			},
+			{
+				"command" : 0,
+				"file" : 0,
+				"line" : 350,
+				"parent" : 0
+			},
+			{
+				"command" : 0,
+				"file" : 0,
+				"line" : 351,
+				"parent" : 0
+			},
+			{
+				"command" : 0,
+				"file" : 0,
+				"line" : 415,
+				"parent" : 0
+			}
+		]
+	},
+	"codemodelVersion" : 
+	{
+		"major" : 2,
+		"minor" : 11
+	},
+	"installers" : 
+	[
+		{
+			"backtrace" : 1,
+			"component" : "Unspecified",
+			"destination" : "lib",
+			"paths" : 
+			[
+				"vendor/llama.cpp/ggml/src/Debug/ggml.lib"
+			],
+			"targetId" : "ggml::@0330b3df5fef7ab8cd13",
+			"targetIndex" : 5,
+			"targetIsImportLibrary" : true,
+			"type" : "target"
+		},
+		{
+			"backtrace" : 1,
+			"component" : "Unspecified",
+			"destination" : "bin",
+			"paths" : 
+			[
+				"bin/Debug/ggml.dll"
+			],
+			"targetId" : "ggml::@0330b3df5fef7ab8cd13",
+			"targetIndex" : 5,
+			"type" : "target"
+		},
+		{
+			"backtrace" : 1,
+			"component" : "Unspecified",
+			"destination" : "include",
+			"paths" : 
+			[
+				"vendor/llama.cpp/ggml/include/ggml.h",
+				"vendor/llama.cpp/ggml/include/ggml-cpu.h",
+				"vendor/llama.cpp/ggml/include/ggml-alloc.h",
+				"vendor/llama.cpp/ggml/include/ggml-backend.h",
+				"vendor/llama.cpp/ggml/include/ggml-blas.h",
+				"vendor/llama.cpp/ggml/include/ggml-cann.h",
+				"vendor/llama.cpp/ggml/include/ggml-cpp.h",
+				"vendor/llama.cpp/ggml/include/ggml-cuda.h",
+				"vendor/llama.cpp/ggml/include/ggml-opt.h",
+				"vendor/llama.cpp/ggml/include/ggml-metal.h",
+				"vendor/llama.cpp/ggml/include/ggml-rpc.h",
+				"vendor/llama.cpp/ggml/include/ggml-virtgpu.h",
+				"vendor/llama.cpp/ggml/include/ggml-sycl.h",
+				"vendor/llama.cpp/ggml/include/ggml-vulkan.h",
+				"vendor/llama.cpp/ggml/include/ggml-webgpu.h",
+				"vendor/llama.cpp/ggml/include/ggml-zendnn.h",
+				"vendor/llama.cpp/ggml/include/ggml-openvino.h",
+				"vendor/llama.cpp/ggml/include/gguf.h"
+			],
+			"type" : "file"
+		},
+		{
+			"backtrace" : 2,
+			"component" : "Unspecified",
+			"destination" : "lib",
+			"paths" : 
+			[
+				"vendor/llama.cpp/ggml/src/Debug/ggml-base.lib"
+			],
+			"targetId" : "ggml-base::@0330b3df5fef7ab8cd13",
+			"targetIndex" : 6,
+			"targetIsImportLibrary" : true,
+			"type" : "target"
+		},
+		{
+			"backtrace" : 2,
+			"component" : "Unspecified",
+			"destination" : "bin",
+			"paths" : 
+			[
+				"bin/Debug/ggml-base.dll"
+			],
+			"targetId" : "ggml-base::@0330b3df5fef7ab8cd13",
+			"targetIndex" : 6,
+			"type" : "target"
+		},
+		{
+			"backtrace" : 3,
+			"component" : "Unspecified",
+			"destination" : "lib/cmake/ggml",
+			"paths" : 
+			[
+				"C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/ggml/ggml-config.cmake",
+				"C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/ggml/ggml-config-version.cmake"
+			],
+			"type" : "file"
+		}
+	],
+	"paths" : 
+	{
+		"build" : "vendor/llama.cpp/ggml",
+		"source" : "vendor/llama.cpp/ggml"
+	}
+}

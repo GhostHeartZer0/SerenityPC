@@ -1,4 +1,11 @@
 # CODENAME W A I A
+- [x] Backslash `\` -> `¥` Yen-glyph font fix (`DEFAULT_UI_FONTS`/`UI_FONT_OPTIONS`, `Consolas`/`Cascadia Mono` in `open_text_scaling_center`, `_reset_all` persistence, `EnvM` `config.json` -> `Segoe UI`/`Consolas`, `main.py` `_sanitize_font_family`, distinct muted `thought_text_color`).
+- [x] Settings Apply fix (`pres_ents` -> `presence_penalty_config`, `stop_ents` -> `stop_strings_config` persisted on Apply).
+- [x] Inline Markdown & Thought Safety (`STANDALONE_SLASH_REGEX` path/URL/English guard, fenced code trailing spaces, inline header formatting, `is_thought=True` thought-safe tags, `inline_markdown: true`).
+- [x] Chronological inline proxy-loaded dropdowns (`_dropdown_store`), swallowed chat/tool-call fix, Qwen4/Gemma4 thought+streaming (`reasoning_content`, `start_in_thought`), `:fn_name:{...}` tool parser, random halts/Lvl 6 parity, and `[Reasoning internally...]` -> `activity_label`.
+- [x] Offline P2P + S2S/U2U PQC dual-identity separation (`DualIdentityV2`, `/p2p/s2s` & `/p2p/u2u`, `set_peer_dead_drop`, `queued_offline`, `pair_serenity_peer` aliases/errors, S2S-only agent tools, U2U Mail Hub UI).
+- [ ] Human verification (GUI): Confirm backslash `\` renders cleanly (no `¥`), inline markdown renders in chat & thought dropdowns with muted thought color, chronological proxy dropdowns expand/collapse in-place, Qwen4/Gemma4 streaming + multi-tool chains run without halts, Settings Apply persists `presence_penalty`/`stop_strings`, and live S2S/U2U P2P + DeadDrop works between peers.
+- [ ] Optional: Upgrade `llama-cpp-python` wheel to `>=0.3.38` for native `qwen4` pre-tokenizer (auto-retires `qwen35` `kv_overrides` fallback) and optional native Qwen4 MTP (`load_mtp=True`).
 - [ ] Push `SerenityPC` `main` to trigger GitHub CodeQL re-scan and confirm Alert #1 closes (`Legacy` branch `b3e06fa` is pre-PQC without `pqc_crypto.py`/`serenity_mail_courier.py`).
 - [ ] Add & sync to main SerenityPC graph lines for telemetry that appear behind the text and can be toggled.
 - [ ] Re-run `wsp_autodoctor_probe.py --tags Cecilia 26B` (baseline/eval) and `wsp_loop_wringer.py` / `Wringer.py` to verify `H1` pass + thought separation with `enable_thinking=True` and `--max-tokens 2048`.
@@ -138,3 +145,13 @@ also tryna free up space, analyze codebase for old & outdated content, inferior 
 - [ ] Thought/answer separation in `wsp_autodoctor_probe.py` is suspect (`tok=0+N` across all `Cecilia`/`26B` probes, leaving `thought_tokens`/`replan_hits` blind); requires user approval before editing (Rule 2), checked against official Gemma 4 chat template docs.
 - [ ] Router L23 experiment for `Cecilia` (exclude or cap): pending user approval (`A2` non-monotonic across scales: passes at `0.156`/`0.284`/`0.750`, loops at `0.516`/`0.938`; L23 `rel_frob` nearly scale-invariant `0.035–0.043` because 3-sigma tanh clip doesn't scale).
 - [ ] `Cecilia` finalized at `scale=0.156` next to an unstable `A2` band (fragile).
+
+## Backburner
+- [ ] Pair Environment M <-> SerenityPC (or local loopback peer) using real `mailbox.identity` public keys on distinct local ports (e.g. `8006` / `8007`) for live encrypted P2P send -> receive -> decrypt.
+## [2026-12-11] True Autonomy — Open Items (Prime, Lvl 6)
+- [ ] Runtime verification: Settings → Additional → "True Autonomy" toggle + disclaimer modal + offline lock behavior in the live app (EnvM & SPC).
+- [ ] Terminal approvals pending: D7 SHA256 hashes (`tmp\prepatch_trueautonomy_20261211\`), py_compile ×8 files, 55-command regex empirical run (`tmp\regex_test_trueautonomy.py`), spec Verification Command, pytest suites (baseline 147 EnvM / 150 SPC).
+- [ ] Cecilia↔Prime comms (F-18): endpoint 127.0.0.1:8007 actively refused; 2 .smp queued in `Users\GhostHeartZer0\Mailbox\Outbox` (packets 09ffad79 courier + eddf311d mail w/ ledger attachment), retrying on schedule. Fix = interface restart of her instance OR dead-drop path config OR file handoff (`System\prime_handoff_true_autonomy.md`).
+- [ ] Git commit decision: EnvM tree dirty (True Autonomy patches); SPC tree dirty (Edit-A + True Autonomy). Commit with EXPLICIT paths only when Chris approves (ledger F-9/F-15/F-17).
+- [ ] Lvl 2 subagent file-access failure this session (harness could not extract repo contents) — investigate subagent wiring/retention gates (ties to F-4, "Nahida's garden" F-21, subagent-wiring priority in Note_to_Cecilia).
+- [ ] F-21: re-run tool-turn-cap sweep over wider scope (launcher/harness config/agentic loop) before building on either hypothesis.

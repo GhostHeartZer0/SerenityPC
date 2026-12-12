@@ -418,6 +418,18 @@ class TestVaultAndCourierPQCMigration(unittest.TestCase):
             vm = VaultManager(history_dir=os.path.join(tmp, "History"), state_dir=sys_dir)
             self.assertEqual(vm.get_env_storage_key(env_path=env_path), "raw-secret")
 
+    def test_b64u_strict_and_http_nonce_replay(self):
+        from System.pqc_crypto import IdentityPrivateV2, sign_http_request_v2, verify_http_request_v2
+        with self.assertRaises(ValueError):
+            b64u_decode("abc+def/ghi=")
+
+        priv = IdentityPrivateV2.generate()
+        pub = priv.public_identity()
+        hdrs = sign_http_request_v2(priv, "POST", "/mcp", b'{"ok":true}')
+        self.assertTrue(verify_http_request_v2(pub, hdrs, "POST", "/mcp", b'{"ok":true}'))
+        # Replayed nonce must be rejected
+        self.assertFalse(verify_http_request_v2(pub, hdrs, "POST", "/mcp", b'{"ok":true}'))
+
 
 if __name__ == "__main__":
     unittest.main()

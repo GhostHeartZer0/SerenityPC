@@ -15,8 +15,15 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from System.autonomy_core import AccessTier, TokenBudgetConfig
-from System.autonomous_research_loop import AutonomousResearchOrchestrator
+if os.path.isfile(os.path.join(ROOT, "System", "autonomy_core.py")):
+    from System.autonomy_core import AccessTier, TokenBudgetConfig
+    from System.autonomous_research_loop import AutonomousResearchOrchestrator
+    HAS_AUTONOMY_CORE = True
+else:
+    AccessTier = None
+    TokenBudgetConfig = None
+    AutonomousResearchOrchestrator = None
+    HAS_AUTONOMY_CORE = False
 from System.tool_registry import GemmaToolRegistry
 from main import ChatbotApp
 
@@ -47,7 +54,7 @@ class TestChainedToolCalling(unittest.TestCase):
             if step == 1:
                 return 'read_file(path="alpha.py")'
             if step == 2:
-                return 'research_knowledge_search(query="Relativization barrier")'
+                return 'research_knowledge_search(query="Relativization barrier")' if HAS_AUTONOMY_CORE else 'read_file(path="beta.py")'
             return "Verified alpha.py against Relativization barrier: complete."
 
         app._run_blocking_inference = fake_infer
@@ -197,20 +204,23 @@ class TestChainedToolCalling(unittest.TestCase):
 
     def test_balanced_inline_ptc_nested_parens_and_multiline(self):
         _, tr = _make_mock_app()
+        first_fn = "lean4_verify" if HAS_AUTONOMY_CORE else "read_file"
+        first_arg_k = "lean_code" if HAS_AUTONOMY_CORE else "path"
         text = (
             'Checking proof now:\n'
-            'lean4_verify(lean_code="theorem t (n : Nat) : n = n := rfl")\n'
+            f'{first_fn}({first_arg_k}="theorem t (n : Nat) : n = n := rfl")\n'
             'Then writing helper:\n'
             'write_file(path="src/a.py", content="def f(x):\\n    return (x + 1)")\n'
         )
         calls = tr.parse_tool_calls(text)
         self.assertEqual(len(calls), 2)
-        self.assertEqual(calls[0][0], "lean4_verify")
-        self.assertEqual(calls[0][1]["lean_code"], "theorem t (n : Nat) : n = n := rfl")
+        self.assertEqual(calls[0][0], first_fn)
+        self.assertEqual(calls[0][1][first_arg_k], "theorem t (n : Nat) : n = n := rfl")
         self.assertEqual(calls[1][0], "write_file")
         self.assertEqual(calls[1][1]["path"], "src/a.py")
         self.assertIn("return (x + 1)", calls[1][1]["content"])
 
+    @unittest.skipUnless(HAS_AUTONOMY_CORE, "System.autonomy_core not present in this repo")
     def test_research_orchestrator_call_role_chained_tools_and_tier_gate(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
             tmp_path = Path(tmpdir)
@@ -273,6 +283,255 @@ class TestChainedToolCalling(unittest.TestCase):
             self.assertEqual(mock_exec_vc.call_args_list[1][0][0], "lean4_verify")
             self.assertEqual(out_vc, "PASS: Verified theorem add_zero_eq cleanly.")
             self.assertEqual(tok_vc, 75)
+
+
+class TestToolRegistryAndOrchestrationSync(unittest.TestCase):
+    def test_colon_prefixed_tool_calls_and_multi_call(self):
+        from System.tool_registry import GemmaToolRegistry
+        single = ':read_file:{"path":"System/pqc_crypto.py"}'
+        parsed_single = GemmaToolRegistry.parse_tool_calls_static(single)
+        self.assertEqual(parsed_single, [("read_file", {"path": "System/pqc_crypto.py"})])
+
+        multi = (
+            'Reading the file now:: :read_file:{"path":"C:\\\\SerenityPC\\\\System\\\\pqc_crypto.py"} '
+            ':list_directory:{"path":"C:\\\\SerenityPC\\\\System"} '
+            ':read_file:{"path":"C:\\\\SerenityPC\\\\System\\\\signal_ledger.md"}'
+        )
+        parsed_multi = GemmaToolRegistry.parse_tool_calls_static(multi)
+        self.assertEqual(len(parsed_multi), 3)
+        self.assertEqual(parsed_multi[0][0], "read_file")
+        self.assertEqual(parsed_multi[1][0], "list_directory")
+        self.assertEqual(parsed_multi[2][0], "read_file")
+
+    def test_pair_serenity_peer_aliases_deaddrop_and_errors(self):
+        import json
+        import tempfile
+        from System.tool_registry import GemmaToolRegistry
+
+        app = MagicMock()
+        app.config = {}
+        tr = GemmaToolRegistry(app)
+        tr.courier = MagicMock()
+        tr.courier.mailbox.identity = {
+            "peer_id": "self_peer",
+            "display_name": "Self",
+            "fingerprint": "fp123",
+            "app_edition": "SerenityPC-Main",
+            "ed25519_pub": "aa" * 32,
+            "x25519_pub": "bb" * 32,
+        }
+        tr.courier.mailbox.list_peers.return_value = [{"peer_id": "p1"}]
+        tr.courier.mailbox.register_peer_from_invite.return_value = {"peer_id": "p2"}
+        tr.courier.mailbox.set_peer_dead_drop.return_value = True
+
+        with tempfile.TemporaryDirectory() as tmpd:
+            dd_dir = os.path.join(tmpd, "drop_zone")
+            with patch("System.serenity_mail_courier.CrossStateP2PTransport.discover_wan_endpoint", return_value="1.2.3.4:8443"), \
+                 patch("System.serenity_mail_courier.CrossStateP2PTransport.generate_invite_code", return_value="INVITE_OK"):
+                res_gen = json.loads(tr.execute("pair_serenity_peer", {"action": "generate", "dead_drop_path": dd_dir}))
+            self.assertEqual(res_gen["status"], "invite_generated")
+            self.assertTrue(os.path.isdir(dd_dir))
+
+            res_dd = json.loads(tr.execute("pair_serenity_peer", {"action": "set_dead_drop", "peer_id": "p1", "dead_drop_path": dd_dir}))
+            self.assertEqual(res_dd["status"], "dead_drop_updated")
+            tr.courier.mailbox.set_peer_dead_drop.assert_called_once_with("p1", dd_dir)
+
+        res_acc = json.loads(tr.execute("pair_serenity_peer", {"action": "accept", "invite_code": "CODE"}))
+        self.assertEqual(res_acc["status"], "peer_paired")
+
+        res_list = json.loads(tr.execute("pair_serenity_peer", {"action": "list"}))
+        self.assertEqual(res_list["status"], "ok")
+        self.assertEqual(res_list["count"], 1)
+
+        res_err = json.loads(tr.execute("pair_serenity_peer", {"action": "bogus_action"}))
+        self.assertEqual(res_err["status"], "error")
+        self.assertIn("Unrecognized action", res_err["error"])
+
+    def test_s2s_enforcement_and_outbox_statuses(self):
+        import json
+        from System.tool_registry import GemmaToolRegistry
+
+        app = MagicMock()
+        app.config = {}
+        app.messages = [{"role": "user", "content": "hi"}]
+        tr = GemmaToolRegistry(app)
+        tr.courier = MagicMock()
+        tr.courier.dispatch_s2s_packet.return_value = {"status": "sent", "channel": "s2s"}
+        tr.courier.mailbox.list_outbox.return_value = [{"id": 1, "status": "queued_offline"}]
+
+        res_msg = json.loads(tr.execute("send_peer_message", {"peer_id": "p1", "message": "hello"}))
+        res_mail = json.loads(tr.execute("send_peer_mail", {"peer_id": "p1", "body": "mail body"}))
+        res_share = json.loads(tr.execute("share_chat_with_peer", {"peer_id": "p1"}))
+        self.assertEqual(res_msg["channel"], "s2s")
+        self.assertEqual(res_mail["channel"], "s2s")
+        self.assertEqual(res_share["channel"], "s2s")
+        self.assertEqual(tr.courier.dispatch_s2s_packet.call_count, 3)
+
+        res_out = json.loads(tr.execute("check_serenity_mailbox", {"folder": "outbox", "sync_deaddrop": False}))
+        self.assertEqual(res_out["folder"], "outbox")
+        tr.courier.mailbox.list_outbox.assert_called_once_with(("pending", "queued_offline", "failed"))
+
+    def test_delegate_subtask_no_positional_arg_and_stop_merge_all_tiers(self):
+        from System.tool_registry import GemmaToolRegistry
+        from System.orchestration_manager import OrchestrationManager, _SubagentThoughtDemux
+
+        app = MagicMock()
+        app.config = {}
+        app.active_persona_level = 6
+        app.current_model_tier = "high"
+        app.stop_strings_config = {"high": "<|im_end|>,<eos>", "quick": "<eos>"}
+        app._get_inference_params = MagicMock(return_value={"temperature": 0.4})
+        app.orchestration_manager = MagicMock()
+        app.orchestration_manager.run_subagent.return_value = {"output": "ok"}
+
+        tr = GemmaToolRegistry(app)
+        out = tr.execute("delegate_subtask", {"subagent_level": 2, "task_description": "Check"})
+        self.assertIn("ok", out)
+        app._get_inference_params.assert_called_once_with()
+
+        seen_params = []
+        def fake_infer(msgs, params, stream_callback=None):
+            seen_params.append(params)
+            if stream_callback:
+                stream_callback("<think>reasoning</think>final")
+            return "<think>reasoning</think>final"
+
+        app._run_blocking_inference = fake_infer
+        app._is_qwen4_model = MagicMock(return_value=False)
+        mgr = OrchestrationManager(app)
+        for lvl in (1, 2, 3, 4, 5, 6):
+            _, ans = mgr._invoke_subagent_llm(
+                lvl, f"sub_{lvl}", "sys", "Task: Verify tier stop merge", None, lambda *a, **kw: None, lambda *a: None
+            )
+            self.assertEqual(ans, "final")
+            self.assertTrue(seen_params[-1].get("stop"), f"Empty stop for lvl {lvl}")
+
+        emitted = []
+        dm = _SubagentThoughtDemux(emitted.append, activity_label="Lvl 2: Inspect auth")
+        dm.feed("<think>secret</think>done")
+        dm.finish()
+        self.assertNotIn("[Reasoning internally...]", emitted)
+        self.assertTrue(any("Lvl 2: Inspect auth" in c for c in emitted))
+        self.assertTrue(any("done" in c for c in emitted))
+
+    def test_native_tool_declarations_and_stop_hygiene(self):
+        import json
+        from types import SimpleNamespace
+
+        qwen4_m = SimpleNamespace(
+            chat_handler=None,
+            chat_format="chat_template.default",
+            _chat_handlers={"chat_template.default": object()},
+            metadata={"tokenizer.chat_template": "{%- if tools -%}{{ render_tools(tools) }}{%- endif -%}"},
+        )
+        gemma4_m = SimpleNamespace(
+            chat_handler=None,
+            chat_format="chat_template.default",
+            _chat_handlers={"chat_template.default": object()},
+            metadata={"tokenizer.chat_template": "{%- if tools -%}{{ format_function_declaration(tool) }}{%- endif -%}"},
+        )
+        mm_m = SimpleNamespace(
+            chat_handler=object(),
+            metadata={"tokenizer.chat_template": "{%- if tools -%}x{%- endif -%}"},
+        )
+        plain_m = SimpleNamespace(
+            chat_handler=None,
+            metadata={"tokenizer.chat_template": "{% for m in messages %}{{ m.content }}{% endfor %}"},
+        )
+        self.assertTrue(ChatbotApp._supports_native_tool_declarations(qwen4_m))
+        self.assertTrue(ChatbotApp._supports_native_tool_declarations(gemma4_m))
+        self.assertFalse(ChatbotApp._supports_native_tool_declarations(mm_m))
+        self.assertFalse(ChatbotApp._supports_native_tool_declarations(plain_m))
+
+        # Verify System/params.json does not contain plain role labels that halt mid-thought
+        with open(os.path.join(ROOT, "System", "params.json"), "r", encoding="utf-8") as pf:
+            pjson = json.load(pf)
+        self.assertNotIn("You:", pjson.get("stop", []))
+        self.assertNotIn("Serenity:", pjson.get("stop", []))
+
+        # Verify _get_inference_params strips </tool_call>, <tool_call|>, and </think> when thinking enabled
+        app = MagicMock(spec=ChatbotApp)
+        app.current_model_tier = "transcendent"
+        app.model_path = "Qwen4-35B-A3B.gguf"
+        app.model = qwen4_m
+        app.active_persona_level = 6
+        app.stop_strings_config = {"transcendent": "</think>, </tool_call>, <tool_call|>, <|im_end|>"}
+        app.temp_config = {"transcendent": 1.0}
+        app.top_p_config = {"transcendent": 0.95}
+        app.min_p_config = {"transcendent": 0.0}
+        app.repeat_penalty_config = {"transcendent": 1.0}
+        app.frequency_penalty_config = {"transcendent": 0.0}
+        app.presence_penalty_config = {"transcendent": 0.0}
+        app.top_k_config = {"transcendent": 20}
+        app.config = {"reasoning_strength": "high", "thinking_checkbox": True, "dynamic_params_enabled": False}
+        app._get_effective_context_size.return_value = 32768
+        app.load_params = MagicMock()
+        app.params = {}
+        app._build_chat_template_kwargs = lambda te, rs: ChatbotApp._build_chat_template_kwargs(app, te, rs)
+        app._is_qwen4_model = ChatbotApp._is_qwen4_model
+
+        inf = ChatbotApp._get_inference_params(app)
+        self.assertNotIn("</think>", inf["stop"])
+        self.assertNotIn("</tool_call>", inf["stop"])
+        self.assertNotIn("<tool_call|>", inf["stop"])
+        self.assertIn("<|im_end|>", inf["stop"])
+
+    def test_long_narration_hesitation_and_thought_planned_tool_call(self):
+        long_stall = (
+            "I will read the current state of `pqc_crypto.py` and list the directory contents.\n\n"
+            "Proceeding with file inspection:\n1. Read `pqc_crypto.py`.\n2. List `System` directory.\n\n"
+            "I am initiating these tool calls now.\n\n"
+            "Regarding your questions:\n"
+            + ("* Detailed commentary about architecture and non-main.py editing. " * 10)
+            + "\n\nExecuting reads now."
+        )
+        self.assertGreater(len(long_stall), 480)
+        self.assertTrue(ChatbotApp._is_tool_hesitation(long_stall, user_query="why'd you stop?"))
+        self.assertTrue(ChatbotApp._is_tool_hesitation("Making the calls now:", user_query="why'd you stop?"))
+        # Thought-only narration must NOT trigger false hesitation
+        gemma_think_only = "<|channel>thought\nI am initiating tool calls now. Executing reads now.\n<channel|>Verified complete: 42."
+        self.assertFalse(ChatbotApp._is_tool_hesitation(gemma_think_only, user_query="begin with Patch 1"))
+        # Empty-after-thought tool plan detection
+        self.assertTrue(ChatbotApp._thought_planned_tool_call("Let me call `read_file` on pqc_crypto.py now."))
+        self.assertFalse(ChatbotApp._thought_planned_tool_call("The user just greeted me, I will say hello."))
+
+    def test_tool_loop_propagates_native_tools_and_strips_on_cache_break(self):
+        from types import SimpleNamespace
+
+        app, tr = _make_mock_app()
+        app.model = SimpleNamespace(
+            chat_handler=None,
+            chat_format="chat_template.default",
+            _chat_handlers={"chat_template.default": object()},
+            metadata={
+                "tokenizer.chat_template": (
+                    "{%- if tools -%}{{ render_tools(tools) }}{%- endif -%}"
+                    "{%- if message.get('tool_calls') -%}tc{%- endif -%}"
+                    "{%- if role == 'tool' -%}tr{%- endif -%}"
+                )
+            },
+        )
+        seen_params = []
+
+        def fake_infer(msgs, params):
+            seen_params.append(dict(params))
+            if "Do NOT emit any tool calls" in str(msgs):
+                return "Done without tools."
+            return '<tool_call>\n<function=read_file>\n<parameter=path>\na.py\n</parameter>\n</function>\n</tool_call>'
+
+        app._run_blocking_inference = fake_infer
+        with patch.object(tr, "execute", return_value="content_a"):
+            res = ChatbotApp._run_tool_loop(
+                app,
+                '<tool_call>\n<function=read_file>\n<parameter=path>\na.py\n</parameter>\n</function>\n</tool_call>',
+                [{"role": "user", "content": "Read a.py"}],
+                {},
+                tool_cache={},
+                original_query="Read a.py",
+            )
+        self.assertEqual(res, "Done without tools.")
+        self.assertTrue(seen_params[0].get("tools"))
+        self.assertNotIn("tools", seen_params[-1])
 
 
 if __name__ == "__main__":

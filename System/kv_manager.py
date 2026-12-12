@@ -628,30 +628,57 @@ class TurboVecIndex:
         texts = []
         meta_list = []
         conn = None
+
+        try:
+            from System.pqc_crypto import unseal_column as _unseal_col
+        except Exception:
+            try:
+                from pqc_crypto import unseal_column as _unseal_col
+            except Exception:
+                _unseal_col = None
+
+        def _unseal_val(val: Any, ctx: str) -> str:
+            s = str(val or "").strip()
+            if not s:
+                return ""
+            if s.startswith(("pqc_v2:", "pqc_v1:")):
+                if _unseal_col is None:
+                    return ""
+                try:
+                    return str(_unseal_col(s, context=ctx) or "").strip()
+                except Exception:
+                    return ""
+            return s
+
         try:
             conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
             conn.row_factory = sqlite3.Row
             cur = conn.cursor()
             tables = {r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
             if "distilled_insights" in tables:
-                for row in cur.execute("SELECT insight_text, concept_family FROM distilled_insights ORDER BY timestamp DESC LIMIT 200"):
-                    txt = str(row["insight_text"] or "").strip()
-                    if len(txt) > 15:
-                        texts.append(txt)
-                        meta_list.append({
-                            "content": txt,
-                            "role": "insight",
-                            "file": db_path,
-                            "model": f_model,
-                            "level": 1,
-                            "levels": [1, 2, 3, 4, 5, 6],
-                            "persona": str(row["concept_family"] or "").strip().lower(),
-                            "encrypted": False,
-                        })
+                cols = {r[1] for r in cur.execute("PRAGMA table_info(distilled_insights)").fetchall()}
+                insight_col = "insight" if "insight" in cols else ("insight_text" if "insight_text" in cols else "")
+                if insight_col:
+                    for row in cur.execute(
+                        f"SELECT {insight_col}, concept_family FROM distilled_insights ORDER BY timestamp DESC LIMIT 200"
+                    ):
+                        txt = _unseal_val(row[insight_col], "semantic:insight")
+                        if len(txt) > 15:
+                            texts.append(txt)
+                            meta_list.append({
+                                "content": txt,
+                                "role": "insight",
+                                "file": db_path,
+                                "model": f_model,
+                                "level": 1,
+                                "levels": [1, 2, 3, 4, 5, 6],
+                                "persona": str(row["concept_family"] or "").strip().lower(),
+                                "encrypted": False,
+                            })
             if "interaction_history" in tables:
                 for row in cur.execute("SELECT user_input, final_response FROM interaction_history ORDER BY timestamp DESC LIMIT 200"):
-                    u = str(row["user_input"] or "").strip()
-                    a = str(row["final_response"] or "").strip()
+                    u = _unseal_val(row["user_input"], "semantic:user_input")
+                    a = _unseal_val(row["final_response"], "semantic:final_response")
                     combined = f"{u}\n{a}".strip()
                     if len(combined) > 20:
                         texts.append(combined)

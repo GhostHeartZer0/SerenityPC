@@ -401,7 +401,8 @@ def apply_theme_to_global(
     prompt_text = _pick("prompt_text", secondary_col)
     response_text = _pick("response_text", base_theme["chat_fg_color"])
     log_text = _pick("log_text", desaturate_color(secondary_col, sat_factor=0.65, lum_factor=0.80))
-    thought_text = _pick("thought_text", desaturate_color(response_text))
+    default_thought_text = "#8e99a8" if dark_mode else "#5f6b7a"
+    thought_text = _pick("thought_text", default_thought_text)
 
     # Distinct visual hierarchy for H1 / H2 / H3
     header_1 = _pick("header_1", primary_col)
@@ -834,7 +835,7 @@ def get_complexity_keywords():
 DEFAULT_UI_FONTS = [
     "Segoe UI", "Segoe UI Variable", "Verdana", "Arial", "Calibri",
     "Trebuchet MS", "Tahoma", "Modern Antiqua", "Comfortaa", "Quicksand",
-    "Gothic A1", "YU Gothic UI", "Cambria", "Times New Roman", "Georgia",
+    "Gothic A1", "Cambria", "Times New Roman", "Georgia",
     "Comic Sans MS", "UnifrakturMaguntia"
 ]
 

@@ -2,6 +2,7 @@
 # MTP & Drafter Model Scanner, Compatibility Matcher, and Layer Recommender for SerenityPC.
 
 import os
+import re
 import struct
 import threading
 import tkinter as tk
@@ -90,6 +91,14 @@ def is_mtp_assistant(path: str, kv: Dict[str, Any] = None) -> bool:
     f_lower = os.path.basename(path).lower()
     return any(k in f_lower for k in ["-assistant", "_assistant", "assistant-mtp", "-mtp-", "_mtp_"])
 
+_SECONDARY_SPLIT_GGUF_RE = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
+
+
+def _is_secondary_gguf_split(filename: str) -> bool:
+    m = _SECONDARY_SPLIT_GGUF_RE.search(filename or "")
+    return bool(m and int(m.group(1)) > 1)
+
+
 def scan_model_directories(scan_roots: List[str]) -> List[Dict[str, Any]]:
     """Recursively scans directories for .gguf models and extracts architecture and vocabulary."""
     discovered = []
@@ -101,7 +110,7 @@ def scan_model_directories(scan_roots: List[str]) -> List[Dict[str, Any]]:
             for f in filenames:
                 if not f.lower().endswith(".gguf"):
                     continue
-                if any(x in f.lower() for x in ["mmproj", "split", ".tmp"]):
+                if any(x in f.lower() for x in ["mmproj", "split", ".tmp"]) or _is_secondary_gguf_split(f):
                     continue
                 full_path = os.path.normpath(os.path.join(dirpath, f))
                 norm = os.path.normcase(full_path)

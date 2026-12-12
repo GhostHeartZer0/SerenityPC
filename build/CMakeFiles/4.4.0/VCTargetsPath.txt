@@ -1,0 +1,1 @@
+S:/TOOLS/VSBuildTools/MSBuild/Microsoft/VC/v170

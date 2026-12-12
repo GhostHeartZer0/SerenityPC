@@ -85,5 +85,9 @@ Technical Breakdown:
 
     print("\n=== ALL INTERVAL MARKDOWN TESTS PASSED ===")
 
+def test_markdown_engine_spans():
+    run_tests()
+
+
 if __name__ == "__main__":
     run_tests()

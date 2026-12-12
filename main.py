@@ -389,10 +389,10 @@ def _configure_mm_chat_handler(chat_handler, model_path):
         setattr(chat_handler, "CHAT_FORMAT", _INKLING_MM_CHAT_FORMAT)
 
 
-def _enable_inkling_control_detokenize(model):
-    """Preserves Inkling-2 CONTROL channel tags (<|content_thinking|>, <|content_text|>, <|end_message|>) during detokenize."""
+def _enable_control_token_detokenize(model):
+    """Preserves Inkling-2, Qwen4, and Gemma4 CONTROL/special channel tags (e.g. </think>, <tool_call>) during detokenize."""
     arch = str((getattr(model, "metadata", None) or {}).get("general.architecture", "")).lower()
-    if arch.startswith("inkling") and hasattr(type(model), "detokenize") and not getattr(model, "_inkling_detok_patched", False):
+    if (arch.startswith("inkling") or arch.startswith("qwen4") or arch.startswith("gemma4")) and hasattr(type(model), "detokenize") and not getattr(model, "_control_detok_patched", False):
         orig_detok = type(model).detokenize
         try:
             mdl_ref = weakref.ref(model)
@@ -400,13 +400,16 @@ def _enable_inkling_control_detokenize(model):
                 m = _ref()
                 if m is None:
                     raise RuntimeError("Model closed")
-                return _orig(m, tokens, prev_tokens=prev_tokens, special=special)
+                return _orig(m, tokens, prev_tokens=prev_tokens, special=True)
         except TypeError:
             _orig_bound = model.detokenize
             def _detok(tokens, prev_tokens=None, special=True, _orig=_orig_bound):
-                return _orig(tokens, prev_tokens=prev_tokens, special=special)
+                return _orig(tokens, prev_tokens=prev_tokens, special=True)
         model.detokenize = _detok
+        setattr(model, "_control_detok_patched", True)
         setattr(model, "_inkling_detok_patched", True)
+
+_enable_inkling_control_detokenize = _enable_control_token_detokenize
 
 class _ChatStreamDemux:
     """
@@ -427,16 +430,16 @@ class _ChatStreamDemux:
         re.IGNORECASE,
     )
     _TOOL_PREFIX_RE = re.compile(
-        r'(?:<\|tool_call>|<ctrl42>call:|\[TOOL_CALLS\]|<tool_call>|<function=|<\|tool>call:|'
+        r'(?:<\|tool_call>|<ctrl42>call:|\[TOOL_CALLS\]|<tool_call>|<function=|<\|tool>call:|:[a-zA-Z_][a-zA-Z0-9_]*:\s*\{|'
         r'\b(?:delegate_subtask|exact_circuit_sandbox|web_search|read_file|read_file_range|'
-        r'write_file|list_directory|organize_files|run_terminal_command)\s*\()',
+        r'write_file|patch_file|list_directory|organize_files|run_terminal_command)\s*\()',
         re.IGNORECASE,
     )
 
-    def __init__(self, process_queue):
+    def __init__(self, process_queue, start_in_thought: bool = False):
         self._pq = process_queue
         self._buf = ""
-        self._in_thought = False
+        self._in_thought = bool(start_in_thought)
         self._thought_pos = 0
         self._visible_pos = 0
         self._suppress_tool = False
@@ -464,6 +467,9 @@ class _ChatStreamDemux:
                 thought_tail = self._buf[self._thought_pos:m.start()]
                 if thought_tail and self._pq:
                     self._pq.put({"status": "thought_log_update", "content": thought_tail})
+                    self._pq.put({"status": "thought_stream", "content": thought_tail})
+                if self._pq:
+                    self._pq.put({"status": "thought_close"})
                 self._in_thought = False
                 self._buf = self._buf[m.end():].lstrip("\r\n")
                 self._thought_pos = 0
@@ -472,6 +478,7 @@ class _ChatStreamDemux:
                 delta = self._buf[self._thought_pos:]
                 if delta and self._pq:
                     self._pq.put({"status": "thought_log_update", "content": delta})
+                    self._pq.put({"status": "thought_stream", "content": delta})
                 self._thought_pos = len(self._buf)
                 return
 
@@ -495,7 +502,17 @@ class _ChatStreamDemux:
             self._visible_pos = emit_end
 
     def finish(self):
-        if self._suppress_tool or self._in_thought:
+        if self._in_thought:
+            thought_tail = self._buf[self._thought_pos:]
+            if thought_tail and self._pq:
+                self._pq.put({"status": "thought_log_update", "content": thought_tail})
+                self._pq.put({"status": "thought_stream", "content": thought_tail})
+            if self._pq:
+                self._pq.put({"status": "thought_close"})
+            self._in_thought = False
+            self._thought_pos = len(self._buf)
+            return
+        if self._suppress_tool:
             return
         if len(self._buf) > self._visible_pos and not self._TOOL_PREFIX_RE.search(self._buf[self._visible_pos:]):
             delta = self._buf[self._visible_pos:]
@@ -523,11 +540,11 @@ _REP_CODE_BLOCK_RE = re.compile(r'```[\s\S]*?```')
 _REP_XML_TOOL_RE = re.compile(r'<(?:tool_call|function_calls?)[\s\S]*?(?:<\/(?:tool_call|function_calls?)>|$)', re.IGNORECASE)
 _REP_BRACKET_TOOL_RE = re.compile(r'\[TOOL_CALLS\][\s\S]*?(?=\n\n|$)', re.IGNORECASE)
 _REP_CALL_TOOL_RE = re.compile(
-    r'(?:<ctrl42>call:|<\|tool_call>call:|<\|tool_call\|>call:|<\|tool>call:|call:|action:|<(?:channel\|)?(?:execute_tool|executetool)>)[\s\S]*?(?:<\/(?:execute_tool|executetool)>|\}|\n|$)',
+    r'(?:<ctrl42>call:|<\|tool_call>call:|<\|tool_call\|>call:|<\|tool>call:|:[a-zA-Z_][a-zA-Z0-9_]*:\s*\{|call:|action:|<(?:channel\|)?(?:execute_tool|executetool)>)[\s\S]*?(?:<\/(?:execute_tool|executetool)>|\}|\n|$)',
     re.IGNORECASE,
 )
 _REP_FN_TOOL_RE = re.compile(
-    r'\b(?:web_search|read_file|read_file_range|write_file|list_directory|organize_files|control_serenitydev|run_terminal_command|get_system_stats|control_rgb|generate_image|generate_video|send_peer_message|send_peer_mail|check_serenity_mailbox|manage_quarantine_mail|share_chat_with_peer|pair_serenity_peer|delegate_to_serenitydev|delegate_subtask|exact_circuit_sandbox)\s*\([\s\S]*?\)',
+    r'\b(?:web_search|read_file|read_file_range|write_file|patch_file|list_directory|organize_files|control_serenitydev|run_terminal_command|get_system_stats|control_rgb|generate_image|generate_video|send_peer_message|send_peer_mail|check_serenity_mailbox|manage_quarantine_mail|share_chat_with_peer|pair_serenity_peer|delegate_to_serenitydev|delegate_subtask|exact_circuit_sandbox)\s*\([\s\S]*?\)',
     re.IGNORECASE,
 )
 
@@ -686,6 +703,7 @@ class ChatbotApp:
             self.config_file = os.path.join(self.script_dir, "config.json")
         self.scratchpad_file = os.path.join(self.dirs["Logs"], "scratchpad.txt")
         self.error_log_file = os.path.join(self.dirs["Logs"], "error_log.txt")
+        self.message_log_file = os.path.join(self.dirs["Logs"], "message_log.txt")
 
         # Migrate legacy root history & user files
         self._migrate_legacy_user_files()
@@ -694,23 +712,6 @@ class ChatbotApp:
         self.fonts = {}
         for k, spec in BASE_FONT_SPECS.items():
             self.fonts[k] = tkFont.Font(**spec)
-        
-        # Apply initial text scale and font family from config
-        initial_scale = 100
-        if hasattr(self, "config") and self.config:
-            initial_scale = self.config.get("text_scale", 100)
-            ui_fam = self.config.get("ui_font", "Segoe UI")
-            mono_fam = self.config.get("mono_font", "Consolas")
-            # Resolve dynamically because font setup may be unavailable during
-            # early startup (and keeps static type checkers from rejecting it).
-            apply_font_family = getattr(self, "apply_font_family", None)
-            if callable(apply_font_family):
-                apply_font_family(ui_fam, mono_fam, persist=False)
-        # Resolve dynamically because this helper may be provided by the
-        # settings module and is not declared on ChatbotApp.
-        apply_text_scale = getattr(self, "apply_text_scale", None)
-        if callable(apply_text_scale):
-            apply_text_scale(initial_scale, persist=False)
         
         # --- State Management ---
         self.state = ThreadSafeDict({
@@ -760,7 +761,7 @@ class ChatbotApp:
             "vision_multimodal": "", "vision_multimodal_projector": ""
         }
         
-        tier_list = ["fast", "search", "low", "med", "high", "secret", "deep_cook", "vision_video", "vision_video_deep", "vision_multimodal"]
+        tier_list = ["fast", "search", "low", "med", "high", "transcendent", "secret", "deep_cook", "vision_video", "vision_video_deep", "vision_multimodal"]
         self.gpu_layer_config = {tier: -1 for tier in tier_list}
         self.context_size_config = {tier: 32768 if "vision" not in tier else 8192 for tier in tier_list}
         self.context_size_config["high"] = 262144
@@ -820,6 +821,18 @@ class ChatbotApp:
         except Exception as _cfg_e:
             print(f"[CONFIG] Initial config pre-load warning: {_cfg_e}")
 
+        # Apply initial text scale and font family after config is loaded
+        _apply_font_family = getattr(self, "apply_font_family", None)
+        if callable(_apply_font_family):
+            _apply_font_family(
+                self.config.get("ui_font", "Segoe UI"),
+                self.config.get("mono_font", "Consolas"),
+                persist=False,
+            )
+        _apply_text_scale = getattr(self, "apply_text_scale", None)
+        if callable(_apply_text_scale):
+            _apply_text_scale(self.config.get("text_scale", 100), persist=False)
+
         # Load DMN Backbone
         self._load_dmn_backbone()
         self.max_persona_level = int(self.config.get("max_persona_level", 7) or 7)
@@ -838,6 +851,7 @@ class ChatbotApp:
         self.log_window_item = None
         self.thinking_display = None
         self.hw_mode_label = None
+        self.p2p_mail_btn = None
         self.system_status_label = None
         self.persona_name_button = None
         self.live_agent_process = None
@@ -896,6 +910,7 @@ class ChatbotApp:
         self.log_update_buffer = ""
         self.thought_stream_buffer = ""
         self.agentic_stream_buffer = ""
+        self._dropdown_store: Dict[str, Dict[str, Any]] = {}
         self.last_log_dispatch = 0
         self.log_update_limit = 100 # Max messages per queue tick to prevent UI freeze
 
@@ -910,6 +925,7 @@ class ChatbotApp:
             "log_update": lambda msg: getattr(self, "_buffer_thought_log", lambda _content: None)(msg.get("content", "")),
             "thought_log_update": lambda msg: getattr(self, "_buffer_thought_log", lambda _content: None)(msg.get("content", "")),
             "thought_stream": lambda msg: getattr(self, "_buffer_thought_stream", lambda _content: None)(msg.get("content", "")),
+            "thought_close": lambda msg: getattr(self, "_handle_thought_close", lambda: None)(),
             "agentic_stream": lambda msg: getattr(self, "_buffer_agentic_stream", lambda _content: None)(msg.get("content", "")),
             "error_log_update": lambda msg: getattr(self, "_buffer_log", lambda _content, **_kw: None)(msg.get("content", ""), is_chat_template=bool(msg.get("is_chat_template", False))),
             "tool_log_update": lambda msg: self._buffer_tool_log(msg.get("content", "")),
@@ -917,6 +933,9 @@ class ChatbotApp:
             "terminal_log_update": lambda msg: getattr(self, "_buffer_terminal_log", lambda _c: None)(msg.get("content", "")),
             "thinking_status": lambda msg: self.thinking_display.update_status(msg.get("content", "Thinking...")) if self.thinking_display and self.thinking_display.winfo_exists() else None,
             "subagent_status": lambda msg: getattr(self, "_handle_subagent_status", lambda _msg: None)(msg),
+            "subagent_spawn": lambda msg: getattr(self, "_handle_subagent_spawn", lambda _msg: None)(msg),
+            "subagent_stream": lambda msg: getattr(self, "_handle_subagent_stream", lambda _msg: None)(msg),
+            "subagent_done": lambda msg: getattr(self, "_handle_subagent_done", lambda _msg: None)(msg),
             "research_lifecycle": lambda msg: getattr(self, "_handle_research_lifecycle", lambda _msg: None)(msg),
             "status_phase": lambda msg: self.thinking_display.set_phase(msg.get("phase", ""), msg.get("details", ""), msg.get("tokens", 0), msg.get("speed", 0.0), msg.get("progress_val", -1)) if self.thinking_display and self.thinking_display.winfo_exists() else None,
             "status_ttft": lambda msg: self.thinking_display.record_ttft(msg.get("ttft", 0.0)) if self.thinking_display and self.thinking_display.winfo_exists() else None,
@@ -942,6 +961,34 @@ class ChatbotApp:
             wire_serenity_app(self)
         except Exception as _p2p_e:
             print(f"[P2P] Wiring notice: {_p2p_e}")
+
+        self.network_watchdog = None
+        try:
+            from System.serenity_mail_courier import CrossStateP2PTransport, NetworkWatchdog
+            self.network_watchdog = NetworkWatchdog(
+                discovery_service=CrossStateP2PTransport.get_discovery_service(),
+                error_log_path=getattr(self, "error_log_file", ""),
+                message_log_path=getattr(self, "message_log_file", ""),
+                poll_interval=10.0,
+            )
+            self.network_watchdog.start()
+        except Exception as _wd_e:
+            print(f"[SMP-V3] Watchdog notice: {_wd_e}")
+
+        self.p2p_http_server = None
+        try:
+            from System.serenity_mail_courier import LocalP2PHttpServer
+            from System.serenity_p2p_ui_wiring import _get_courier
+            listen_port = int(self.config.get("p2p_listen_port", 8006) or 8006)
+            self.p2p_http_server = LocalP2PHttpServer(
+                courier_provider=lambda: _get_courier(self),
+                host="127.0.0.1",
+                port=listen_port,
+            )
+            if self.p2p_http_server.start():
+                print(f"[P2P-HTTP] Listening on {self.p2p_http_server.endpoint_url}")
+        except Exception as _p2p_srv_e:
+            print(f"[P2P-HTTP] Listener notice: {_p2p_srv_e}")
 
         self._setup_llama_log_capture()
         self.setup_ui()
@@ -1946,11 +1993,17 @@ class ChatbotApp:
 
         safe_msgs = msgs
         if not is_diffusion:
-            est_needed = 64 + sum(KVManager._estimate_message_tokens(m, tok_fn) for m in msgs) + reserve_tokens
+            tools_est = 0
+            if isinstance(params, dict) and params.get("tools"):
+                try:
+                    tools_est = KVManager._count_text_tokens(json.dumps(params["tools"], ensure_ascii=False), tok_fn, chars_per_tok=3)
+                except Exception:
+                    tools_est = 0
+            est_needed = 64 + tools_est + sum(KVManager._estimate_message_tokens(m, tok_fn) for m in msgs) + reserve_tokens
             if self._auto_scale_context_as_needed(est_needed, tier=t, level=lvl):
                 tok_fn = self._get_model_tokenize_fn()
             cur_ctx = self._get_loaded_model_n_ctx(t, lvl)
-            safe_msgs = KVManager.clamp_messages_to_window(msgs, cur_ctx, reserve_tokens=reserve_tokens, tokenize_fn=tok_fn)
+            safe_msgs = KVManager.clamp_messages_to_window(msgs, cur_ctx, reserve_tokens=reserve_tokens + tools_est, tokenize_fn=tok_fn)
 
         call_params = dict(params or {})
         call_params["stream"] = True
@@ -2017,7 +2070,7 @@ class ChatbotApp:
             cur_ctx = self._get_loaded_model_n_ctx(t, lvl)
         safe_prompt = KVManager.clamp_string_to_window(prompt_str, cur_ctx, reserve_tokens=reserve_tokens, tokenize_fn=tok_fn)
 
-        call_params = {k: v for k, v in dict(params or {}).items() if k != "chat_template_kwargs"}
+        call_params = {k: v for k, v in dict(params or {}).items() if k not in ("chat_template_kwargs", "tools", "tool_choice")}
         call_params["stream"] = True
 
         for attempt in range(3):
@@ -2175,11 +2228,23 @@ class ChatbotApp:
         btn_tab_hist.pack(side=tk.LEFT, padx=2)
         ToolTip(btn_tab_hist, "Search and review archived conversation histories.", app=self)
 
-        lbl_hw = tk.Label(tab_frame, text="", bg=THEME["bg_color"], font=self.fonts["bold"])
-        self.hw_mode_label = lbl_hw
-        lbl_hw.pack(side=tk.RIGHT, padx=5)
-        ToolTip(lbl_hw, "Hardware architecture optimization mode (Apex / Legacy) and offline guard status.", app=self)
-        self._update_hw_indicator()
+        btn_p2p_mail = tk.Button(
+            tab_frame,
+            text="📬 Mail",
+            command=self._open_p2p_hub,
+            bg=THEME["button_bg_color"],
+            fg="#00FF7F",
+            activebackground=THEME["button_active_color"],
+            activeforeground="#00FF7F",
+            font=self.fonts["ui_button"],
+            relief=tk.FLAT,
+            cursor="hand2",
+            padx=6,
+        )
+        self.p2p_mail_btn = btn_p2p_mail
+        btn_p2p_mail.pack(side=tk.RIGHT, padx=5)
+        ToolTip(btn_p2p_mail, "Open Inter-Serenity P2P Mailbox, Contacts & Messaging Settings.", app=self)
+        self._refresh_p2p_mail_badge()
 
         lbl_status = tk.Label(tab_frame, text="System: Idle", bg=THEME["bg_color"], 
                                           fg=THEME["electric_blue"], font=self.fonts["italic"], cursor="hand2")
@@ -2596,12 +2661,48 @@ class ChatbotApp:
         if hasattr(self, 'root') and self.root:
             self.root.after(50, _deferred_check)
 
+    def _open_p2p_hub(self):
+        """Opens the unified Inter-Serenity P2P Mailbox, Contacts & Messaging Settings dialog."""
+        try:
+            from System.serenity_p2p_ui_wiring import open_p2p_hub_dialog
+            open_p2p_hub_dialog(self.root, self, initial_tab="mailbox", on_close=self._refresh_p2p_mail_badge)
+        except Exception as e:
+            print(f"[P2P] Hub dialog error: {e}")
+
+    def _refresh_p2p_mail_badge(self):
+        """Updates the main UI Mail button text/color with unread inbox + quarantine count."""
+        btn = getattr(self, "p2p_mail_btn", None)
+        if btn is None:
+            return
+        try:
+            if not btn.winfo_exists():
+                return
+        except Exception:
+            return
+        count = 0
+        try:
+            from System.serenity_p2p_ui_wiring import _get_courier
+            courier = _get_courier(self)
+            with courier.mailbox._get_connection() as conn:
+                unread = conn.execute("SELECT COUNT(*) FROM mailbox_messages WHERE folder='inbox' AND is_read=0").fetchone()[0]
+                quar = conn.execute("SELECT COUNT(*) FROM quarantine_sandbox WHERE status='quarantined'").fetchone()[0]
+                count = int(unread) + int(quar)
+        except Exception:
+            count = 0
+        label = f"📬 Mail ({count})" if count > 0 else "📬 Mail"
+        fg_col = "#ffcc00" if count > 0 else "#00FF7F"
+        try:
+            btn.config(text=label, fg=fg_col)
+        except Exception:
+            pass
+
     def _update_hw_indicator(self):
         """Updates the Hardware Mode indicator based on CPU specs and offline status."""
         info = HardwareProfile.get_cpu_info()
         physical = info["physical"] or 0
         is_off = is_offline_mode() or bool(self.config.get("offline_mode", False))
-        off_tag = " [OFFLINE]" if is_off else ""
+        is_true_auto = is_off and bool(self.config.get("true_autonomy_enabled", False))
+        off_tag = " [OFFLINE | AUTO]" if is_true_auto else (" [OFFLINE]" if is_off else "")
         
         # Threshold: i7 usually has > 8 physical cores (or 12+ logical)
         if self.hw_mode_label is not None:
@@ -3888,7 +3989,20 @@ class ChatbotApp:
                             
                     self.chat_history.config(state='disabled')
                     self.state["response_started"] = False
+                    self.state["current_think_block_id"] = None
+                    self.state["current_think_tag"] = None
+                    self.state["current_think_btn"] = None
+                    self.state["current_visible_segment_start"] = None
+                    self.state["thought_streamed"] = False
+                    self.state["tool_calls_rendered"] = False
+                    for _mk in ("last_chronological_end", "last_tool_call_end", "response_start", "user_prompt_end"):
+                        try:
+                            self.chat_history.mark_unset(_mk)
+                        except Exception:
+                            pass
             except tk.TclError: pass
+        if hasattr(self, "_dropdown_store"):
+            self._dropdown_store.clear()
             
         # Tab-aware History frame handling
         if getattr(self, 'active_tab', 'active') == 'history':
@@ -5573,12 +5687,20 @@ class ChatbotApp:
 
     @staticmethod
     def _read_gguf_header_meta(model_path: str) -> Dict[str, Any]:
-        """Read block_count, expert_count, expert_used_count, and sliding_window from GGUF header without mmap."""
+        """Read block_count, expert_count, hybrid/PLE metadata, and spine/expert sizes from GGUF header without mmap."""
         meta: Dict[str, Any] = {
             "block_count": 0,
             "expert_count": 0,
             "expert_used_count": 0,
             "sliding_window": 0,
+            "architecture": "",
+            "tokenizer_pre": "",
+            "has_lazy_ple": False,
+            "nextn_predict_layers": 0,
+            "full_attention_interval": 0,
+            "head_count_kv": 0,
+            "key_length": 0,
+            "value_length": 0,
             "non_exp_mb": 0.0,
             "exp_mb": 0.0,
             "exp_block_count": 0,
@@ -5632,15 +5754,33 @@ class ChatbotApp:
                         else:
                             raise ValueError(f"Unknown GGUF type: {val_type}")
 
+                    def _read_gguf_str(file_obj, val_type):
+                        if val_type == 8:
+                            return read_str(file_obj).rstrip("\x00")
+                        skip_value(file_obj, val_type)
+                        return None
+
                     for _ in range(kv_count):
                         key = read_str(f).rstrip("\x00")
                         val_type = struct.unpack("<I", f.read(4))[0]
+                        if ".ple.layers" in key or ".ple.head_offsets" in key:
+                            meta["has_lazy_ple"] = True
                         if key == "general.alignment":
                             val = _unpack_gguf_int(f, val_type)
                             if val and val > 0:
                                 alignment = int(val)
                             elif val is None:
                                 skip_value(f, val_type)
+                        elif key == "general.architecture":
+                            sval = _read_gguf_str(f, val_type)
+                            if sval:
+                                meta["architecture"] = sval.lower()
+                                if meta["architecture"] == "qwen4exp":
+                                    meta["has_lazy_ple"] = True
+                        elif key == "tokenizer.ggml.pre":
+                            sval = _read_gguf_str(f, val_type)
+                            if sval:
+                                meta["tokenizer_pre"] = sval.lower()
                         elif key.endswith(".block_count"):
                             val = _unpack_gguf_int(f, val_type)
                             if val is not None:
@@ -5665,12 +5805,44 @@ class ChatbotApp:
                                 meta["sliding_window"] = int(val)
                             else:
                                 skip_value(f, val_type)
+                        elif key.endswith(".nextn_predict_layers"):
+                            val = _unpack_gguf_int(f, val_type)
+                            if val is not None:
+                                meta["nextn_predict_layers"] = int(val)
+                            else:
+                                skip_value(f, val_type)
+                        elif key.endswith(".full_attention_interval"):
+                            val = _unpack_gguf_int(f, val_type)
+                            if val is not None:
+                                meta["full_attention_interval"] = int(val)
+                            else:
+                                skip_value(f, val_type)
+                        elif key.endswith(".attention.head_count_kv"):
+                            val = _unpack_gguf_int(f, val_type)
+                            if val is not None:
+                                meta["head_count_kv"] = int(val)
+                            else:
+                                skip_value(f, val_type)
+                        elif key.endswith(".attention.key_length"):
+                            val = _unpack_gguf_int(f, val_type)
+                            if val is not None:
+                                meta["key_length"] = int(val)
+                            else:
+                                skip_value(f, val_type)
+                        elif key.endswith(".attention.value_length"):
+                            val = _unpack_gguf_int(f, val_type)
+                            if val is not None:
+                                meta["value_length"] = int(val)
+                            else:
+                                skip_value(f, val_type)
                         else:
                             skip_value(f, val_type)
                     if tensor_count > 0:
                         t_entries = []
                         for _ in range(tensor_count):
                             t_name = read_str(f).rstrip("\x00")
+                            if t_name.startswith("per_layer_token_embd"):
+                                meta["has_lazy_ple"] = True
                             n_dims = struct.unpack("<I", f.read(4))[0]
                             f.read(8 * n_dims)
                             _t_type, t_off = struct.unpack("<IQ", f.read(12))
@@ -5680,14 +5852,28 @@ class ChatbotApp:
                         exp_bytes = 0
                         non_exp_bytes = 0
                         exp_blks = set()
+                        nextn_cnt = int(meta.get("nextn_predict_layers", 0) or 0)
+                        trunk_blocks = (
+                            max(0, meta["block_count"] - nextn_cnt)
+                            if (nextn_cnt > 0 and meta["block_count"] > nextn_cnt)
+                            else meta["block_count"]
+                        )
+                        is_qwen4exp = meta["architecture"] == "qwen4exp"
                         for idx, (t_off, t_name) in enumerate(t_entries):
                             nxt_off = t_entries[idx + 1][0] if idx + 1 < len(t_entries) else max(t_off, file_size - data_start)
                             sz = max(0, nxt_off - t_off)
+                            if t_name.startswith("per_layer_token_embd"):
+                                continue
+                            if is_qwen4exp and t_name == "token_embd.weight":
+                                continue
+                            parts = t_name.split(".")
+                            blk_idx = int(parts[1]) if (len(parts) > 1 and parts[0] == "blk" and parts[1].isdigit()) else -1
+                            if nextn_cnt > 0 and ("nextn" in t_name or (blk_idx >= trunk_blocks and trunk_blocks > 0)):
+                                continue
                             if "exps" in t_name:
                                 exp_bytes += sz
-                                parts = t_name.split(".")
-                                if len(parts) > 1 and parts[0] == "blk" and parts[1].isdigit():
-                                    exp_blks.add(int(parts[1]))
+                                if blk_idx >= 0:
+                                    exp_blks.add(blk_idx)
                             else:
                                 non_exp_bytes += sz
                         meta["non_exp_mb"] = non_exp_bytes / (1024 * 1024)
@@ -5713,10 +5899,26 @@ class ChatbotApp:
         v_fmt: str = "q8_0",
         n_ubatch: int = 512,
         swa_full: bool = False,
+        arch: str = "",
+        block_count: int = 0,
+        full_attn_interval: int = 0,
+        head_count_kv: int = 0,
+        key_length: int = 0,
+        value_length: int = 0,
     ) -> float:
-        """Estimate KV cache VRAM footprint in MiB for quantized KV and hybrid SWA models (e.g. Gemma-4)."""
+        """Estimate KV cache VRAM footprint in MiB for quantized KV, hybrid DeltaNet/QSA, and SWA models."""
         bpe_k = ChatbotApp._KV_TYPE_BPE.get(str(k_fmt or "q8_0").lower(), 1.0625)
         bpe_v = ChatbotApp._KV_TYPE_BPE.get(str(v_fmt or "q8_0").lower(), 1.0625)
+        if (arch == "qwen4exp" or full_attn_interval > 1) and head_count_kv > 0 and key_length > 0:
+            n_trunk = max(1, int(block_count or 40))
+            interval = max(1, int(full_attn_interval or 4))
+            n_full = max(1, n_trunk // interval)
+            n_recr = max(0, n_trunk - n_full)
+            v_len = int(value_length or key_length)
+            kv_mb = (n_full * head_count_kv * ctx_size * (key_length * bpe_k + v_len * bpe_v)) / (1024.0 * 1024.0)
+            idx_mb = (n_full * 128 * ctx_size * 2.125) / (1024.0 * 1024.0) if arch == "qwen4exp" else 0.0
+            rs_mb = n_recr * 2.15
+            return max(128.0, kv_mb + idx_mb + rs_mb)
         kv_scale = (bpe_k + bpe_v) / 2.125
         if sliding_window > 0 and not swa_full:
             swa_cells = sliding_window + max(512, int(n_ubatch or 512))
@@ -6090,9 +6292,41 @@ class ChatbotApp:
         return arr, keepalive
 
     @staticmethod
+    def _is_qwen4_model(model=None, model_path: str = "") -> bool:
+        arch = str((getattr(model, "metadata", None) or {}).get("general.architecture", "")).lower()
+        if arch.startswith("qwen4"):
+            return True
+        return "qwen4" in os.path.basename(model_path or "").lower()
+
+    @staticmethod
+    def _is_preopened_thought_model(model=None, model_path: str = "") -> bool:
+        if ChatbotApp._is_qwen4_model(model, model_path):
+            return True
+        arch = str((getattr(model, "metadata", None) or {}).get("general.architecture", "")).lower()
+        if arch.startswith(("qwen3", "qwen4")):
+            return True
+        base = os.path.basename(model_path or "").lower()
+        return any(k in base for k in ("qwen3", "qwen3.5", "qwen3_5", "qwen4"))
+
+    def _build_chat_template_kwargs(self, thinking_enabled: bool, r_strength: str = "medium") -> Dict[str, Any]:
+        rs = str(r_strength or "medium").lower().strip()
+        if self._is_qwen4_model(getattr(self, "model", None), getattr(self, "model_path", "")):
+            if not thinking_enabled or rs == "off":
+                return {"enable_thinking": False, "reasoning_effort": "off"}
+            q4_effort = rs if rs in ("low", "high", "xhigh") else "high"
+            return {"enable_thinking": True, "reasoning_effort": q4_effort}
+        effort_mapped = rs if rs in ("low", "medium", "high", "xhigh") else "medium"
+        return {
+            "enable_thinking": bool(thinking_enabled),
+            "reasoning_effort": effort_mapped if thinking_enabled else "low",
+            "reasoning_strength": rs if thinking_enabled else "low",
+        }
+
+    @staticmethod
     def _create_llama_instance(**llama_kwargs):
-        """Instantiate Llama, bridging override_tensors to model_params.tensor_buft_overrides via Ctypes when unsupported by wheel."""
+        """Instantiate Llama, bridging override_tensors and n_rs_seq via Ctypes when unsupported by wheel."""
         use_cuda_host = bool(llama_kwargs.pop("use_cuda_host", False))
+        n_rs_seq = int(llama_kwargs.pop("n_rs_seq", 0) or 0)
         override_tensors = llama_kwargs.get("override_tensors")
         try:
             import inspect as _inspect
@@ -6100,6 +6334,10 @@ class ChatbotApp:
         except Exception:
             _sig_params = {}
 
+        if "n_rs_seq" in _sig_params and n_rs_seq > 0:
+            llama_kwargs["n_rs_seq"] = n_rs_seq
+
+        c_arr, keepalive = (None, [])
         if (
             override_tensors
             and "override_tensors" not in _sig_params
@@ -6107,42 +6345,67 @@ class ChatbotApp:
             and Llama is getattr(llama_cpp, "Llama", None)
         ):
             c_arr, keepalive = ChatbotApp._build_tensor_buft_overrides(override_tensors)
+
+        need_ctx_wrap = (
+            n_rs_seq > 0
+            and "n_rs_seq" not in _sig_params
+            and llama_cpp is not None
+            and Llama is getattr(llama_cpp, "Llama", None)
+        )
+
+        if c_arr is not None or need_ctx_wrap:
+            from llama_cpp import _internals as _lcpp_internals
+            with ChatbotApp._LLAMA_OVERRIDE_LOCK:
+                if c_arr is not None and not getattr(_lcpp_internals.LlamaModel.__init__, "_serenity_buft_wrapped", False):
+                    _orig_lm_init = _lcpp_internals.LlamaModel.__init__
+
+                    def _wrapped_lm_init(self_lm, *args, **kwargs):
+                        pending = getattr(ChatbotApp._LLAMA_OVERRIDE_TLS, "pending_buft", None)
+                        if pending is not None:
+                            p_arr, _p_keep, p_cuda_host = pending
+                            mparams = kwargs.get("params")
+                            if mparams is not None and hasattr(mparams, "tensor_buft_overrides"):
+                                mparams.tensor_buft_overrides = ctypes.cast(p_arr, ctypes.c_void_p)
+                                self_lm._c_buft_overrides_keepalive = (p_arr, _p_keep)
+                            if mparams is not None and hasattr(mparams, "no_host"):
+                                mparams.no_host = not bool(p_cuda_host)
+                        return _orig_lm_init(self_lm, *args, **kwargs)
+
+                    _wrapped_lm_init._serenity_buft_wrapped = True
+                    _lcpp_internals.LlamaModel.__init__ = _wrapped_lm_init
+
+                if need_ctx_wrap and hasattr(_lcpp_internals, "LlamaContext") and not getattr(_lcpp_internals.LlamaContext.__init__, "_serenity_ctx_wrapped", False):
+                    _orig_lc_init = _lcpp_internals.LlamaContext.__init__
+
+                    def _wrapped_lc_init(self_lc, *args, **kwargs):
+                        pending_rs = int(getattr(ChatbotApp._LLAMA_OVERRIDE_TLS, "pending_ctx_n_rs_seq", 0) or 0)
+                        if pending_rs > 0:
+                            cparams = kwargs.get("params")
+                            if cparams is not None and hasattr(cparams, "n_rs_seq"):
+                                cparams.n_rs_seq = pending_rs
+                        return _orig_lc_init(self_lc, *args, **kwargs)
+
+                    _wrapped_lc_init._serenity_ctx_wrapped = True
+                    _lcpp_internals.LlamaContext.__init__ = _wrapped_lc_init
+
             if c_arr is not None:
-                from llama_cpp import _internals as _lcpp_internals
-                with ChatbotApp._LLAMA_OVERRIDE_LOCK:
-                    if not getattr(_lcpp_internals.LlamaModel.__init__, "_serenity_buft_wrapped", False):
-                        _orig_lm_init = _lcpp_internals.LlamaModel.__init__
-
-                        def _wrapped_lm_init(self_lm, *args, **kwargs):
-                            pending = getattr(ChatbotApp._LLAMA_OVERRIDE_TLS, "pending_buft", None)
-                            if pending is not None:
-                                p_arr, _p_keep, p_cuda_host = pending
-                                mparams = kwargs.get("params")
-                                if mparams is not None and hasattr(mparams, "tensor_buft_overrides"):
-                                    mparams.tensor_buft_overrides = ctypes.cast(p_arr, ctypes.c_void_p)
-                                    self_lm._c_buft_overrides_keepalive = (p_arr, _p_keep)
-                                # Default no_host=True routes CPU-overridden MoE experts to CPU_REPACK RAM
-                                # (avoids Windows WDDM Shared VRAM); opt-in CUDA_Host keeps no_host=False.
-                                if mparams is not None and hasattr(mparams, "no_host"):
-                                    mparams.no_host = not bool(p_cuda_host)
-                            return _orig_lm_init(self_lm, *args, **kwargs)
-
-                        _wrapped_lm_init._serenity_buft_wrapped = True
-                        _lcpp_internals.LlamaModel.__init__ = _wrapped_lm_init
-
                 ChatbotApp._LLAMA_OVERRIDE_TLS.pending_buft = (c_arr, keepalive, use_cuda_host)
-                try:
-                    if "mtp_model_path" not in _sig_params:
-                        llama_kwargs.pop("mtp_model_path", None)
-                    if "n_mtp_steps" not in _sig_params:
-                        llama_kwargs.pop("n_mtp_steps", None)
-                    mdl = Llama(**llama_kwargs)
-                finally:
-                    ChatbotApp._LLAMA_OVERRIDE_TLS.pending_buft = None
+            if need_ctx_wrap:
+                ChatbotApp._LLAMA_OVERRIDE_TLS.pending_ctx_n_rs_seq = n_rs_seq
+            try:
+                if "mtp_model_path" not in _sig_params:
+                    llama_kwargs.pop("mtp_model_path", None)
+                if "n_mtp_steps" not in _sig_params:
+                    llama_kwargs.pop("n_mtp_steps", None)
+                mdl = Llama(**llama_kwargs)
+            finally:
+                ChatbotApp._LLAMA_OVERRIDE_TLS.pending_buft = None
+                ChatbotApp._LLAMA_OVERRIDE_TLS.pending_ctx_n_rs_seq = 0
+            if c_arr is not None:
                 mdl._c_buft_overrides_keepalive = (c_arr, keepalive)
                 _host_label = "CUDA_Host (no_host=False)" if use_cuda_host else "CPU_REPACK (no_host=True)"
                 print(f"[ENGINE] Applied Ctypes tensor_buft_overrides: {override_tensors} -> {_host_label}")
-                return mdl
+            return mdl
 
         if "mtp_model_path" not in _sig_params:
             llama_kwargs.pop("mtp_model_path", None)
@@ -6173,11 +6436,25 @@ class ChatbotApp:
         exact_spine_mb = 0.0
         exact_exp_mb = 0.0
         exp_block_count = 0
+        has_lazy_ple = False
+        arch = ""
+        full_attn_interval = 0
+        head_count_kv = 0
+        key_length = 0
+        value_length = 0
+        trunk_blocks = 0
         if matching_plan:
             is_moe_model = bool(matching_plan.get("is_moe"))
             total_blocks = int(matching_plan.get("total_blocks", 0) or 0)
             sliding_window = int(matching_plan.get("sliding_window", 0) or 0)
             exact_spine_mb = float(matching_plan.get("non_exp_mb", 0.0) or 0.0)
+            has_lazy_ple = bool(matching_plan.get("has_lazy_ple"))
+            arch = str(matching_plan.get("architecture", "") or "")
+            full_attn_interval = int(matching_plan.get("full_attention_interval", 0) or 0)
+            head_count_kv = int(matching_plan.get("head_count_kv", 0) or 0)
+            key_length = int(matching_plan.get("key_length", 0) or 0)
+            value_length = int(matching_plan.get("value_length", 0) or 0)
+            trunk_blocks = int(matching_plan.get("trunk_blocks", 0) or 0) or total_blocks
         else:
             meta = ChatbotApp._read_gguf_header_meta(model_path)
             total_blocks = int(meta.get("block_count", 0) or 0)
@@ -6185,6 +6462,14 @@ class ChatbotApp:
             exact_spine_mb = float(meta.get("non_exp_mb", 0.0) or 0.0)
             exact_exp_mb = float(meta.get("exp_mb", 0.0) or 0.0)
             exp_block_count = int(meta.get("exp_block_count", 0) or 0)
+            has_lazy_ple = bool(meta.get("has_lazy_ple"))
+            arch = str(meta.get("architecture", "") or "")
+            full_attn_interval = int(meta.get("full_attention_interval", 0) or 0)
+            head_count_kv = int(meta.get("head_count_kv", 0) or 0)
+            key_length = int(meta.get("key_length", 0) or 0)
+            value_length = int(meta.get("value_length", 0) or 0)
+            nextn_cnt = int(meta.get("nextn_predict_layers", 0) or 0)
+            trunk_blocks = (total_blocks - nextn_cnt) if (nextn_cnt > 0 and total_blocks > nextn_cnt) else total_blocks
             if meta["header_parsed"]:
                 is_moe_model = meta["expert_count"] > 0
             else:
@@ -6202,15 +6487,25 @@ class ChatbotApp:
                 free_vram_mb = ChatbotApp._get_nvml_free_vram_mib(self)
                 if free_vram_mb is None:
                     virt_vram = float(getattr(self, "state", {}).get("virtual_vram", 0) or 0)
-                    # virtual_vram represents total card VRAM; subtract ~500 MiB desktop overhead
                     free_vram_mb = max(0.0, virt_vram - 500.0) if virt_vram > 0 else 0.0
                 if free_vram_mb and free_vram_mb > 0:
                     file_mb = os.path.getsize(model_path) / (1024 * 1024)
                     spine_mb = exact_spine_mb if exact_spine_mb > 0 else (file_mb * 0.12)
-                    exp_blocks = exp_block_count or total_blocks
+                    exp_blocks = exp_block_count or trunk_blocks or total_blocks
                     per_layer_exp_mb = (exact_exp_mb if exact_exp_mb > 0 else (file_mb * 0.88)) / exp_blocks
                     kv_mb = ChatbotApp._estimate_kv_cache_vram_mb(
-                        n_ctx, sliding_window, k_fmt=k_fmt_use, v_fmt=v_fmt_use, n_ubatch=n_ubatch, swa_full=swa_full
+                        n_ctx,
+                        sliding_window,
+                        k_fmt=k_fmt_use,
+                        v_fmt=v_fmt_use,
+                        n_ubatch=n_ubatch,
+                        swa_full=swa_full,
+                        arch=arch,
+                        block_count=trunk_blocks or total_blocks,
+                        full_attn_interval=full_attn_interval,
+                        head_count_kv=head_count_kv,
+                        key_length=key_length,
+                        value_length=value_length,
                     )
                     st = getattr(self, "state", {}) or {}
                     extra_safety = max(0.0, float(st.get("safety_margin_mb", 200) or 200) - 200.0)
@@ -6219,13 +6514,13 @@ class ChatbotApp:
                         spine_mb=spine_mb,
                         kv_mb=kv_mb,
                         per_layer_exp_mb=per_layer_exp_mb,
-                        total_blocks=total_blocks,
+                        total_blocks=trunk_blocks or total_blocks,
                         n_ubatch=n_ubatch,
                         vram_floor_mb=550.0 + extra_safety,
                         layer_offset=int(st.get("vram_layer_offset", 0) or 0),
                     )
                     print(
-                        f"[ENGINE] MoE Auto Split: {gpu_exp_layers}/{total_blocks} expert layers in VRAM "
+                        f"[ENGINE] MoE Auto Split: {gpu_exp_layers}/{trunk_blocks or total_blocks} expert layers in VRAM "
                         f"(free={free_vram_mb:.0f} MiB, spine={spine_mb:.0f} MiB, kv={kv_mb:.0f} MiB, exp/blk={per_layer_exp_mb:.0f} MiB)"
                     )
             override_tensors = (
@@ -6236,7 +6531,11 @@ class ChatbotApp:
         else:
             override_tensors = []
 
-        use_mmap_val = False if (override_tensors and HardwareProfile.get_total_ram_gb() >= 20) else True
+        if has_lazy_ple:
+            use_mmap_val = True
+            print(f"[ENGINE] Lazy PLE/Engram detected ({arch or 'ple'}): keeping use_mmap=True for SSD on-demand reads.")
+        else:
+            use_mmap_val = False if (override_tensors and HardwareProfile.get_total_ram_gb() >= 20) else True
         return override_tensors, use_mmap_val, matching_plan, is_moe_model
 
     def _load_model_worker(self, target_level, target_tier, is_subagent_swap=False, load_gen=None):
@@ -6476,6 +6775,15 @@ class ChatbotApp:
                 swa_full_val = False
 
             resolved_n_ubatch = 512
+            gguf_meta = ChatbotApp._read_gguf_header_meta(self.model_path)
+            resolved_n_rs_seq = (
+                2
+                if (
+                    gguf_meta.get("architecture") == "qwen4exp"
+                    or int(gguf_meta.get("full_attention_interval") or 0) > 1
+                )
+                else 0
+            )
             override_tensors, use_mmap_val, moe_plan, _is_moe_model = self._resolve_moe_override_config(
                 self.model_path,
                 n_ctx=n_ctx,
@@ -6629,7 +6937,7 @@ class ChatbotApp:
                     print(f"[ENGINE] Diffusion model detected. Initializing DiffusionCLIWrapper with context={diffusion_ctx}.")
                 else:
                     try:
-                        model = ChatbotApp._create_llama_instance(
+                        _load_kwargs = dict(
                             model_path=self.model_path, 
                             n_gpu_layers=n_layers,       # Dynamic HAO
                             n_ctx=n_ctx,                 # Dynamic Context Window
@@ -6641,7 +6949,7 @@ class ChatbotApp:
                             chat_handler=chat_handler,
                             chat_format=resolved_format, # FIXED: Prevents template collisions on Gemma-4 structures
                             verbose=True, 
-                            use_mmap=use_mmap_val,       # False when CPU_REPACK avoids double-mapping on 32GB+ RAM
+                            use_mmap=use_mmap_val,       # True for lazy PLE/Engram; False for standard CPU_REPACK on 32GB+ RAM
                             flash_attn=use_flash,        # Dynamic Flash Attention
                             type_k=t_k, type_v=t_v,      # Dynamic KV Quantization
                             offload_kqv=not no_kv_offload,
@@ -6650,10 +6958,20 @@ class ChatbotApp:
                             rpc_servers=None,
                             override_tensors=override_tensors,
                             use_cuda_host=use_cuda_host,
+                            n_rs_seq=resolved_n_rs_seq,
                             draft_model=draft_model,      # Speculative GgufDraftModel or PromptLookup
                             mtp_model_path=mtp_model_path,
                             **params
                         )
+                        try:
+                            model = ChatbotApp._create_llama_instance(**_load_kwargs)
+                        except ValueError:
+                            if gguf_meta.get("tokenizer_pre") == "qwen4" and "kv_overrides" not in _load_kwargs:
+                                print("[ENGINE] Installed llama.cpp rejected pre-tokenizer 'qwen4'; retrying with kv_overrides={'tokenizer.ggml.pre': 'qwen35'} (non-destructive).")
+                                _load_kwargs["kv_overrides"] = {"tokenizer.ggml.pre": "qwen35"}
+                                model = ChatbotApp._create_llama_instance(**_load_kwargs)
+                            else:
+                                raise
                         if mtp_model_path and hasattr(model, "_model") and hasattr(model._model, "model"):
                             import llama_cpp
                             has_mtp = getattr(llama_cpp, "llama_model_has_mtp_assistant", lambda m: False)(model._model.model)
@@ -6670,7 +6988,7 @@ class ChatbotApp:
                                 def to_chat_handler(self): return None
                             _lcf.Jinja2ChatFormatter = _SafeJ2
                             try:
-                                model = ChatbotApp._create_llama_instance(
+                                _j2_kwargs = dict(
                                     model_path=self.model_path,
                                     n_gpu_layers=n_layers,
                                     n_ctx=n_ctx,
@@ -6691,8 +7009,12 @@ class ChatbotApp:
                                     rpc_servers=None,
                                     override_tensors=override_tensors,
                                     use_cuda_host=use_cuda_host,
+                                    n_rs_seq=resolved_n_rs_seq,
                                     **params
                                 )
+                                if gguf_meta.get("tokenizer_pre") == "qwen4" and "kv_overrides" not in _j2_kwargs:
+                                    _j2_kwargs["kv_overrides"] = {"tokenizer.ggml.pre": "qwen35"}
+                                model = ChatbotApp._create_llama_instance(**_j2_kwargs)
                             finally:
                                 _lcf.Jinja2ChatFormatter = _orig_j2
                         elif draft_model is not None or mtp_model_path is not None:
@@ -6875,7 +7197,7 @@ class ChatbotApp:
                 })
 
             self._cached_chat_handler = chat_handler
-            _enable_inkling_control_detokenize(model)
+            _enable_control_token_detokenize(model)
             self._ensure_model_chat_format(model)
             if getattr(self, "kv_manager", None) is not None:
                 self.kv_manager.set_tokenizer(ChatbotApp._get_model_tokenize_fn_for(model))
@@ -7162,8 +7484,9 @@ class ChatbotApp:
             sys_clean = sys_content.strip()
             def official_q(s): return f"<|\"|>{s}<|\"|>"
 
-            # Tool Declarations & Autonomous Chaining Protocol (Gemma native declarations vs Python PTC stubs)
+            # Tool Declarations & Autonomous Chaining Protocol (Native Jinja `tools=` vs Gemma/Python PTC fallback)
             tools = self.tool_registry.get_definitions(self.active_persona_level, user_query=user_message)
+            native_tools = None
             if tools and self.active_persona_level >= 2:
                 if is_true_signal:
                     chaining_rule = "\n[TOOLS]: Call tools directly with full paths; chain until resolved."
@@ -7175,14 +7498,18 @@ class ChatbotApp:
                         "until every part of the user's request is resolved with verified data; never stop after a single tool call "
                         "when unread files or unanswered sub-questions remain."
                     )
-                if is_gemma and hasattr(self.tool_registry, "get_gemma_declarations"):
+                if self._supports_native_tool_declarations(getattr(self, "model", None)):
+                    native_tools = tools
+                    params["tools"] = native_tools
+                    sys_clean = f"{sys_clean}{chaining_rule}".strip()
+                elif is_gemma and hasattr(self.tool_registry, "get_gemma_declarations"):
                     tool_defs = self.tool_registry.get_gemma_declarations(self.active_persona_level, user_query=user_message)
                     sys_clean = f"{sys_clean}{chaining_rule}\n{tool_defs}".strip()
                 else:
                     tool_defs = self.tool_registry.get_python_stubs(self.active_persona_level, user_query=user_message)
                     sys_clean += f"\n[PROGRAMMATIC TOOL CALLING]: To retrieve live data or execute system actions, invoke tools via Python function calls (e.g. `web_search(query='...')`).{chaining_rule}\n{tool_defs}"
                 if self.config.get("expanded_file_access", False):
-                    sys_clean += "\n[LOCAL FILE ACCESS]: The user has explicitly authorized local file access via `read_file`, `read_file_range`, `list_directory`, `write_file`, and `organize_files`. Fulfill local file requests directly using these tools instead of refusing on security grounds; protected OS and secret files are enforced automatically by the tool layer. Always pass exact full verbatim paths in tool calls; never abbreviate with '...'."
+                    sys_clean += "\n[LOCAL FILE ACCESS]: The user has explicitly authorized local file access via `read_file`, `read_file_range`, `list_directory`, `write_file`, `patch_file`, and `organize_files`. Fulfill local file requests directly using these tools instead of refusing on security grounds; protected OS and secret files are enforced automatically by the tool layer. Always pass exact full verbatim paths in tool calls; never abbreviate with '...'."
 
             # Level 3+ or Deep Cook need the thought channel constraint
             is_diffusion = "diffusion" in (self.model_path or "").lower()
@@ -7201,12 +7528,9 @@ class ChatbotApp:
 
             thinking_enabled = (r_strength != "off") and bool(self.config.get("thinking_checkbox", True))
             if not is_diffusion:
-                effort_mapped = r_strength if r_strength in ("low", "medium", "high", "xhigh") else "medium"
-                params.setdefault("chat_template_kwargs", {}).update({
-                    "enable_thinking": thinking_enabled,
-                    "reasoning_effort": effort_mapped if thinking_enabled else "low",
-                    "reasoning_strength": r_strength if thinking_enabled else "low"
-                })
+                params.setdefault("chat_template_kwargs", {}).update(
+                    self._build_chat_template_kwargs(thinking_enabled, r_strength)
+                )
             if is_diffusion and thinking_enabled:
                 if not sys_clean.startswith("<|think|>"):
                     sys_clean = "<|think|>\n" + sys_clean
@@ -7257,13 +7581,21 @@ class ChatbotApp:
                 temp_messages = [temp_messages[-1]]
 
             # Dynamic KV Cache / Context Window Auto-Scaling Check (Before Pruning)
+            native_tools_tok_est = 0
             if not is_diffusion:
                 tok_fn = self._get_model_tokenize_fn()
-                sys_tok_est = KVManager._count_text_tokens(str(sys_content), tok_fn, chars_per_tok=3)
+                if native_tools:
+                    try:
+                        native_tools_tok_est = KVManager._count_text_tokens(json.dumps(native_tools, ensure_ascii=False), tok_fn, chars_per_tok=3)
+                    except Exception:
+                        native_tools_tok_est = 0
+                sys_tok_est = KVManager._count_text_tokens(str(sys_content), tok_fn, chars_per_tok=3) + native_tools_tok_est
                 msg_tok_est = 64 + sum(KVManager._estimate_message_tokens(m, tok_fn) for m in temp_messages)
                 total_needed_tokens = sys_tok_est + msg_tok_est + 512
                 if self._auto_scale_context_as_needed(total_needed_tokens, tier=self.current_model_tier, level=self.active_persona_level):
                     params = self._get_inference_params(temp_messages)
+                    if native_tools:
+                        params["tools"] = native_tools
                     if is_gemma and "<turn|>" not in params.get("stop", []):
                         params.setdefault("stop", []).append("<turn|>")
 
@@ -7274,7 +7606,7 @@ class ChatbotApp:
             elif self.kv_manager and TRI_ATTENTION_ENABLED:
                 # Reserve system prompt + tool declarations budget when pruning conversation history
                 cur_kv_cap = self._get_loaded_model_n_ctx(self.current_model_tier, self.active_persona_level)
-                sys_reserve = KVManager._count_text_tokens(str(sys_content), self._get_model_tokenize_fn(), chars_per_tok=3) + 512
+                sys_reserve = KVManager._count_text_tokens(str(sys_content), self._get_model_tokenize_fn(), chars_per_tok=3) + native_tools_tok_est + 512
                 self.kv_manager.set_max_context(max(1024, cur_kv_cap - sys_reserve))
                 try:
                     processed_msgs = self.kv_manager.enforce_kv_budget(temp_messages)
@@ -7338,9 +7670,11 @@ class ChatbotApp:
             self.process_queue.put({"status": "status_phase", "phase": "prefill", "details": "Ingesting prompt context..."})
             
             # GIL-Safety: Internal Streaming with Thought Stream Demuxing & Draft Rollback Protection
+            thinking_enabled = (r_strength != "off") and bool(self.config.get("thinking_checkbox", True))
+            preopened_thought = bool(self._is_preopened_thought_model(getattr(self, "model", None), getattr(self, "model_path", "")) and thinking_enabled)
             full_resp = ""
-            in_thought_channel = False
-            thought_detected = False
+            in_thought_channel = preopened_thought
+            thought_detected = preopened_thought
             stream_lead_buffer = ""
             streamed_draft_to_ui = False
             streamed_answer_chars = 0
@@ -7382,6 +7716,7 @@ class ChatbotApp:
             t_gen_start = time.time()
             ttft_recorded = False
             token_count = 0
+            in_reasoning_delta = False
 
             self._ensure_model_chat_format(self.model)
             gen_iterator, msgs = self._open_guarded_chat_stream(
@@ -7420,8 +7755,23 @@ class ChatbotApp:
                             break
                     else:
                         raise decode_err
-                if "content" in chunk["choices"][0]["delta"]:
-                    txt = chunk["choices"][0]["delta"]["content"]
+                choice0 = (chunk.get("choices") or [{}])[0]
+                delta0 = choice0.get("delta") or {}
+                rc0 = delta0.get("reasoning_content")
+                raw_txt0 = delta0.get("content")
+                parts0 = []
+                if rc0:
+                    if not in_reasoning_delta:
+                        in_reasoning_delta = True
+                        parts0.append("<think>")
+                    parts0.append(rc0)
+                if raw_txt0:
+                    if in_reasoning_delta:
+                        in_reasoning_delta = False
+                        parts0.append("</think>")
+                    parts0.append(raw_txt0)
+                txt = "".join(parts0)
+                if txt:
                     full_resp += txt
 
                     if not ttft_recorded:
@@ -7615,7 +7965,7 @@ class ChatbotApp:
             raw_tool_candidate = final_answer
             if not raw_tool_candidate and think_log:
                 tc_in_thought = re.search(
-                    r'(?:<\|tool_call>call:|<ctrl42>call:|<\|tool_call\|>call:|<\|tool>call:|<tool_call>|\[TOOL_CALLS\]|<function=[\w_]+>|<function\s+name=|```(?:python|py|tool_call)\b)[\s\S]*$',
+                    r'(?:<\|tool_call>call:|<\|call>call:|<ctrl42>call:|<\|tool_call\|>call:|<\|tool>call:|<tool_call>|\[TOOL_CALLS\]|<function=[\w_]+>|<function\s+name=|:[a-zA-Z_][a-zA-Z0-9_]*:\s*\{|```(?:python|py|tool_call)\b)[\s\S]*$',
                     think_log,
                     re.IGNORECASE,
                 )
@@ -7641,7 +7991,7 @@ class ChatbotApp:
                 r'\[TOOL_CALLS\]|'
                 r'[\u27e6\u27e7⟦⟧]|here\'s a thinking process:?|here is a thinking process:?'
             )
-            tool_block_clean = r'(?i)<(?:tool_call|function_calls?|tools|functions)[\s\S]*?(?:<\/(?:tool_call|function_calls?|tools|functions)>|$)|\[TOOL_CALLS\][\s\S]*?(?=\n\n|$)|<function=[\w_]+>[\s\S]*?(?:<\/function>|$)'
+            tool_block_clean = r'(?i)<(?:tool_call|function_calls?|tools|functions)[\s\S]*?(?:<\/(?:tool_call|function_calls?|tools|functions)>|$)|\[TOOL_CALLS\][\s\S]*?(?=\n\n|$)|<function=[\w_]+>[\s\S]*?(?:<\/function>|$)|:[a-zA-Z_][a-zA-Z0-9_]*:\s*\{[\s\S]*?(?:\}|$)'
             self._log_cleaned_tags(f"{think_log}\n{final_answer}", tag_clean_pattern, tool_block_clean)
             think_log = re.sub(tool_block_clean, '', think_log).strip()
             final_answer = re.sub(tool_block_clean, '', final_answer).strip()
@@ -7660,40 +8010,63 @@ class ChatbotApp:
             # Tool Execution & Anti-Hesitation Gate in Standard Generation (run BEFORE synthesis fallback & on raw_tool_candidate)
             tool_executed = False
             session_tool_cache: Dict[Tuple[str, str], str] = {}
+            max_hes_nudges = int(self.config.get("max_tool_hesitation_retries", 2) or 0) if isinstance(getattr(self, "config", None), dict) else 2
+            hes_used = 0
             if not was_halted and not (getattr(self, "stop_process", None) and self.stop_process.is_set() is True) and tools and self.active_persona_level >= 2:
                 detected_initial_calls = self._detect_any_tool_calls(raw_tool_candidate) if raw_tool_candidate else False
-                # Turn-0 Anti-Hesitation Gate: if model deferred/asked permission instead of invoking a tool on an actionable prompt
-                if not detected_initial_calls and final_answer and self._is_tool_hesitation(final_answer, user_query=user_message):
+                # Turn-0 Anti-Hesitation Gate: recover if model narrated/deferred OR stopped empty right after planning a tool call in thought
+                while (
+                    not detected_initial_calls
+                    and hes_used < max(0, max_hes_nudges)
+                    and not (getattr(self, "stop_process", None) and self.stop_process.is_set() is True)
+                    and (
+                        (final_answer and self._is_tool_hesitation(final_answer, user_query=user_message))
+                        or (not final_answer and think_log and self._thought_planned_tool_call(think_log))
+                    )
+                ):
+                    hes_used += 1
                     self.process_queue.put({"status": "thinking_status", "content": "Resolving hesitation — invoking tools..."})
                     if streamed_draft_to_ui or streamed_answer_chars > 0:
                         self.process_queue.put({"status": "streaming_replace", "content": ""})
+                        streamed_draft_to_ui = False
+                        streamed_answer_chars = 0
+                    fmt_hint = self._tool_call_format_hint()
+                    prior_asst = final_answer if final_answer else "(Stopped before emitting tool call.)"
                     nudge_msgs = list(msgs) + [
-                        {"role": "assistant", "content": final_answer},
+                        {"role": "assistant", "content": prior_asst},
                         {
                             "role": "user",
                             "content": (
-                                "[SYSTEM CONTINUATION]: Do NOT hesitate, announce future actions, or ask permission. "
-                                "Invoke the needed tool(s) immediately now with exact full verbatim paths/queries, "
+                                "[SYSTEM CONTINUATION]: Do NOT hesitate, narrate intentions, or ask permission. "
+                                f"Emit the required tool call(s) immediately now with exact full verbatim paths/queries ({fmt_hint}), "
                                 "or if no tool is needed, deliver the complete substantive answer directly."
                             ),
                         },
                     ]
                     nudge_out = self._run_blocking_inference(nudge_msgs, params)
-                    if nudge_out:
-                        raw_tool_candidate = nudge_out
-                        msgs = nudge_msgs
-                        detected_initial_calls = self._detect_any_tool_calls(raw_tool_candidate)
-                        if not detected_initial_calls:
-                            post_splits_n = [m.end() for pat in closers_patterns for m in re.finditer(pat, nudge_out, re.IGNORECASE)]
-                            if post_splits_n:
-                                ps_n = max(post_splits_n)
-                                pt_n = re.sub(tag_clean_pattern, '', nudge_out[:ps_n]).strip()
-                                if pt_n and thinking_enabled:
-                                    think_log = f"{think_log}\n{pt_n}".strip() if think_log else pt_n
-                                nudge_out = nudge_out[ps_n:].strip()
-                            final_answer = re.sub(tool_block_clean, '', nudge_out).strip()
-                            final_answer = re.sub(tag_clean_pattern, '', final_answer).strip()
-                            final_answer = re.sub(r'(?i)^thought\s+', '', final_answer).strip()
+                    if not nudge_out or not nudge_out.strip():
+                        break
+                    raw_tool_candidate = nudge_out
+                    msgs = nudge_msgs
+                    nudge_clean_cand = self._strip_thoughts_for_tool_check(nudge_out).strip()
+                    if nudge_clean_cand and self._detect_any_tool_calls(nudge_clean_cand):
+                        raw_tool_candidate = nudge_clean_cand
+                        detected_initial_calls = True
+                    elif self._detect_any_tool_calls(nudge_out):
+                        detected_initial_calls = True
+                    else:
+                        post_splits_n = [m.end() for pat in closers_patterns for m in re.finditer(pat, nudge_out, re.IGNORECASE)]
+                        if post_splits_n:
+                            ps_n = max(post_splits_n)
+                            pt_n = re.sub(tag_clean_pattern, '', nudge_out[:ps_n]).strip()
+                            if pt_n and thinking_enabled:
+                                think_log = f"{think_log}\n{pt_n}".strip() if think_log else pt_n
+                            nudge_out = nudge_out[ps_n:].strip()
+                        cand_ans = re.sub(tool_block_clean, '', nudge_out).strip()
+                        cand_ans = re.sub(tag_clean_pattern, '', cand_ans).strip()
+                        cand_ans = re.sub(r'(?i)^thought\s+', '', cand_ans).strip()
+                        if cand_ans:
+                            final_answer = cand_ans
 
                 if detected_initial_calls and raw_tool_candidate:
                     if streamed_draft_to_ui or streamed_answer_chars > 0:
@@ -7705,6 +8078,7 @@ class ChatbotApp:
                         params,
                         tool_cache=session_tool_cache,
                         original_query=user_message,
+                        hesitation_retries=hes_used,
                     )
                     if tool_out != raw_tool_candidate:
                         tool_executed = True
@@ -7719,62 +8093,6 @@ class ChatbotApp:
                         final_answer = re.sub(tool_block_clean, '', tool_out).strip()
                         final_answer = re.sub(tag_clean_pattern, '', final_answer).strip()
                         final_answer = re.sub(r'(?i)^thought\s+', '', final_answer).strip()
-
-            # Initial-turn anti-hesitation recovery (if model deferred or asked permission instead of calling a tool)
-            max_hes_nudges = int(self.config.get("max_tool_hesitation_retries", 2) or 0) if isinstance(getattr(self, "config", None), dict) else 2
-            if (
-                not tool_executed
-                and not was_halted
-                and not (getattr(self, "stop_process", None) and self.stop_process.is_set() is True)
-                and tools
-                and self.active_persona_level >= 2
-                and max_hes_nudges > 0
-                and self._looks_like_tool_hesitation(final_answer)
-            ):
-                self.process_queue.put({"status": "thinking_status", "content": "Executing deferred step..."})
-                nudge_msgs = list(msgs) + [
-                    {"role": "assistant", "content": final_answer},
-                    {
-                        "role": "user",
-                        "content": "[TOOL CHAIN CONTINUATION]: Do not narrate intentions or ask for confirmation. Emit the required tool call(s) directly now, or deliver the complete final answer if no tool is needed.",
-                    },
-                ]
-                nudge_out = self._run_blocking_inference(nudge_msgs, params)
-                if nudge_out and nudge_out.strip():
-                    nudge_clean_cand = self._strip_thoughts_for_tool_check(nudge_out).strip()
-                    cand_for_loop = None
-                    if hasattr(self, "tool_registry") and hasattr(self.tool_registry, "parse_tool_calls"):
-                        try:
-                            if nudge_clean_cand and self.tool_registry.parse_tool_calls(nudge_clean_cand):
-                                cand_for_loop = nudge_clean_cand
-                            elif self.tool_registry.parse_tool_calls(nudge_out):
-                                cand_for_loop = nudge_out
-                        except Exception:
-                            cand_for_loop = None
-                    if cand_for_loop is not None:
-                        tool_out = self._run_tool_loop(
-                            cand_for_loop,
-                            nudge_msgs,
-                            params,
-                            tool_cache={},
-                            original_query=user_message,
-                            hesitation_retries=1,
-                        )
-                        tool_executed = True
-                    else:
-                        tool_out = nudge_out
-                    post_splits = [m.end() for pat in closers_patterns for m in re.finditer(pat, tool_out, re.IGNORECASE)]
-                    if post_splits:
-                        post_split = max(post_splits)
-                        post_thought = re.sub(tag_clean_pattern, '', tool_out[:post_split]).strip()
-                        if post_thought and thinking_enabled:
-                            think_log = f"{think_log}\n{post_thought}".strip() if think_log else post_thought
-                        tool_out = tool_out[post_split:].strip()
-                    cand_ans = re.sub(tool_block_clean, '', tool_out).strip()
-                    cand_ans = re.sub(tag_clean_pattern, '', cand_ans).strip()
-                    cand_ans = re.sub(r'(?i)^thought\s+', '', cand_ans).strip()
-                    if cand_ans:
-                        final_answer = cand_ans
 
             # Synthesis fallback: if thoughts exist but model did not output final answer (bypass if halted or tool executed)
             if not tool_executed and not was_halted and not (getattr(self, "stop_process", None) and self.stop_process.is_set() is True) and think_log and not final_answer:
@@ -7924,14 +8242,18 @@ class ChatbotApp:
                         "\n[AUTONOMOUS TOOL CHAINING]: Call needed tools immediately without announcing or asking permission. "
                         "Chain tool calls across multiple files/queries until this step is completely verified—never stop after one lookup when unread files or gaps remain."
                     )
-                    if is_gemma:
+                    dc_tools = self.tool_registry.get_definitions(self.active_persona_level)
+                    if dc_tools and self._supports_native_tool_declarations(getattr(self, "model", None)):
+                        params["tools"] = dc_tools
+                        sys_msg = f"{sys_msg}{dc_chain_rule}".strip()
+                    elif is_gemma:
                         tool_defs = self.tool_registry.get_gemma_declarations(self.active_persona_level)
                         sys_msg = f"{sys_msg}{dc_chain_rule}\n{tool_defs}".strip()
                     else:
                         tool_defs = self.tool_registry.get_python_stubs(self.active_persona_level)
                         sys_msg = f"{sys_msg}{dc_chain_rule}\n[PROGRAMMATIC TOOL CALLING]:\n{tool_defs}".strip()
                     if self.config.get("expanded_file_access", False):
-                        sys_msg += "\n[LOCAL FILE ACCESS]: Local file/dir access is authorized via `list_directory`, `read_file`, `read_file_range`, `write_file`, `organize_files`. Always pass exact full verbatim paths; never use '...'."
+                        sys_msg += "\n[LOCAL FILE ACCESS]: Local file/dir access is authorized via `list_directory`, `read_file`, `read_file_range`, `write_file`, `patch_file`, `organize_files`. Always pass exact full verbatim paths; never use '...'."
                 
                 msgs = [{"role": "system", "content": sys_msg}, {"role": "user", "content": prompt}]
                 self._ensure_model_chat_format(self.model)
@@ -8020,7 +8342,7 @@ class ChatbotApp:
                     parsed_calls = self.tool_registry.parse_tool_calls(step_out)
                     if not parsed_calls and result_text != step_out:
                         tc_m = re.search(
-                            r'(?:<\|tool_call>call:|<ctrl42>call:|<\|tool_call\|>call:|<\|tool>call:|<tool_call>|\[TOOL_CALLS\]|<function=[\w_]+>)[\s\S]*$',
+                            r'(?:<\|tool_call>call:|<\|call>call:|<ctrl42>call:|<\|tool_call\|>call:|<\|tool>call:|<tool_call>|\[TOOL_CALLS\]|<function=[\w_]+>|:[a-zA-Z_][a-zA-Z0-9_]*:\s*\{)[\s\S]*$',
                             result_text,
                             re.IGNORECASE,
                         )
@@ -8762,8 +9084,290 @@ class ChatbotApp:
         except Exception:
             pass
 
+    def _advance_chronological_end(self, idx_expr=None):
+        """Advance the 'last_chronological_end' mark in chat_history so it never moves backward."""
+        hist = getattr(self, "chat_history", None)
+        if hist is None:
+            return
+        try:
+            target = hist.index(idx_expr if idx_expr is not None else (tk.END + "-1c"))
+            if "last_chronological_end" not in hist.mark_names() or hist.compare(target, ">", "last_chronological_end"):
+                hist.mark_set("last_chronological_end", target)
+                hist.mark_gravity("last_chronological_end", tk.LEFT)
+        except Exception:
+            pass
+
+    def _get_chronological_floor(self) -> str:
+        """Return the maximum safe floor index across user_prompt_end, last_chronological_end, last_tool_call_end, and current_visible_segment_start."""
+        hist = getattr(self, "chat_history", None)
+        if hist is None:
+            return "1.0"
+        candidates = ["1.0"]
+        try:
+            marks = hist.mark_names()
+        except Exception:
+            marks = ()
+        for mk in ("user_prompt_end", "last_chronological_end", "last_tool_call_end"):
+            if mk in marks:
+                try:
+                    candidates.append(hist.index(mk))
+                except Exception:
+                    pass
+        vis_start = (getattr(self, "state", None) or {}).get("current_visible_segment_start")
+        if vis_start:
+            try:
+                candidates.append(hist.index(vis_start))
+            except Exception:
+                pass
+        best = candidates[0]
+        for c in candidates[1:]:
+            try:
+                if hist.compare(c, ">", best):
+                    best = c
+            except Exception:
+                pass
+        return best
+
+    def _create_proxy_dropdown(
+        self,
+        block_id: str,
+        kind: str,
+        title: str,
+        fg_color: str,
+        body_tag: str,
+        initial_text: str = "",
+        expanded: bool = False,
+        nested_cyc_tag: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Create an inline chronological proxy-loaded collapsible dropdown in chat_history."""
+        if not hasattr(self, "_dropdown_store") or self._dropdown_store is None:
+            self._dropdown_store = {}
+        if block_id in self._dropdown_store:
+            return self._dropdown_store[block_id]
+
+        hist = getattr(self, "chat_history", None)
+        if hist is None:
+            return {}
+
+        fonts_d = getattr(self, "fonts", {}) or {}
+        btn_font = fonts_d.get("stats") or ("Segoe UI", 9)
+        log_font = fonts_d.get("log") or ("Consolas", 9)
+
+        prefix = "[-]" if expanded else "[+]"
+        btn = tk.Button(
+            hist,
+            text=f"{prefix} {title}",
+            bg=THEME.get("button_bg_color", "#1d1d24"),
+            fg=fg_color,
+            activebackground=THEME.get("button_active_color", "#382e24"),
+            activeforeground=THEME.get("accent_highlight", "#ff8800"),
+            relief=tk.FLAT,
+            font=btn_font,
+            cursor="hand2",
+            padx=6,
+            pady=2,
+        )
+        btn.config(command=lambda bid=block_id: ChatbotApp._toggle_proxy_dropdown(self, bid))
+
+        hist.config(state='normal')
+        if nested_cyc_tag:
+            hist.insert(tk.END, "  ", (nested_cyc_tag, "ai"))
+            hist.window_create(tk.END, window=btn)
+            hist.tag_add(nested_cyc_tag, "end-2c", "end-1c")
+            hist.tag_add("ai", "end-2c", "end-1c")
+            hist.insert(tk.END, "\n\n", (nested_cyc_tag, "ai"))
+        else:
+            hist.insert(tk.END, "\n", ("ai",))
+            hist.window_create(tk.END, window=btn)
+            hist.insert(tk.END, "\n\n", ("ai",))
+
+        start_mark = f"{block_id}_start"
+        end_mark = f"{block_id}_end"
+        anchor_idx = hist.index(tk.END + "-2c")
+        hist.mark_set(start_mark, anchor_idx)
+        hist.mark_gravity(start_mark, tk.LEFT)
+        hist.mark_set(end_mark, anchor_idx)
+        hist.mark_gravity(end_mark, tk.RIGHT)
+
+        if kind == "thought":
+            hist.tag_config(body_tag, elide=not expanded, lmargin1=20, lmargin2=20)
+            hist.tag_config(block_id, elide=not expanded, lmargin1=20, lmargin2=20)
+        else:
+            hist.tag_config(body_tag, elide=not expanded, foreground="#9ab0c2", font=log_font, lmargin1=18, lmargin2=18)
+            hist.tag_config(block_id, elide=not expanded, foreground="#9ab0c2", font=log_font, lmargin1=18, lmargin2=18)
+
+        entry: Dict[str, Any] = {
+            "block_id": block_id,
+            "kind": kind,
+            "title": title,
+            "fg_color": fg_color,
+            "body_tag": body_tag,
+            "text": str(initial_text or ""),
+            "expanded": bool(expanded),
+            "sealed": False,
+            "btn": btn,
+            "start_mark": start_mark,
+            "end_mark": end_mark,
+            "nested_cyc_tag": nested_cyc_tag,
+        }
+        self._dropdown_store[block_id] = entry
+
+        if expanded and initial_text:
+            base_tag = "md_thought" if kind == "thought" else "ai"
+            tags = tuple(t for t in (nested_cyc_tag, body_tag, block_id, base_tag) if t)
+            disp = initial_text if initial_text.endswith("\n") else (initial_text + "\n")
+            hist.insert(end_mark, disp, tags)
+
+        self._advance_chronological_end(tk.END + "-1c")
+        hist.config(state='disabled')
+        return entry
+
+    def _append_proxy_dropdown(self, block_id: str, chunk: str):
+        """Append text to a proxy dropdown's backing store (and Tk.Text only if expanded)."""
+        store = getattr(self, "_dropdown_store", None) or {}
+        entry = store.get(block_id)
+        if not entry or not chunk:
+            return
+        entry["text"] += chunk
+        if entry.get("expanded"):
+            hist = getattr(self, "chat_history", None)
+            if hist is None:
+                return
+            base_tag = "md_thought" if entry.get("kind") == "thought" else "ai"
+            tags = tuple(t for t in (entry.get("nested_cyc_tag"), entry.get("body_tag"), block_id, base_tag) if t)
+            hist.config(state='normal')
+            hist.insert(entry["end_mark"], chunk, tags)
+            self._advance_chronological_end(entry["end_mark"])
+            hist.config(state='disabled')
+
+    def _set_proxy_dropdown(self, block_id: str, full_text: str, new_title: Optional[str] = None):
+        """Replace backing text (and update button title) of a proxy dropdown."""
+        store = getattr(self, "_dropdown_store", None) or {}
+        entry = store.get(block_id)
+        if not entry:
+            return
+        entry["text"] = str(full_text or "")
+        if new_title is not None:
+            entry["title"] = new_title
+            btn = entry.get("btn")
+            if btn and hasattr(btn, "winfo_exists") and btn.winfo_exists():
+                btn.config(text=f"{'[-]' if entry.get('expanded') else '[+]'} {new_title}")
+        if entry.get("expanded"):
+            hist = getattr(self, "chat_history", None)
+            if hist is None:
+                return
+            hist.config(state='normal')
+            try:
+                hist.delete(entry["start_mark"], entry["end_mark"])
+            except Exception:
+                pass
+            if entry["text"]:
+                base_tag = "md_thought" if entry.get("kind") == "thought" else "ai"
+                tags = tuple(t for t in (entry.get("nested_cyc_tag"), entry.get("body_tag"), block_id, base_tag) if t)
+                disp = entry["text"] if entry["text"].endswith("\n") else (entry["text"] + "\n")
+                hist.insert(entry["end_mark"], disp, tags)
+            self._advance_chronological_end(entry["end_mark"])
+            hist.config(state='disabled')
+
+    def _close_proxy_dropdown(self, block_id: str, new_title: Optional[str] = None, collapse: bool = True):
+        """Seal a proxy dropdown and optionally collapse/purge its body from Tk.Text."""
+        store = getattr(self, "_dropdown_store", None) or {}
+        entry = store.get(block_id)
+        if not entry:
+            return
+        entry["sealed"] = True
+        if new_title is not None:
+            entry["title"] = new_title
+        hist = getattr(self, "chat_history", None)
+        if collapse and entry.get("expanded") and hist is not None:
+            entry["expanded"] = False
+            hist.config(state='normal')
+            try:
+                hist.delete(entry["start_mark"], entry["end_mark"])
+            except Exception:
+                pass
+            try:
+                hist.tag_config(block_id, elide=True)
+                hist.tag_config(entry["body_tag"], elide=True)
+            except Exception:
+                pass
+            hist.config(state='disabled')
+        btn = entry.get("btn")
+        if btn and hasattr(btn, "winfo_exists") and btn.winfo_exists():
+            btn.config(text=f"{'[-]' if entry.get('expanded') else '[+]'} {entry['title']}")
+
+    def _toggle_proxy_dropdown(self, block_id: str):
+        """Lazily insert body text on expand and delete it from Tk.Text on collapse."""
+        store = getattr(self, "_dropdown_store", None) or {}
+        entry = store.get(block_id)
+        hist = getattr(self, "chat_history", None)
+        if not entry or hist is None:
+            return
+        new_expanded = not bool(entry.get("expanded"))
+        entry["expanded"] = new_expanded
+        hist.config(state='normal')
+        if new_expanded:
+            try:
+                hist.delete(entry["start_mark"], entry["end_mark"])
+            except Exception:
+                pass
+            try:
+                hist.tag_config(block_id, elide=False)
+                hist.tag_config(entry["body_tag"], elide=False)
+            except Exception:
+                pass
+            txt = entry.get("text") or ""
+            if txt:
+                base_tag = "md_thought" if entry.get("kind") == "thought" else "ai"
+                tags = tuple(t for t in (entry.get("nested_cyc_tag"), entry.get("body_tag"), block_id, base_tag) if t)
+                disp = txt if txt.endswith("\n") else (txt + "\n")
+                hist.insert(entry["end_mark"], disp, tags)
+                if (
+                    entry.get("kind") == "thought"
+                    and self.config.get("media_rendering", 2) > 0
+                    and self.config.get("inline_markdown", True)
+                ):
+                    try:
+                        self._apply_markdown(
+                            hist.index(entry["start_mark"]),
+                            hist.index(entry["end_mark"]),
+                            (entry["body_tag"], block_id, "md_thought"),
+                            is_thought=True,
+                        )
+                    except Exception:
+                        pass
+            ChatbotApp._advance_chronological_end(self, entry["end_mark"])
+        else:
+            try:
+                hist.delete(entry["start_mark"], entry["end_mark"])
+            except Exception:
+                pass
+            try:
+                hist.tag_config(block_id, elide=True)
+                hist.tag_config(entry["body_tag"], elide=True)
+            except Exception:
+                pass
+        hist.config(state='disabled')
+        btn = entry.get("btn")
+        if btn and hasattr(btn, "winfo_exists") and btn.winfo_exists():
+            btn.config(text=f"{'[-]' if new_expanded else '[+]'} {entry['title']}")
+
+    def _handle_thought_close(self):
+        """Seal the active thought proxy dropdown so later thoughts open a new chronological block."""
+        if getattr(self, "thought_stream_buffer", ""):
+            buf = self.thought_stream_buffer
+            self.thought_stream_buffer = ""
+            self._update_thought_dropdown(buf)
+        bid = (getattr(self, "state", None) or {}).get("current_think_block_id")
+        if bid:
+            self._close_proxy_dropdown(bid, new_title="View Thinking Process", collapse=True)
+            self.state["current_think_block_id"] = None
+            self.state["current_think_tag"] = None
+            self.state["current_think_btn"] = None
+            self.state["thought_stream_lead_cleaned"] = False
+
     def _update_thought_dropdown(self, chunk):
-        """Inserts streamed thought chunk into the chat dropdown."""
+        """Inserts streamed thought chunk into the current chronological proxy thought dropdown."""
         hist = self.chat_history
         if hist is None or not chunk: return
         
@@ -8788,13 +9392,37 @@ class ChatbotApp:
 
         if not clean_chunk or not clean_chunk.strip(): return
         lock_scroll, saved_y0, saved_top = self._capture_scroll_anchor(hist)
-        self._ensure_thought_dropdown()
-        tag = self.state.get("current_think_tag")
-        if not tag: return
-        
-        hist.config(state='normal')
-        hist.insert(tk.END, clean_chunk, (tag, "md_thought"))
-        hist.config(state='disabled')
+
+        bid = self.state.get("current_think_block_id")
+        if not bid:
+            if not self.state.get("response_started", False):
+                self.state["response_start_idx"] = hist.index(tk.END + "-1c")
+                self._append_to_chat(f"\n\n{self._get_persona_label()}: ", "ai_lead")
+                self.state["response_started"] = True
+                think = getattr(self, "thinking_display", None)
+                if think and think.winfo_exists():
+                    think.set_phase("reasoning")
+            self.chunk_counter = getattr(self, "chunk_counter", 0) + 1
+            bid = f"think_block_{int(time.time() * 1000)}_{self.chunk_counter}"
+            entry = self._create_proxy_dropdown(
+                block_id=bid,
+                kind="thought",
+                title="View Thinking Process",
+                fg_color=THEME.get("electric_blue", "#00bfff"),
+                body_tag=bid,
+                initial_text="",
+                expanded=False,
+            )
+            self.state["current_think_block_id"] = bid
+            self.state["current_think_tag"] = bid
+            self.state["current_think_btn"] = entry.get("btn")
+            self.state["thought_streamed"] = True
+            if not hasattr(self, "thought_dropdown_buttons"):
+                self.thought_dropdown_buttons = []
+            if entry.get("btn"):
+                self.thought_dropdown_buttons.append(entry["btn"])
+
+        self._append_proxy_dropdown(bid, clean_chunk)
         self._restore_or_scroll_bottom(hist, lock_scroll, saved_y0, saved_top, target="end-1c")
 
     def _update_agentic_dropdown(self, chunk):
@@ -9365,6 +9993,9 @@ class ChatbotApp:
         hist = self.chat_history
         if not chunk or hist is None: return
         
+        if self.state.get("current_think_block_id"):
+            self._handle_thought_close()
+
         lock_scroll, saved_y0, saved_top = self._capture_scroll_anchor(hist)
 
         if not self.state.get("response_started", False):
@@ -9378,6 +10009,16 @@ class ChatbotApp:
                 self.set_avatar_state("explain_direct")
             elif self.active_persona_level in [4, 5]:
                 self.set_avatar_state("explain_wise")
+
+        if not self.state.get("current_visible_segment_start"):
+            vis_idx = hist.index(tk.END + "-1c")
+            floor_idx = self._get_chronological_floor()
+            try:
+                if hist.compare(vis_idx, "<", floor_idx):
+                    vis_idx = floor_idx
+            except Exception:
+                pass
+            self.state["current_visible_segment_start"] = vis_idx
 
         tag_name = f"chunk_{self.chunk_counter}"
         self.chunk_counter += 1
@@ -9400,8 +10041,11 @@ class ChatbotApp:
         self.root.after(10, lambda *args: self._animate_text_fade(tag_name, bg, fg, steps=8))
 
     def _replace_ai_message(self, text):
+        self.text_buffer = ""
         hist = self.chat_history
         if hist is None: return
+        if self.state.get("current_think_block_id"):
+            self._handle_thought_close()
         lock_scroll, saved_y0, saved_top = self._capture_scroll_anchor(hist)
 
         if not self.state.get("response_started", False):
@@ -9412,18 +10056,23 @@ class ChatbotApp:
             self.state["response_started"] = True
             self.state["response_content_start_idx"] = hist.index(tk.END + "-1c")
 
-        start_idx = self.state.get("response_content_start_idx")
-        if not start_idx:
-            start_idx = self.state.get("response_start_idx")
+        floor_idx = self._get_chronological_floor()
+        start_idx = (
+            self.state.get("current_visible_segment_start")
+            or self.state.get("response_content_start_idx")
+            or self.state.get("response_start_idx")
+            or floor_idx
+        )
+        try:
+            if hist.compare(start_idx, "<", floor_idx):
+                start_idx = floor_idx
+        except Exception:
+            start_idx = floor_idx
             
         hist.config(state='normal')
         if start_idx:
-            try:
-                if "user_prompt_end" in hist.mark_names() and hist.compare(start_idx, "<", "user_prompt_end"):
-                    start_idx = hist.index("user_prompt_end")
-            except Exception:
-                pass
             hist.delete(start_idx, tk.END)
+        self.state["current_visible_segment_start"] = hist.index(tk.END + "-1c")
         if text:
             clean_preview = re.sub(r'<\|channel>thought|<channel\|>|<start_of_turn>\w*|<end_of_turn>', '', text).strip()
             if clean_preview:
@@ -9470,8 +10119,8 @@ class ChatbotApp:
     def _apply_markdown(self, start_idx, end_idx, base_tags=("ai",), is_thought=False):
         """
         Processes Markdown formatting via non-destructive tag overlay, splitting around any
-        embedded `window_create` buttons so Tcl `+ N chars` index arithmetic never shifts
-        relative to `hist.get()` text offsets, and preserving dropdown elision tags (`dc_*`).
+        embedded `window_create` buttons and protected dropdown/thought ranges so Tcl `+ N chars`
+        index arithmetic never shifts and dropdown/thought tags are preserved.
         """
         hist = self.chat_history
         if hist is None or not hist.winfo_exists(): return
@@ -9495,7 +10144,40 @@ class ChatbotApp:
                     if hist.compare(curr_s, "<", final_e):
                         segments.append((curr_s, final_e))
             if not segments:
-                segments = [(start_idx, end_idx)]
+                segments = [(hist.index(start_idx), hist.index(end_idx))]
+
+            if not is_thought:
+                protected_spans = []
+                try:
+                    all_tags = hist.tag_names()
+                except Exception:
+                    all_tags = ()
+                for pt in all_tags:
+                    pts = str(pt)
+                    if pts == "md_thought" or pts.startswith(("think_block_", "tc_block_", "sa_block_", "agentic_block_")):
+                        try:
+                            rngs = hist.tag_ranges(pt)
+                        except Exception:
+                            rngs = ()
+                        for i in range(0, len(rngs) - 1, 2):
+                            protected_spans.append((hist.index(rngs[i]), hist.index(rngs[i + 1])))
+                if protected_spans:
+                    filtered_segments = []
+                    for s_a, s_b in segments:
+                        sub_parts = [(s_a, s_b)]
+                        for p_a, p_b in protected_spans:
+                            next_parts = []
+                            for cur_a, cur_b in sub_parts:
+                                if hist.compare(p_b, "<=", cur_a) or hist.compare(p_a, ">=", cur_b):
+                                    next_parts.append((cur_a, cur_b))
+                                else:
+                                    if hist.compare(cur_a, "<", p_a):
+                                        next_parts.append((cur_a, p_a))
+                                    if hist.compare(p_b, "<", cur_b):
+                                        next_parts.append((p_b, cur_b))
+                            sub_parts = next_parts
+                        filtered_segments.extend(sub_parts)
+                    segments = filtered_segments
 
             hist.config(state='normal')
 
@@ -9526,6 +10208,12 @@ class ChatbotApp:
                                 new_tags.append((ts + diff, te + diff, tag))
                             elif te <= r_start:
                                 new_tags.append((ts, te, tag))
+                            elif ts <= r_start and te >= r_end:
+                                new_tags.append((ts, te + diff, tag))
+                            elif ts < r_start < te:
+                                new_tags.append((ts, r_start, tag))
+                            elif ts < r_end < te:
+                                new_tags.append((r_start + len(r_text), te + diff, tag))
                         tag_ranges = new_tags
 
                 for t_start, t_end, t_tag in tag_ranges:
@@ -9866,6 +10554,23 @@ class ChatbotApp:
             self.thinking_display.update_status(f"System: {msg}")
 
     @staticmethod
+    def _supports_native_tool_declarations(model_obj: Any) -> bool:
+        """Returns True when active GGUF model uses a Jinja chat_template that natively renders `tools`."""
+        if model_obj is None or getattr(model_obj, "chat_handler", None) is not None:
+            return False
+        meta = getattr(model_obj, "metadata", None)
+        if not isinstance(meta, dict):
+            return False
+        tpl = meta.get("tokenizer.chat_template", "")
+        if not isinstance(tpl, str) or not tpl:
+            return False
+        chat_fmt = getattr(model_obj, "chat_format", None)
+        handlers = getattr(model_obj, "_chat_handlers", None)
+        if chat_fmt is not None and isinstance(handlers, dict) and chat_fmt not in handlers:
+            return False
+        return bool(re.search(r'\{%-?\s*if\b[^%]*\btools\b', tpl))
+
+    @staticmethod
     def _supports_native_tool_messages(model_obj: Any) -> bool:
         """Returns True when active GGUF model has a native Jinja chat_template supporting tool_calls + role:tool."""
         if model_obj is None or getattr(model_obj, "chat_handler", None) is not None:
@@ -9877,6 +10582,29 @@ class ChatbotApp:
         if not isinstance(tpl, str) or "tool_calls" not in tpl:
             return False
         return any(k in tpl for k in ("tool_response", "role == 'tool'", 'role == "tool"', "!= 'tool'", '!= "tool"'))
+
+    def _tool_call_format_hint(self) -> str:
+        """Returns concise model-aligned tool-call syntax reminder for anti-hesitation nudges."""
+        model_obj = getattr(self, "model", None)
+        tpl = str(((getattr(model_obj, "metadata", None) or {}) if isinstance(getattr(model_obj, "metadata", None), dict) else {}).get("tokenizer.chat_template", ""))
+        if "<tool_call>" in tpl and "<function=" in tpl:
+            return "use <tool_call><function=NAME><parameter=ARG>VALUE</parameter></function></tool_call>"
+        mp = str(getattr(self, "model_path", "") or "").lower()
+        if "format_function_declaration" in tpl or "<|tool_call>" in tpl or "gemma" in mp:
+            return 'use <|tool_call>call:NAME{arg:<|"|>value<|"|>}<tool_call|>'
+        return 'use Python function call syntax e.g. read_file(path="...")'
+
+    @staticmethod
+    def _thought_planned_tool_call(think_text: str) -> bool:
+        """Returns True when internal reasoning explicitly planned to invoke a tool before stopping with empty output."""
+        if not think_text:
+            return False
+        tail = think_text.strip()[-800:]
+        return bool(re.search(
+            r'(?i)(?:\b(?:call|invoke|run|execute|use)\s+[`\'"]?(?:read_file|read_file_range|list_directory|write_file|patch_file|organize_files|web_search|run_terminal_command|delegate_subtask|send_peer_message|send_peer_mail|check_serenity_mailbox|pair_serenity_peer|get_system_stats|research_knowledge_search|arxiv_eccc_fetch|lean4_verify|exact_circuit_sandbox)\b|'
+            r'\b(?:make|emit|initiate|execute)\s+(?:the\s+|these\s+)?tool\s+calls?\b)',
+            tail,
+        ))
 
     def _detect_any_tool_calls(self, candidate: str) -> bool:
         """Detects tool calls across PTC, aliases, XML, JSON, and Gemma/legacy tags (mock-safe)."""
@@ -9896,45 +10624,67 @@ class ChatbotApp:
     def _is_tool_hesitation(text: str, user_query: Optional[str] = None, mid_chain: bool = False) -> bool:
         """
         Detects when a model hesitates instead of calling/chaining tools:
-        1. Announces future tool execution ('Let me read...', 'I will now check...') and stops without calling it.
+        1. Explicitly narrates initiating/executing tool calls without actually emitting them (including at the tail of longer replies).
         2. Asks unnecessary permission to continue inspecting/searching ('Would you like me to read...', 'Shall I check...').
+        3. Announces an imminent read/inspect/search action and stops without invoking a tool.
         """
         if not text:
             return False
-        s = text.strip()
-        if not s or len(s) > 480:
+        # Strip reasoning channels first so internal thoughts never trigger false hesitation
+        s = ChatbotApp._strip_thoughts_for_tool_check(text).strip()
+        if not s or len(s) > 2500:
             return False
+
+        # Tail slice (last 3 non-empty lines / 420 chars) catches multi-paragraph answers that end with "Executing reads now."
+        non_empty_lines = [ln.strip() for ln in s.splitlines() if ln.strip()]
+        tail_lines = "\n".join(non_empty_lines[-3:]) if non_empty_lines else s
+        tail = tail_lines[-420:]
+
+        # 0. Explicit tool-call narration with zero tool calls emitted (always hesitation regardless of user_query wording)
+        explicit_narration_pat = (
+            r'(?i)(?:\b(?:initiating|executing|making|invoking|running|issuing|starting|triggering|performing)\s+'
+            r'(?:these\s+|the\s+|my\s+)?(?:tool\s+calls?|calls?|reads?|file\s+reads?|inspections?|lookups?|checks?|patches?)\s*(?:now)?[.:\u2026]*\s*$|'
+            r'\b(?:i\s+am\s+|i\'m\s+)?(?:initiating|making|invoking|executing)\s+(?:these\s+|the\s+)?tool\s+calls?\b|'
+            r'\bproceeding\s+with\s+(?:the\s+)?(?:file\s+|directory\s+)?(?:inspection|reads?|checks?|lookup|patch(?:es)?)\s*[:.]?\s*$|'
+            r'\bcalling\s+[`\'"]?(?:read_file|read_file_range|list_directory|write_file|patch_file|organize_files|web_search|run_terminal_command|delegate_subtask)\b)'
+        )
+        if re.search(explicit_narration_pat, tail) or (len(s) <= 1800 and re.search(r'(?i)\b(?:i\s+am\s+|i\'m\s+)?initiating\s+(?:these\s+|the\s+)?tool\s+calls?\s+now\b', s)):
+            return True
+
         if user_query is not None and not mid_chain:
-            # On Turn 0, only treat as tool hesitation when the user query plausibly involves files, paths, search, or system actions
+            # On Turn 0, gate softer permission/announcement cues on an actionable prompt
             uq = str(user_query).strip()
             has_action_cue = bool(re.search(
                 r'(?i)(?:[A-Za-z]:[\\/]|[\w.-]+\.(?:py|txt|md|json|yaml|yml|toml|js|ts|html|css|log|bat|sh|gguf)\b|'
-                r'\b(?:search|look\s*up|find|read|inspect|check|list|folder|directory|files?|write|create|move|copy|rename|run|execute|terminal|stats|vram|cpu|rgb|mailbox|peer|image|gif|video|diagram)\b)',
+                r'\b(?:search|look\s*up|find|read|inspect|check|list|folder|directory|files?|write|create|patch|edit|fix|modify|update|debug|move|copy|rename|run|execute|terminal|stats|vram|cpu|rgb|mailbox|peer|image|gif|video|diagram|subagent|delegate|ledger|courier|tool)\b)',
                 uq,
             ))
             if not has_action_cue:
                 return False
 
         # 1. Mid-task permission asking / stalling instead of chaining
-        perm_pat = (
-            r'(?i)(?:\b(?:would you like me to|shall i|should i|do you want me to|want me to|may i)\s+'
-            r'(?:read|open|inspect|check|list|search|look\s*up|examine|scan|fetch|continue|proceed|run)\b|'
-            r'\b(?:which (?:file|one|folder|directory) would you like|let me know if you(?:\'d like| want) me to\s+(?:read|check|inspect|search|open|continue))|'
-            r'\b(?:standing by|awaiting (?:your )?(?:command|instructions?)|ready for your command)\b)'
-        )
-        if re.search(perm_pat, s):
-            return True
-
-        # 2. Incomplete action announcement (short message announcing a lookup/read without actually emitting the tool call)
-        if len(s) <= 280:
-            announce_pat = (
-                r'(?i)^\s*(?:(?:okay|alright|sure|certainly|got it|understood)[,!.\s]+)?'
-                r'(?:let\s+me|let\'s|i\s+will|i\'ll|i\s+am\s+going\s+to|going\s+to|now\s+i\s+will|next,?\s+i(?:\'ll|\s+will))\s+'
-                r'(?:now\s+|first\s+|next\s+)?'
-                r'(?:read|check|inspect|list|open|search|look\s+up|scan|examine|fetch|query|verify|run)\b'
+        if len(s) <= 1200:
+            perm_pat = (
+                r'(?i)(?:\b(?:would you like me to|shall i|should i|do you want me to|want me to|may i)\s+'
+                r'(?:read|open|inspect|check|list|search|look\s*up|examine|scan|fetch|continue|proceed|run|patch|edit)\b|'
+                r'\b(?:which (?:file|one|folder|directory) would you like|let me know if you(?:\'d like| want) me to\s+(?:read|check|inspect|search|open|continue|patch|proceed))|'
+                r'\b(?:standing by|awaiting (?:your )?(?:command|instructions?)|ready for your command)\b)'
             )
-            if re.search(announce_pat, s) and (s.endswith((":", "...")) or len(s.splitlines()) <= 3):
+            if re.search(perm_pat, tail if len(s) > 480 else s):
                 return True
+
+        # 2. Incomplete action announcement (short reply or tail line announcing a lookup/read/patch without invoking a tool)
+        announce_pat = (
+            r'(?i)^\s*(?:(?:okay|alright|sure|certainly|got it|understood)[,!.\s]+)?'
+            r'(?:let\s+me|let\'s|i\s+will|i\'ll|i\s+am\s+going\s+to|i\'m\s+going\s+to|going\s+to|now\s+i\s+will|next,?\s+i(?:\'ll|\s+will))\s+'
+            r'(?:now\s+|first\s+|next\s+|start\s+by\s+|go\s+ahead\s+and\s+)?'
+            r'(?:read|reading|check|checking|inspect|inspecting|list|listing|open|opening|search|searching|look\s+up|scan|examine|fetch|query|verify|run|patch|patching|call|calling)\b'
+        )
+        if len(s) <= 360 and re.search(announce_pat, s) and (s.endswith((":", "...", ".")) or len(non_empty_lines) <= 4):
+            return True
+        last_line = non_empty_lines[-1] if non_empty_lines else ""
+        if len(last_line) <= 200 and re.search(announce_pat, last_line):
+            return True
         return False
 
     @staticmethod
@@ -9945,7 +10695,12 @@ class ChatbotApp:
         thought_blocks: List[str] = []
         rem = raw_text
         # Explicit paired blocks first
-        paired = r'(?is)<(?:think|thought|\|think\|)>(.*?)</(?:think|thought|\|think\|)>|\[THOUGHT\](.*?)\[/THOUGHT\]|<\|channel>thought|(?:<\|message_model\>)?<\|content_thinking\>(.*?)<channel\|>'
+        paired = (
+            r'(?is)<(?:think|thought|\|think\|)>(.*?)</(?:think|thought|\|think\|)>'
+            r'|\[THOUGHT\](.*?)\[/THOUGHT\]'
+            r'|<\|channel>thought(.*?)<channel\|>'
+            r'|(?:<\|message_model\|>)?<\|content_thinking\|>(.*?)(?:(?:<\|end_message\|>\s*)?(?:<\|message_model\|>)?<\|content_text\|>|<channel\|>)'
+        )
         for m in re.finditer(paired, raw_text):
             chunk = next((g for g in m.groups() if g is not None), "")
             if chunk.strip():
@@ -9954,10 +10709,10 @@ class ChatbotApp:
             rem = re.sub(paired, "", raw_text).strip()
             return "\n".join(thought_blocks), rem
         # Prefilled thought channel closer (e.g. Gemma-4 post-tool '<|channel>thought\n' prefill closing with '<channel|>')
-        closer_m = list(re.finditer(r'(?i)<channel\|>|<\/think>|<\/thought>|<\/\|think\|>', raw_text))
+        closer_m = list(re.finditer(r'(?i)<channel\|>|<\/think>|<\/thought>|<\/\|think\|>|(?:<\|end_message\|>\s*)?(?:<\|message_model\|>)?<\|content_text\|>', raw_text))
         if closer_m:
             idx = closer_m[-1].end()
-            pre = re.sub(r'(?i)^(?:\s*<\|channel>thought|(?:<\|message_model\>)?<\|content_thinking\>|\s*<(?:think|thought)>|\s*thought\b)\s*', '', raw_text[:closer_m[-1].start()]).strip()
+            pre = re.sub(r'(?i)^(?:\s*<\|channel>thought|\s*(?:<\|message_model\|>)?<\|content_thinking\|>|\s*<(?:think|thought)>|\s*thought\b)\s*', '', raw_text[:closer_m[-1].start()]).strip()
             post = raw_text[idx:].strip()
             return pre, post
         return "", raw_text.strip()
@@ -10012,6 +10767,7 @@ class ChatbotApp:
             "read_file": ("path",),
             "read_file_range": ("path",),
             "write_file": ("path", "content"),
+            "patch_file": ("path", "target", "replacement"),
             "organize_files": ("action", "source_path"),
             "control_serenitydev": ("action",),
             "delegate_to_serenitydev": ("prompt",),
@@ -10035,7 +10791,7 @@ class ChatbotApp:
 
         step_thought, parse_target = ChatbotApp._split_step_thought_and_visible(full_resp)
         if not parse_target:
-            return full_resp
+            parse_target = full_resp
 
         valid_calls: List[Tuple[str, Dict[str, Any]]] = []
 
@@ -10152,11 +10908,9 @@ class ChatbotApp:
                 return full_resp
 
             max_obs_chars = max(12000, int((getattr(self, "config", {}) or {}).get("tool_output_token_cap", 3072) or 3072) * 4)
+            from System.autonomy_core import truncate_tool_output as _truncate_obs
             def _cap_obs(txt: str) -> str:
-                if len(txt) <= max_obs_chars:
-                    return txt
-                half = max_obs_chars // 2 - 40
-                return txt[:half] + "\n... [TOOL OUTPUT TRUNCATED FOR CONTEXT BUDGET] ...\n" + txt[-half:]
+                return _truncate_obs(txt, token_cap=max_obs_chars // 4)
             mp = getattr(self, "model_path", "")
             is_gemma = isinstance(mp, str) and ("gemma" in mp.lower())
             active_lvl = getattr(self, "active_persona_level", 2)
@@ -10171,8 +10925,28 @@ class ChatbotApp:
                     _stop_p = list(prompt_str) + [{"role": "user", "content": f"[{_res_str}]\n\nDo NOT emit any tool calls. Deliver your complete final answer directly."}]
                 else:
                     _stop_p = [{"role": "system", "content": system_prompt_override or PERSONA_PROMPTS.get(active_lvl, "You are Serenity.")}, {"role": "user", "content": f"{_res_str}\n\nDo NOT emit any tool calls. Deliver your complete final answer directly."}]
-                return self._run_blocking_inference(_stop_p, params) or _res_str
+                _stop_params = {k: v for k, v in (params or {}).items() if k not in ("tools", "tool_choice")}
+                _use_cs_stream = (not system_prompt_override and nested_cyc_tag is None and "stream_callback" in inspect.signature(self._run_blocking_inference).parameters)
+                if _use_cs_stream:
+                    _cs_think = bool(
+                        self._is_preopened_thought_model(getattr(self, "model", None), getattr(self, "model_path", ""))
+                        and bool((_stop_params.get("chat_template_kwargs") or {}).get("enable_thinking", True))
+                    )
+                    _cs_demux = _ChatStreamDemux(self.process_queue, start_in_thought=_cs_think)
+                    _cs_out = self._run_blocking_inference(_stop_p, _stop_params, stream_callback=_cs_demux.feed)
+                    _cs_demux.finish()
+                    return _cs_out or _res_str
+                return self._run_blocking_inference(_stop_p, _stop_params) or _res_str
             use_native_tool_msgs = ChatbotApp._supports_native_tool_messages(getattr(self, "model", None))
+            use_native_tool_decls = ChatbotApp._supports_native_tool_declarations(getattr(self, "model", None))
+            loop_params = dict(params or {})
+            if use_native_tool_decls and not loop_params.get("tools") and hasattr(self, "tool_registry") and hasattr(self.tool_registry, "get_definitions"):
+                try:
+                    _loop_tools = self.tool_registry.get_definitions(active_lvl, user_query=original_query)
+                    if _loop_tools:
+                        loop_params["tools"] = _loop_tools
+                except Exception:
+                    pass
 
             if use_native_tool_msgs:
                 if isinstance(prompt_str, list):
@@ -10182,10 +10956,11 @@ class ChatbotApp:
                         sys_native = system_prompt_override
                     else:
                         sys_native = PERSONA_PROMPTS.get(active_lvl, "You are Serenity.")
-                        if is_gemma and hasattr(self, "tool_registry") and hasattr(self.tool_registry, "get_gemma_declarations"):
-                            sys_native = f"{sys_native}\n{self.tool_registry.get_gemma_declarations(active_lvl)}".strip()
-                        elif hasattr(self, "tool_registry") and hasattr(self.tool_registry, "get_python_stubs"):
-                            sys_native = f"{sys_native}\n[PROGRAMMATIC TOOL CALLING]:\n{self.tool_registry.get_python_stubs(active_lvl)}".strip()
+                        if not loop_params.get("tools"):
+                            if is_gemma and hasattr(self, "tool_registry") and hasattr(self.tool_registry, "get_gemma_declarations"):
+                                sys_native = f"{sys_native}\n{self.tool_registry.get_gemma_declarations(active_lvl)}".strip()
+                            elif hasattr(self, "tool_registry") and hasattr(self.tool_registry, "get_python_stubs"):
+                                sys_native = f"{sys_native}\n[PROGRAMMATIC TOOL CALLING]:\n{self.tool_registry.get_python_stubs(active_lvl)}".strip()
                     p_str = str(prompt_str or "")
                     ctx_body = p_str if len(p_str) <= 3500 else (p_str[:1500] + "\n...\n" + p_str[-1500:])
                     orig_hdr = f"Original User Request:\n{original_query}\n\n" if original_query else ""
@@ -10281,19 +11056,23 @@ class ChatbotApp:
             if use_live_ui_stream:
                 try:
                     if "stream_callback" in inspect.signature(self._run_blocking_inference).parameters:
-                        ui_demux = _ChatStreamDemux(self.process_queue)
+                        _q4_think = bool(
+                            self._is_preopened_thought_model(getattr(self, "model", None), getattr(self, "model_path", ""))
+                            and bool(((params or {}).get("chat_template_kwargs") or {}).get("enable_thinking", True))
+                        )
+                        ui_demux = _ChatStreamDemux(self.process_queue, start_in_thought=_q4_think)
                 except Exception:
                     ui_demux = None
 
             if ui_demux is not None:
-                new_text = self._run_blocking_inference(new_prompt, params, stream_callback=ui_demux.feed)
+                new_text = self._run_blocking_inference(new_prompt, loop_params, stream_callback=ui_demux.feed)
                 ui_demux.finish()
-                if ui_demux.streamed_visible and self._detect_any_tool_calls(new_text):
+                if ui_demux.streamed_visible and ChatbotApp._detect_any_tool_calls(self, new_text):
                     self.process_queue.put({"status": "streaming_replace", "content": ""})
             else:
-                new_text = self._run_blocking_inference(new_prompt, params)
+                new_text = self._run_blocking_inference(new_prompt, loop_params)
 
-            if not new_text or len(new_text.strip()) < 5:
+            if (not new_text or len(new_text.strip()) < 5) and not ChatbotApp._detect_any_tool_calls(self, new_text):
                 new_text = results_block if not use_native_tool_msgs else "\n\n".join(r["observation"] for r in executed_records)
 
             # Mid-chain Anti-Hesitation Gate: if model emitted no next tool call yet stalled/asked permission
@@ -10304,7 +11083,7 @@ class ChatbotApp:
             if (
                 not has_hard_block
                 and hesitation_retries < int((getattr(self, "config", {}) or {}).get("max_tool_hesitation_nudges", 2) or 0)
-                and not self._detect_any_tool_calls(new_text)
+                and not ChatbotApp._detect_any_tool_calls(self, new_text)
             ):
                 post_t, visible_new = ChatbotApp._split_step_thought_and_visible(new_text)
                 if ChatbotApp._is_tool_hesitation(visible_new, mid_chain=True):
@@ -10316,18 +11095,30 @@ class ChatbotApp:
                         except Exception:
                             pass
                     self.process_queue.put({"status": "thinking_status", "content": "Continuing tool chain without hesitation..."})
+                    fmt_hint = ChatbotApp._tool_call_format_hint(self)
                     hesitation_prompt = list(new_prompt) + [
                         {"role": "assistant", "content": visible_new or new_text},
                         {
                             "role": "user",
                             "content": (
                                 "[SYSTEM CONTINUATION]: Do NOT stop to announce actions or ask permission. "
-                                "Invoke the next required tool(s) immediately now using exact full verbatim paths, "
+                                f"Invoke the next required tool(s) immediately now using exact full verbatim paths ({fmt_hint}), "
                                 "or if all required evidence is already gathered above, provide the complete final answer now."
                             ),
                         },
                     ]
-                    recovered_text = self._run_blocking_inference(hesitation_prompt, params)
+                    if use_live_ui_stream and "stream_callback" in inspect.signature(self._run_blocking_inference).parameters:
+                        _hes_think = bool(
+                            self._is_preopened_thought_model(getattr(self, "model", None), getattr(self, "model_path", ""))
+                            and bool((loop_params.get("chat_template_kwargs") or {}).get("enable_thinking", True))
+                        )
+                        hes_demux = _ChatStreamDemux(self.process_queue, start_in_thought=_hes_think)
+                        recovered_text = self._run_blocking_inference(hesitation_prompt, loop_params, stream_callback=hes_demux.feed)
+                        hes_demux.finish()
+                        if hes_demux.streamed_visible and ChatbotApp._detect_any_tool_calls(self, recovered_text):
+                            self.process_queue.put({"status": "streaming_replace", "content": ""})
+                    else:
+                        recovered_text = self._run_blocking_inference(hesitation_prompt, loop_params)
                     if recovered_text and len(recovered_text.strip()) >= 5:
                         new_text = recovered_text
                         new_prompt = hesitation_prompt
@@ -10336,7 +11127,7 @@ class ChatbotApp:
             return self._run_tool_loop(
                 new_text,
                 new_prompt,
-                params,
+                loop_params,
                 depth=depth + 1,
                 system_prompt_override=system_prompt_override,
                 tool_cache=tool_cache,
@@ -10684,10 +11475,13 @@ class ChatbotApp:
         return val if len(val) <= 44 else (val[:41] + "...")
 
     def _handle_tool_call_ui_start(self, msg: Dict[str, Any]):
-        """Creates an individual collapsed dropdown button in chat_history for a single tool invocation."""
+        """Creates an individual collapsed proxy dropdown button in chat_history for a single tool invocation."""
         hist = getattr(self, "chat_history", None)
         if hist is None:
             return
+        if self.state.get("current_think_block_id"):
+            ChatbotApp._handle_thought_close(self)
+
         call_id = str(msg.get("call_id") or f"tc_{int(time.time() * 1000)}")
         call_name = str(msg.get("call_name") or "tool")
         args = msg.get("args") or {}
@@ -10705,35 +11499,24 @@ class ChatbotApp:
             self.state["response_started"] = True
 
         lock_scroll, saved_y0, saved_top = self._capture_scroll_anchor(hist)
-        hist.config(state='normal')
+        cyc_tag = msg.get("nested_cyc_tag") or (self.state.get("current_deep_cook_cyc_tag") if self.state.get("deep_cook") else None)
+        live_preview_text = f"  Running {call_name}({preview})...\n" if preview else f"  Running {call_name}...\n"
 
-        def _toggle_tc(t=tc_tag, cid=call_id):
-            info = self.state.get("tool_call_ui_registry", {}).get(cid, {})
-            b_ref = info.get("btn")
-            lbl = info.get("base_label", base_label)
-            is_elided = str(hist.tag_cget(t, "elide")) in ("1", "True", "true")
-            new_elide = not is_elided
-            hist.tag_config(t, elide=new_elide)
-            if b_ref and hasattr(b_ref, "winfo_exists") and b_ref.winfo_exists():
-                b_ref.config(text=f"{'[+]' if new_elide else '[-]'} {lbl}")
-
-        fonts_d = getattr(self, "fonts", {}) or {}
-        btn_font = fonts_d.get("stats") or ("Segoe UI", 9)
-        log_font = fonts_d.get("log") or ("Consolas", 9)
-        btn = tk.Button(
-            hist,
-            text=f"[+] {base_label} ...",
-            bg=THEME.get("button_bg_color", "#1d1d24"),
-            fg=THEME.get("accent_highlight", "#ffaa33"),
-            relief=tk.FLAT,
-            font=btn_font,
-            cursor="hand2",
-            padx=5,
-            pady=1,
+        entry = ChatbotApp._create_proxy_dropdown(
+            self,
+            block_id=tc_tag,
+            kind="tool",
+            title=f"{base_label} ...",
+            fg_color=THEME.get("accent_highlight", "#ffaa33"),
+            body_tag=tc_body_tag,
+            initial_text=live_preview_text,
+            expanded=False,
+            nested_cyc_tag=cyc_tag,
         )
-        btn.config(command=_toggle_tc)
+        btn = entry.get("btn")
 
         reg[call_id] = {
+            "block_id": tc_tag,
             "tag": tc_tag,
             "body_tag": tc_body_tag,
             "btn": btn,
@@ -10741,32 +11524,23 @@ class ChatbotApp:
             "arg_suffix": arg_suffix,
         }
 
-        cyc_tag = msg.get("nested_cyc_tag") or (self.state.get("current_deep_cook_cyc_tag") if self.state.get("deep_cook") else None)
         if cyc_tag:
             nested = self.state.setdefault(f"nested_tags_{cyc_tag}", [])
             if tc_tag not in nested:
                 nested.append(tc_tag)
             self.state[f"tool_btn_{tc_tag}"] = (btn, call_id)
-            hist.insert(tk.END, "  ", (cyc_tag, "ai"))
-            hist.window_create(tk.END, window=btn)
-            hist.tag_add(cyc_tag, "end-2c", "end-1c")
-            hist.tag_add("ai", "end-2c", "end-1c")
-            hist.insert(tk.END, "\n", (cyc_tag, "ai"))
-        else:
-            hist.insert(tk.END, "\n", ("ai",))
-            hist.window_create(tk.END, window=btn)
-            hist.insert(tk.END, "\n", ("ai",))
 
-        hist.insert(tk.END, "  Running...\n", (tc_body_tag, tc_tag, "ai"))
-        hist.tag_config(tc_tag, elide=True, foreground="#9ab0c2", font=log_font, lmargin1=18, lmargin2=18)
         self.state["tool_calls_rendered"] = True
+        hist.config(state='normal')
         hist.mark_set("last_tool_call_end", tk.END + "-1c")
         hist.mark_gravity("last_tool_call_end", tk.LEFT)
+        ChatbotApp._advance_chronological_end(self, tk.END + "-1c")
+        self.state["current_visible_segment_start"] = None
         hist.config(state='disabled')
         self._restore_or_scroll_bottom(hist, lock_scroll, saved_y0, saved_top, target=tk.END)
 
     def _handle_tool_call_ui_done(self, msg: Dict[str, Any]):
-        """Populates full args, result, and completion status inside the per-call tool dropdown."""
+        """Populates full args, result, and completion status inside the per-call proxy tool dropdown."""
         hist = getattr(self, "chat_history", None)
         reg = self.state.get("tool_call_ui_registry", {})
         call_id = str(msg.get("call_id") or "")
@@ -10774,9 +11548,7 @@ class ChatbotApp:
             return
 
         info = reg[call_id]
-        tc_tag = info["tag"]
-        tc_body_tag = info["body_tag"]
-        btn = info.get("btn")
+        block_id = info.get("block_id") or info["tag"]
         arg_suffix = info.get("arg_suffix", "")
 
         call_name = str(msg.get("call_name") or "tool")
@@ -10788,13 +11560,6 @@ class ChatbotApp:
         new_base = f"🔧 {call_name}{arg_suffix} {icon} {dur_str}"
         info["base_label"] = new_base
 
-        try:
-            is_elided = str(hist.tag_cget(tc_tag, "elide")) in ("1", "True", "true")
-            if btn and hasattr(btn, "winfo_exists") and btn.winfo_exists():
-                btn.config(text=f"{'[+]' if is_elided else '[-]'} {new_base}")
-        except Exception:
-            pass
-
         args = msg.get("args") or {}
         try:
             args_str = json.dumps(args, indent=2, ensure_ascii=False, default=str)
@@ -10802,27 +11567,31 @@ class ChatbotApp:
             args_str = str(args)
         raw_res = str(msg.get("result") or "")
         if len(raw_res) > 8000:
-            res_str = raw_res[:8000] + f"\n... [truncated {len(raw_res)} total chars]"
+            _lines = raw_res.splitlines(keepends=True)
+            _kept, _used = [], 0
+            for _ln in _lines:
+                if _used + len(_ln) > 8000:
+                    break
+                _kept.append(_ln)
+                _used += len(_ln)
+            if _kept:
+                res_str = "".join(_kept).rstrip() + f"\n... [truncated: showing {len(_kept)} of {len(_lines)} lines]"
+            else:
+                res_str = raw_res[:8000] + f"\n... [truncated: showing 0 of {len(_lines)} full lines]"
         else:
             res_str = raw_res
 
         body_text = f"  Tool: {call_name}\n  Args: {args_str}\n  Result:\n{res_str}\n"
         lock_scroll, saved_y0, saved_top = self._capture_scroll_anchor(hist)
+        ChatbotApp._set_proxy_dropdown(self, block_id, body_text, new_title=new_base)
         try:
-            ranges = hist.tag_ranges(tc_body_tag)
             hist.config(state='normal')
-            if ranges and len(ranges) >= 2:
-                start = hist.index(ranges[0])
-                end = hist.index(ranges[-1])
-                hist.delete(start, end)
-                hist.insert(start, body_text, (tc_body_tag, tc_tag, "ai"))
-                new_end = hist.index(f"{start} + {len(body_text)} chars")
-            else:
-                hist.insert(tk.END, body_text, (tc_body_tag, tc_tag, "ai"))
-                new_end = hist.index(tk.END + "-1c")
-            if "last_tool_call_end" not in hist.mark_names() or hist.compare(new_end, ">", "last_tool_call_end"):
-                hist.mark_set("last_tool_call_end", new_end)
+            end_mk = f"{block_id}_end"
+            cmp_target = hist.index(end_mk) if end_mk in hist.mark_names() else hist.index(tk.END + "-1c")
+            if "last_tool_call_end" not in hist.mark_names() or hist.compare(cmp_target, ">", "last_tool_call_end"):
+                hist.mark_set("last_tool_call_end", cmp_target)
                 hist.mark_gravity("last_tool_call_end", tk.LEFT)
+            ChatbotApp._advance_chronological_end(self, cmp_target)
             hist.config(state='disabled')
         except Exception:
             try:
@@ -12080,6 +12849,43 @@ class ChatbotApp:
             self.state.pop("active_subagent", None)
             self._revert_status_label()
 
+    def _handle_subagent_spawn(self, msg):
+        """Consume orchestration_manager 'subagent_spawn' lifecycle events.
+
+        These were previously dropped into the void: the dispatcher only had a
+        'subagent_status' entry, so spawn/stream/done never reached the UI.
+        """
+        lvl = msg.get("level", "?")
+        label = msg.get("label", f"Lvl {lvl}")
+        sub_id = msg.get("subagent_id", "")
+        if sub_id:
+            self.state.setdefault("active_subagents", {})[sub_id] = {"level": lvl, "label": label}
+        self._update_status_label_text(
+            f"Spawning: {label}...",
+            tooltip_text=f"Initializing Subagent {label}",
+        )
+
+    def _handle_subagent_stream(self, msg):
+        """Stream subagent reasoning/output chunks into the thinking display."""
+        chunk = msg.get("chunk", "")
+        if self.thinking_display and self.thinking_display.winfo_exists():
+            preview = chunk[:40].strip() if len(chunk) > 40 else chunk.strip()
+            if preview:
+                self.thinking_display.update_status(f"Subagent: {preview}...")
+
+    def _handle_subagent_done(self, msg):
+        """Consume orchestration_manager 'subagent_done' lifecycle events."""
+        lvl = msg.get("level", "?")
+        sub_id = msg.get("subagent_id", "")
+        dur = msg.get("duration_ms", 0) / 1000.0
+        active = self.state.get("active_subagents")
+        if isinstance(active, dict) and sub_id:
+            active.pop(sub_id, None)
+        self._update_status_label_text(
+            f"Subagent Lvl {lvl} Finished ({dur:.1f}s)",
+            tooltip_text=f"Completed in {dur:.1f} seconds.",
+        )
+
     def _synthesis_worker(self, task):
         """Background worker for master summary generation."""
         try:
@@ -12360,11 +13166,7 @@ class ChatbotApp:
             )
             synth_params = dict(params)
             synth_params["max_tokens"] = 4096
-            synth_params["chat_template_kwargs"] = {
-                "enable_thinking": False,
-                "reasoning_effort": "low",
-                "reasoning_strength": "off"
-            }
+            synth_params["chat_template_kwargs"] = self._build_chat_template_kwargs(False, "off")
             msgs = [
                 {"role": "system", "content": _l6_sys},
                 {"role": "user", "content": final_prompt}
@@ -12386,7 +13188,12 @@ class ChatbotApp:
                     {"role": "system", "content": _l6_sys},
                     {"role": "user", "content": f"User Query: {user_msg}\n\nVerified Findings:\n{history_subset}\n\nOutput ONLY the final answer directly."}
                 ]
-                retry_raw = self._run_blocking_inference(retry_msgs, synth_params)
+                if can_stream:
+                    retry_demux = _ChatStreamDemux(self.process_queue)
+                    retry_raw = self._run_blocking_inference(retry_msgs, synth_params, stream_callback=retry_demux.feed)
+                    retry_demux.finish()
+                else:
+                    retry_raw = self._run_blocking_inference(retry_msgs, synth_params)
                 full_compiled_text = self._sanitize_synthesis_output(retry_raw)
 
             self.process_queue.put({"status": "log_update", "content": "[LEVEL6] Serenity Prime synthesis complete.\n"})
@@ -12432,8 +13239,12 @@ class ChatbotApp:
         if not thinking_enabled or not think_log or not str(think_log).strip():
             think_log = ""
 
+        # Seal any open thought proxy dropdown cleanly
+        if self.state.get("current_think_block_id"):
+            ChatbotApp._handle_thought_close(self)
+
         # Clean up empty thought button/frame if no thoughts exist
-        if not think_log:
+        if not think_log and not self.state.get("thought_streamed"):
             btn = self.state.get("current_think_btn")
             if btn and btn.winfo_exists():
                 try: btn.destroy()
@@ -12449,56 +13260,53 @@ class ChatbotApp:
                 except: pass
 
         render_mode = self.config.get("media_rendering", 2)
-        render_start = start_idx if start_idx else "1.0"
+        inline_md = bool(self.config.get("inline_markdown", True))
+        floor_idx = ChatbotApp._get_chronological_floor(self)
+        render_start = start_idx if start_idx else floor_idx
+        try:
+            if hist.compare(render_start, "<", floor_idx):
+                render_start = floor_idx
+        except Exception:
+            render_start = floor_idx
         lock_scroll, saved_y0, saved_top = self._capture_scroll_anchor(hist)
 
-        # 4 & 5. Atomic Reset & UI Rendering
+        # 4 & 5. Atomic Reset & UI Rendering (never delete before last_chronological_end, never relocate thought dropdowns)
         has_tool_mark = bool(self.state.get("tool_calls_rendered")) and ("last_tool_call_end" in hist.mark_names())
         if not self.state.get("deep_cook"):
             hist.config(state='normal')
             if think_log and thinking_enabled:
-                think_tag = self.state.get("current_think_tag")
-                ranges = hist.tag_ranges(think_tag) if think_tag else None
-                if self.state.get("thought_streamed") and ranges and len(ranges) >= 2:
-                    # Streamed thoughts: in-place dropdown above response
-                    btn = self.state.get("current_think_btn")
-                    hist.tag_config(think_tag, elide=True)
-                    if btn and btn.winfo_exists():
-                        btn.config(text="[+] View Thinking Process")
-                    if render_mode > 0:
-                        self._apply_markdown(ranges[0], ranges[-1], (think_tag, "md_thought"), is_thought=True)
-                    ai_text_start = ranges[-1]
-                    if has_tool_mark and hist.compare("last_tool_call_end", ">", ai_text_start):
-                        ai_text_start = hist.index("last_tool_call_end")
-                    curr_text = hist.get(ai_text_start, tk.END).strip()
+                if self.state.get("thought_streamed"):
+                    # Streamed thoughts already reside in chronological proxy dropdown(s)
+                    tail_start = floor_idx
+                    curr_text = hist.get(tail_start, tk.END).strip()
                     if is_halted:
-                        render_start = ai_text_start
+                        render_start = tail_start
                     else:
                         has_leak = any(t in curr_text for t in ["<think>", "<|channel>", "to=self", "<channel|>", "</think>", "<thought>"])
                         if has_leak:
-                            try: hist.delete(ai_text_start, tk.END)
+                            try: hist.delete(tail_start, tk.END)
                             except: pass
                             if final_answer:
                                 self._append_to_chat(final_answer, "ai")
                         elif final_answer and not (curr_text.endswith(final_answer.strip()[-40:]) if len(final_answer) >= 40 else final_answer.strip() in curr_text):
                             self._append_to_chat(final_answer, "ai")
-                        render_start = ai_text_start
+                        render_start = tail_start
                 else:
-                    # Non-streamed or fallback: reconstruct cleanly without wiping tool dropdowns
+                    # Non-streamed fallback: create a collapsed proxy dropdown without wiping chronological blocks
                     if is_halted:
-                        render_start = hist.index("last_tool_call_end") if has_tool_mark else (start_idx if start_idx else "1.0")
+                        render_start = floor_idx
                     else:
-                        if has_tool_mark:
-                            del_start = hist.index("last_tool_call_end")
+                        if has_tool_mark or ("last_chronological_end" in hist.mark_names()):
+                            del_start = floor_idx
                             try: hist.delete(del_start, tk.END)
                             except: pass
                         else:
                             if start_idx:
                                 try:
-                                    if "user_prompt_end" in hist.mark_names() and hist.compare(start_idx, "<", "user_prompt_end"):
-                                        start_idx = hist.index("user_prompt_end")
+                                    if hist.compare(start_idx, "<", floor_idx):
+                                        start_idx = floor_idx
                                 except Exception:
-                                    pass
+                                    start_idx = floor_idx
                                 curr_rendered = hist.get(start_idx, tk.END).strip()
                                 has_leak = any(t in curr_rendered for t in ["<think>", "<|channel>", "to=self", "<channel|>", "</think>", "<thought>"])
                                 if not self.state.get("response_started") or has_leak:
@@ -12506,55 +13314,26 @@ class ChatbotApp:
                                     except: pass
                             else:
                                 start_idx = hist.index(tk.END + "-1c")
-                            hist.insert(tk.END, f"\n\n{self._get_persona_label()}: ", "ai_lead")
-                    
-                    dd_frame = tk.Frame(hist, bg=THEME.get("bg_color", "#181410"))
-                    self.state["current_dropdown_frame"] = dd_frame
-                    hist.insert(tk.END, "\n", ("ai",))
-                    hist.window_create(tk.END, window=dd_frame)
-                    hist.insert(tk.END, "\n", ("ai",))
-
-                    think_tag = f"think_block_{int(time.time() * 1000)}"
-                    self.state["current_think_tag"] = think_tag
-                    def toggle_thoughts(tag=think_tag, b=None):
-                        is_elided = str(hist.tag_cget(tag, "elide")) in ["1", "True", "true"]
-                        if is_elided:
-                            hist.tag_config(tag, elide=False)
-                            if b: b.config(text="[-] Hide Thinking")
-                        else:
-                            hist.tag_config(tag, elide=True)
-                            if b: b.config(text="[+] View Thinking Process")
-
-                    btn_bg = THEME.get("button_bg_color", "#24201c")
-                    accent = THEME.get("electric_blue", "#00bfff")
-                    btn_active = THEME.get("button_active_color", "#382e24")
-                    accent_hl = THEME.get("accent_highlight", "#ff8800")
-
-                    btn = tk.Button(dd_frame, text="[+] View Thinking Process", bg=btn_bg, fg=accent, 
-                                    activebackground=btn_active, activeforeground=accent_hl, 
-                                    relief=tk.FLAT, font=self.fonts["stats"], cursor="hand2", padx=6, pady=2)
-                    btn.config(command=lambda t=think_tag, b=btn: toggle_thoughts(t, b))
-                    if not hasattr(self, 'thought_dropdown_buttons'):
+                            if not self.state.get("response_started"):
+                                hist.insert(tk.END, f"\n\n{self._get_persona_label()}: ", "ai_lead")
+                                self.state["response_started"] = True
+                    self.chunk_counter = getattr(self, "chunk_counter", 0) + 1
+                    bid = f"think_block_{int(time.time() * 1000)}_{self.chunk_counter}"
+                    entry = ChatbotApp._create_proxy_dropdown(
+                        self,
+                        block_id=bid,
+                        kind="thought",
+                        title="View Thinking Process",
+                        fg_color=THEME.get("electric_blue", "#00bfff"),
+                        body_tag=bid,
+                        initial_text=think_log.strip(),
+                        expanded=False,
+                    )
+                    if not hasattr(self, "thought_dropdown_buttons"):
                         self.thought_dropdown_buttons = []
-                    self.thought_dropdown_buttons.append(btn)
-                    self.state["current_think_btn"] = btn
-
-                    agentic_btn = self.state.get("current_agentic_btn")
-                    if agentic_btn and agentic_btn.winfo_exists():
-                        btn.pack(side=tk.LEFT, padx=(0, 4), before=agentic_btn)
-                    else:
-                        btn.pack(side=tk.LEFT, padx=(0, 4))
-
-                    thought_start = hist.index(tk.END + "-1c")
-                    hist.insert(tk.END, think_log.strip() + "\n\n", (think_tag, "md_thought"))
-                    thought_end = hist.index(tk.END + "-1c")
-
-                    if render_mode > 0:
-                        self._apply_markdown(thought_start, thought_end, (think_tag, "md_thought"), is_thought=True)
-
-                    hist.tag_config(think_tag, elide=True, lmargin1=20, lmargin2=20)
-
-                    # Append Final Answer strictly after thoughts
+                    if entry.get("btn"):
+                        self.thought_dropdown_buttons.append(entry["btn"])
+                    hist.config(state='normal')
                     render_start = hist.index(tk.END + "-1c")
                     if final_answer:
                         self._append_to_chat(final_answer, "ai")
@@ -12562,9 +13341,9 @@ class ChatbotApp:
                 # No thoughts
                 if not self.state.get("response_started", False):
                     self._display_ai_message(final_answer, is_streaming=False)
-                    render_start = start_idx if start_idx else "1.0"
+                    render_start = floor_idx
                 else:
-                    tail_start = hist.index("last_tool_call_end") if has_tool_mark else start_idx
+                    tail_start = floor_idx
                     curr_text = hist.get(tail_start, tk.END).strip()
                     if is_halted:
                         render_start = tail_start
@@ -12572,11 +13351,9 @@ class ChatbotApp:
                         has_leak = any(t in curr_text for t in ["<think>", "<|channel>", "to=self", "<channel|>", "</think>", "<thought>"])
                         if has_leak:
                             try:
-                                if "user_prompt_end" in hist.mark_names() and hist.compare(tail_start, "<", "user_prompt_end"):
-                                    tail_start = hist.index("user_prompt_end")
                                 hist.delete(tail_start, tk.END)
                             except: pass
-                            if not has_tool_mark:
+                            if not has_tool_mark and "last_chronological_end" not in hist.mark_names():
                                 hist.insert(tk.END, f"\n\n{self._get_persona_label()}: ", "ai_lead")
                             render_start = hist.index(tk.END + "-1c")
                             if final_answer:
@@ -12625,8 +13402,9 @@ class ChatbotApp:
 
         hist.config(state='normal')
         render_end = hist.index(tk.END + "-1c")
-        if render_mode > 0 and render_start:
+        if render_mode > 0 and inline_md and render_start:
             self._apply_markdown(render_start, render_end, ("ai",))
+        if render_mode > 0 and render_start:
             self._post_process_media(start_idx=render_start)
         
         # Embed RLHF Feedback Widget
@@ -12801,8 +13579,12 @@ class ChatbotApp:
         except: pass
         
         self.state["response_started"] = False
+        self.state["response_start_idx"] = None
+        self.state["response_content_start_idx"] = None
+        self.state["current_visible_segment_start"] = None
         self.state.pop("active_subagent", None)
         self.state["thought_streamed"] = False
+        self.state["current_think_block_id"] = None
         self.state["current_think_tag"] = None
         self.state["current_think_btn"] = None
         self.state["agentic_streamed"] = False
@@ -12812,6 +13594,7 @@ class ChatbotApp:
         self.state["current_deep_cook_cyc_tag"] = None
         self.state["tool_calls_rendered"] = False
         self.state["thought_stream_lead_cleaned"] = False
+        self.text_buffer = ""
         self.thought_stream_buffer = ""
         self.agentic_stream_buffer = ""
         self.root.after(1500, lambda *args: self.set_avatar_state("listening"))
@@ -12980,6 +13763,19 @@ class ChatbotApp:
             if hasattr(self, 'model_paths'):
                 self.save_config()
 
+    @staticmethod
+    def _sanitize_font_family(family: Optional[str], is_mono: bool = False) -> str:
+        """Replace JIS Yen-glyph fonts that render backslash '\\' as '¥' with clean Latin fonts."""
+        default_fam = "Consolas" if is_mono else "Segoe UI"
+        fam = str(family or "").strip()
+        if not fam:
+            return default_fam
+        low = fam.lower()
+        for jis_pat in ("yu gothic", "yugothic", "ms gothic", "msgothic", "ms mincho", "msmincho", "meiryo"):
+            if jis_pat in low:
+                return default_fam
+        return fam
+
     def apply_font_family(self, ui_family=None, mono_family=None, persist=True):
         """
         Dynamically adjusts font families across all UI components and markdown tags.
@@ -12989,8 +13785,8 @@ class ChatbotApp:
         if mono_family is None and hasattr(self, 'config') and self.config:
             mono_family = self.config.get("mono_font", "Consolas")
             
-        ui_family = ui_family or "Segoe UI"
-        mono_family = mono_family or "Consolas"
+        ui_family = self._sanitize_font_family(ui_family, is_mono=False)
+        mono_family = self._sanitize_font_family(mono_family, is_mono=True)
         
         mono_keys = {
             "log", "log_bold", "stats", "stats_bold",
@@ -13004,11 +13800,12 @@ class ChatbotApp:
             except Exception:
                 pass
                 
-        if persist and hasattr(self, 'config') and self.config is not None:
-            self.config["ui_font"] = ui_family
-            self.config["mono_font"] = mono_family
-            if hasattr(self, 'model_paths'):
-                self.save_config()
+        if hasattr(self, 'config') and self.config is not None:
+            if persist or self.config.get("ui_font") != ui_family or self.config.get("mono_font") != mono_family:
+                self.config["ui_font"] = ui_family
+                self.config["mono_font"] = mono_family
+                if persist and hasattr(self, 'model_paths'):
+                    self.save_config()
 
     def zoom_in(self, event=None):
         curr_scale = self.config.get("text_scale", 100) if hasattr(self, 'config') and self.config else 100
@@ -13427,35 +14224,24 @@ class ChatbotApp:
 
                 think_content = m.get('reasoning_content') or m.get('think_log')
                 if think_content and isinstance(think_content, str) and think_content.strip():
-                    think_tag = f"hist_think_{int(time.time() * 1000)}_{random.randint(100, 999)}"
-                    dd_frame = tk.Frame(hist, bg=THEME.get("bg_color", "#181410"))
-                    btn = tk.Button(dd_frame, text="[+] View Thinking Process", 
-                                    bg=THEME.get("button_bg_color", "#24201c"), 
-                                    fg=THEME.get("electric_blue", "#00bfff"),
-                                    relief=tk.FLAT, font=self.fonts["stats"], cursor="hand2", padx=6, pady=2)
-                    def toggle_hist_thoughts(t=think_tag, b=btn):
-                        is_el = str(hist.tag_cget(t, "elide")) in ["1", "True", "true"]
-                        if is_el:
-                            hist.tag_config(t, elide=False)
-                            b.config(text="[-] Hide Thinking")
-                        else:
-                            hist.tag_config(t, elide=True)
-                            b.config(text="[+] View Thinking Process")
-                    btn.config(command=toggle_hist_thoughts)
-                    btn.pack(side=tk.LEFT, padx=(0, 4))
-                    hist.window_create(tk.END, window=dd_frame)
-                    hist.insert(tk.END, "\n", ("ai",))
-                    t_start = hist.index(tk.END + "-1c")
-                    hist.insert(tk.END, f"{think_content.strip()}\n\n", (think_tag, "md_thought"))
-                    t_end = hist.index(tk.END + "-1c")
-                    hist.tag_config(think_tag, elide=True, lmargin1=20, lmargin2=20)
-                    if self.config.get("media_rendering", 2) > 0:
-                        self._apply_markdown(t_start, t_end, (think_tag, "md_thought"), is_thought=True)
+                    self.chunk_counter = getattr(self, "chunk_counter", 0) + 1
+                    bid = f"hist_think_{int(time.time() * 1000)}_{self.chunk_counter}"
+                    self._create_proxy_dropdown(
+                        block_id=bid,
+                        kind="thought",
+                        title="View Thinking Process",
+                        fg_color=THEME.get("electric_blue", "#00bfff"),
+                        body_tag=bid,
+                        initial_text=think_content.strip(),
+                        expanded=False,
+                    )
+                    hist.config(state='normal')
 
+                ans_start = hist.index(tk.END + "-1c")
                 hist.insert(tk.END, f"{content_str}\n", ("ai",))
                 e_idx = hist.index(tk.END + "-1c")
-                if self.config.get("media_rendering", 2) > 0:
-                    self._apply_markdown(s_idx, e_idx, ("ai",))
+                if self.config.get("media_rendering", 2) > 0 and self.config.get("inline_markdown", True):
+                    self._apply_markdown(ans_start, e_idx, ("ai",))
         hist.config(state='disabled')
         hist.see(tk.END)
         self._user_scrolled_up = False
@@ -13542,6 +14328,16 @@ class ChatbotApp:
             pass
         self.state["running"] = False
         self.stop_process.set()
+        if getattr(self, "network_watchdog", None) is not None:
+            try:
+                self.network_watchdog.stop(timeout=1.5)
+            except Exception:
+                pass
+        if getattr(self, "p2p_http_server", None) is not None:
+            try:
+                self.p2p_http_server.stop(timeout=1.5)
+            except Exception:
+                pass
         if self.model and self.config.get("history_autosave_mode", "End") in ("End", "Close"):
             self.save_history()
         ChatbotApp._evacuate_model_vram(self, reason="[APEX] Shutting down; evacuating VRAM/RAM...")
@@ -13926,6 +14722,7 @@ class ChatbotApp:
             "history_mode": derived_hist_mode,
             "monitor_graph_mode": False,
             "offline_mode": False,
+            "true_autonomy_enabled": False,
             "kiwix_search_enabled": True,
             "kiwix_zim_dir": "",
             "extended_archive_dir": "",
@@ -13961,8 +14758,13 @@ class ChatbotApp:
         self.config.setdefault("budget_recovery_mode", self.config["overfill_behavior_mode"])
 
         try:
-            set_offline_mode(bool(self.config.get("offline_mode", False)))
+            offline_on = bool(self.config.get("offline_mode", False))
+            set_offline_mode(offline_on)
+            if not offline_on and self.config.get("true_autonomy_enabled", False):
+                self.config["true_autonomy_enabled"] = False
+                print("[SECURITY] True Autonomy force-disabled on startup because Offline Mode is OFF.")
         except Exception as ne:
+            self.config["true_autonomy_enabled"] = False
             print(f"[OFFLINE] Failed to apply offline guard from config: {ne}")
 
         if "custom_templates" not in self.config or not self.config["custom_templates"]:
@@ -14082,7 +14884,7 @@ class ChatbotApp:
             prompt_fg = THEME.get("prompt_text_color", accent_sec)
             resp_fg = THEME.get("response_text_color", chat_fg)
             log_fg = THEME.get("log_text_color", accent_sec)
-            thought_fg = THEME.get("thought_text_color", desaturate_color(resp_fg))
+            thought_fg = THEME.get("thought_text_color") or ("#8e99a8" if dark_mode else "#5f6b7a")
             h1_fg = THEME.get("header_1_color", accent_hl)
             h2_fg = THEME.get("header_2_color", accent_sec)
             h3_fg = THEME.get("header_3_color", accent)
@@ -14134,6 +14936,8 @@ class ChatbotApp:
                 self.chat_history.tag_config("md_italic", foreground=accent_sec)
                 self.chat_history.tag_config("md_bold_italic", foreground=h1_fg)
                 self.chat_history.tag_config("md_thought", foreground=thought_fg)
+                self.chat_history.tag_config("md_thought_bold", foreground=thought_fg)
+                self.chat_history.tag_config("md_thought_italic", foreground=thought_fg)
                 self.chat_history.tag_config("md_code", foreground=h1_fg, background="#050505" if dark_mode else "#111111")
                 self.chat_history.tag_config("md_list", foreground=resp_fg)
                 self.chat_history.tag_config("md_math_inline", foreground=accent_sec)
@@ -14157,6 +14961,8 @@ class ChatbotApp:
                 self.past_history_view.tag_config("md_bold", foreground=accent)
                 self.past_history_view.tag_config("md_italic", foreground=accent_sec)
                 self.past_history_view.tag_config("md_thought", foreground=thought_fg)
+                self.past_history_view.tag_config("md_thought_bold", foreground=thought_fg)
+                self.past_history_view.tag_config("md_thought_italic", foreground=thought_fg)
                 self.past_history_view.tag_config("md_code", foreground=h1_fg, background="#050505" if dark_mode else "#111111")
                 
             if hasattr(self, 'user_input') and self.user_input and self.user_input.winfo_exists():
@@ -14234,6 +15040,9 @@ class ChatbotApp:
                 self.system_status_label.config(bg=bg, fg=accent)
             if hasattr(self, 'hw_mode_label') and self.hw_mode_label and self.hw_mode_label.winfo_exists():
                 self.hw_mode_label.config(bg=bg, fg=accent_hl)
+            if hasattr(self, 'p2p_mail_btn') and self.p2p_mail_btn and self.p2p_mail_btn.winfo_exists():
+                self.p2p_mail_btn.config(bg=THEME.get("button_bg_color", widget_bg), activebackground=THEME.get("button_active_color", widget_bg))
+                self._refresh_p2p_mail_badge()
             if hasattr(self, 'persona_label') and self.persona_label and self.persona_label.winfo_exists():
                 self.persona_label.config(bg=bg, fg=accent)
 
@@ -14416,6 +15225,7 @@ class ChatbotApp:
             'dynamic_params_enabled': self.config.get("dynamic_params_enabled", True),
             'startup_count': self.config.get("startup_count", 0),
             'offline_mode': self.config.get("offline_mode", False),
+            'true_autonomy_enabled': bool(self.config.get("true_autonomy_enabled", False)) and bool(self.config.get("offline_mode", False)),
             'kiwix_search_enabled': self.config.get("kiwix_search_enabled", True),
             'kiwix_zim_dir': self.config.get("kiwix_zim_dir", ""),
             'extended_archive_dir': self.config.get("extended_archive_dir", ""),
@@ -14555,21 +15365,24 @@ class ChatbotApp:
         m_lower = (self.model_path or "").lower()
         if "muse" in m_lower and "glimmer" in m_lower:
             inf_params["stop"] = [s for s in inf_params.get("stop", []) if s != "<|eom|>"]
-        # Never stop on <tool_call|> (truncates parallel/chained tool calls after call #1); stop before <|tool_response> instead
-        if "<tool_call|>" in inf_params.get("stop", []):
-            inf_params["stop"] = [s for s in inf_params["stop"] if s != "<tool_call|>"]
-            if "gemma" in m_lower and "<|tool_response>" not in inf_params["stop"]:
+        # Never stop on tool-call closers (<tool_call|>, </tool_call>) so parallel/chained tool calls complete cleanly
+        _bad_tool_stops = {"<tool_call|>", "</tool_call>"}
+        if any(s in _bad_tool_stops for s in inf_params.get("stop", [])):
+            had_gemma_tc = "<tool_call|>" in inf_params.get("stop", [])
+            inf_params["stop"] = [s for s in inf_params["stop"] if s not in _bad_tool_stops]
+            if had_gemma_tc and "gemma" in m_lower and "<|tool_response>" not in inf_params["stop"]:
                 inf_params["stop"].append("<|tool_response>")
             
         r_strength = str(self.config.get("reasoning_strength", self.config.get("muse_reasoning_strength", "medium"))).lower().strip()
         thinking_enabled = (r_strength != "off") and bool(self.config.get("thinking_checkbox", True))
+        if thinking_enabled:
+            # Never stop on thought closers when thinking is enabled (prevents halting right before answer/tool calls)
+            _thought_closer_stops = {"</think>", "</thought>", "<channel|>", "</channel|>"}
+            inf_params["stop"] = [s for s in inf_params.get("stop", []) if s not in _thought_closer_stops]
         if "diffusion" not in m_lower:
-            effort_mapped = r_strength if r_strength in ("low", "medium", "high", "xhigh") else "medium"
-            inf_params.setdefault("chat_template_kwargs", {}).update({
-                "enable_thinking": thinking_enabled,
-                "reasoning_effort": effort_mapped if thinking_enabled else "low",
-                "reasoning_strength": r_strength if thinking_enabled else "low"
-            })
+            inf_params.setdefault("chat_template_kwargs", {}).update(
+                self._build_chat_template_kwargs(thinking_enabled, r_strength)
+            )
 
         # --- Sampler Hygiene: Filter unsupported params for llama-cpp-python stability ---
         supported_keys = {
@@ -14578,6 +15391,7 @@ class ChatbotApp:
             "grammar", "logit_bias", "logprobs", "typical_p", "tfs_z", 
             "mirostat_mode", "mirostat_tau", "mirostat_eta", "model", "messages",
             "seed", "echo", "repeat_last_n", "chat_template_kwargs",
+            "tools", "tool_choice",
             "diffusion_eb_max_steps", "diffusion_eb_entropy_bound", "diffusion_steps"
         }
         

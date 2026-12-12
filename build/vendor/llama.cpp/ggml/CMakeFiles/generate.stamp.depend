@@ -1,0 +1,23 @@
+# CMake generation dependency list for this directory.
+C:/Users/ccrg6/Desktop/Serenities/Environment M/build/CMakeFiles/4.4.0/CMakeASMCompiler.cmake
+C:/Users/ccrg6/Desktop/Serenities/Environment M/llama-cpp-python-src/llama-cpp-python-src/vendor/llama.cpp/ggml/CMakeLists.txt
+C:/Users/ccrg6/Desktop/Serenities/Environment M/llama-cpp-python-src/llama-cpp-python-src/vendor/llama.cpp/ggml/cmake/ggml-config.cmake.in
+C:/w64devkit/share/cmake-4.4/Modules/BasicConfigVersion-SameMajorVersion.cmake.in
+C:/w64devkit/share/cmake-4.4/Modules/CMakeASMInformation.cmake
+C:/w64devkit/share/cmake-4.4/Modules/CMakePackageConfigHelpers.cmake
+C:/w64devkit/share/cmake-4.4/Modules/CheckCSourceCompiles.cmake
+C:/w64devkit/share/cmake-4.4/Modules/CheckIncludeFile.cmake
+C:/w64devkit/share/cmake-4.4/Modules/CheckIncludeFileCXX.cmake
+C:/w64devkit/share/cmake-4.4/Modules/CheckLibraryExists.cmake
+C:/w64devkit/share/cmake-4.4/Modules/Compiler/MSVC-ASM.cmake
+C:/w64devkit/share/cmake-4.4/Modules/FindPackageHandleStandardArgs.cmake
+C:/w64devkit/share/cmake-4.4/Modules/FindPackageMessage.cmake
+C:/w64devkit/share/cmake-4.4/Modules/FindThreads.cmake
+C:/w64devkit/share/cmake-4.4/Modules/GNUInstallDirs.cmake
+C:/w64devkit/share/cmake-4.4/Modules/Internal/CMakeASMLinkerInformation.cmake
+C:/w64devkit/share/cmake-4.4/Modules/Internal/CheckSourceCompiles.cmake
+C:/w64devkit/share/cmake-4.4/Modules/Platform/Linker/GNU.cmake
+C:/w64devkit/share/cmake-4.4/Modules/Platform/Linker/Windows-ASM.cmake
+C:/w64devkit/share/cmake-4.4/Modules/Platform/Linker/Windows-GNU-ASM.cmake
+C:/w64devkit/share/cmake-4.4/Modules/Platform/Linker/Windows-GNU.cmake
+C:/w64devkit/share/cmake-4.4/Modules/WriteBasicConfigVersionFile.cmake

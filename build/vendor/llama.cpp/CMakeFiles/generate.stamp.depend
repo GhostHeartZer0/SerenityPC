@@ -1,0 +1,17 @@
+# CMake generation dependency list for this directory.
+C:/Users/ccrg6/Desktop/Serenities/Environment M/llama-cpp-python-src/llama-cpp-python-src/vendor/llama.cpp/CMakeLists.txt
+C:/Users/ccrg6/Desktop/Serenities/Environment M/llama-cpp-python-src/llama-cpp-python-src/vendor/llama.cpp/cmake/build-info.cmake
+C:/Users/ccrg6/Desktop/Serenities/Environment M/llama-cpp-python-src/llama-cpp-python-src/vendor/llama.cpp/cmake/common.cmake
+C:/Users/ccrg6/Desktop/Serenities/Environment M/llama-cpp-python-src/llama-cpp-python-src/vendor/llama.cpp/cmake/license.cmake
+C:/Users/ccrg6/Desktop/Serenities/Environment M/llama-cpp-python-src/llama-cpp-python-src/vendor/llama.cpp/cmake/llama-config.cmake.in
+C:/Users/ccrg6/Desktop/Serenities/Environment M/llama-cpp-python-src/llama-cpp-python-src/vendor/llama.cpp/cmake/llama.pc.in
+C:/Users/ccrg6/Desktop/Serenities/Environment M/llama-cpp-python-src/llama-cpp-python-src/vendor/llama.cpp/cmake/win-app.cmake
+C:/Users/ccrg6/Desktop/Serenities/Environment M/llama-cpp-python-src/llama-cpp-python-src/vendor/llama.cpp/ggml/cmake/common.cmake
+C:/w64devkit/share/cmake-4.4/Modules/BasicConfigVersion-SameMajorVersion.cmake.in
+C:/w64devkit/share/cmake-4.4/Modules/CMakePackageConfigHelpers.cmake
+C:/w64devkit/share/cmake-4.4/Modules/CheckIncludeFileCXX.cmake
+C:/w64devkit/share/cmake-4.4/Modules/FindGit.cmake
+C:/w64devkit/share/cmake-4.4/Modules/FindPackageHandleStandardArgs.cmake
+C:/w64devkit/share/cmake-4.4/Modules/FindPackageMessage.cmake
+C:/w64devkit/share/cmake-4.4/Modules/GNUInstallDirs.cmake
+C:/w64devkit/share/cmake-4.4/Modules/WriteBasicConfigVersionFile.cmake

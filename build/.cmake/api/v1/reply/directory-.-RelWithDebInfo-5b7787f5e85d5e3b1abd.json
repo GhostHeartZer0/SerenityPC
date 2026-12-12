@@ -1,0 +1,481 @@
+{
+	"backtraceGraph" : 
+	{
+		"commands" : 
+		[
+			"install",
+			"llama_cpp_python_install_target"
+		],
+		"files" : 
+		[
+			"CMakeLists.txt"
+		],
+		"nodes" : 
+		[
+			{
+				"file" : 0
+			},
+			{
+				"command" : 1,
+				"file" : 0,
+				"line" : 142,
+				"parent" : 0
+			},
+			{
+				"command" : 0,
+				"file" : 0,
+				"line" : 20,
+				"parent" : 1
+			},
+			{
+				"command" : 0,
+				"file" : 0,
+				"line" : 29,
+				"parent" : 1
+			},
+			{
+				"command" : 1,
+				"file" : 0,
+				"line" : 143,
+				"parent" : 0
+			},
+			{
+				"command" : 0,
+				"file" : 0,
+				"line" : 20,
+				"parent" : 4
+			},
+			{
+				"command" : 0,
+				"file" : 0,
+				"line" : 29,
+				"parent" : 4
+			},
+			{
+				"command" : 1,
+				"file" : 0,
+				"line" : 145,
+				"parent" : 0
+			},
+			{
+				"command" : 0,
+				"file" : 0,
+				"line" : 20,
+				"parent" : 7
+			},
+			{
+				"command" : 0,
+				"file" : 0,
+				"line" : 29,
+				"parent" : 7
+			},
+			{
+				"command" : 1,
+				"file" : 0,
+				"line" : 150,
+				"parent" : 0
+			},
+			{
+				"command" : 0,
+				"file" : 0,
+				"line" : 20,
+				"parent" : 10
+			},
+			{
+				"command" : 0,
+				"file" : 0,
+				"line" : 29,
+				"parent" : 10
+			},
+			{
+				"command" : 0,
+				"file" : 0,
+				"line" : 162,
+				"parent" : 0
+			},
+			{
+				"command" : 0,
+				"file" : 0,
+				"line" : 166,
+				"parent" : 0
+			},
+			{
+				"command" : 0,
+				"file" : 0,
+				"line" : 170,
+				"parent" : 0
+			},
+			{
+				"command" : 0,
+				"file" : 0,
+				"line" : 174,
+				"parent" : 0
+			},
+			{
+				"command" : 1,
+				"file" : 0,
+				"line" : 210,
+				"parent" : 0
+			},
+			{
+				"command" : 0,
+				"file" : 0,
+				"line" : 20,
+				"parent" : 17
+			},
+			{
+				"command" : 0,
+				"file" : 0,
+				"line" : 29,
+				"parent" : 17
+			},
+			{
+				"command" : 0,
+				"file" : 0,
+				"line" : 212,
+				"parent" : 0
+			},
+			{
+				"command" : 0,
+				"file" : 0,
+				"line" : 216,
+				"parent" : 0
+			}
+		]
+	},
+	"codemodelVersion" : 
+	{
+		"major" : 2,
+		"minor" : 11
+	},
+	"installers" : 
+	[
+		{
+			"backtrace" : 2,
+			"component" : "Unspecified",
+			"destination" : "C:/Users/ccrg6/Desktop/Serenities/Environment M/llama-cpp-python-src/llama-cpp-python-src/llama_cpp/lib",
+			"paths" : 
+			[
+				"vendor/llama.cpp/src/RelWithDebInfo/llama.lib"
+			],
+			"targetId" : "llama::@861f781b9061fea4400e",
+			"targetIndex" : 8,
+			"targetIsImportLibrary" : true,
+			"type" : "target"
+		},
+		{
+			"backtrace" : 2,
+			"component" : "Unspecified",
+			"destination" : "C:/Users/ccrg6/Desktop/Serenities/Environment M/llama-cpp-python-src/llama-cpp-python-src/llama_cpp/lib",
+			"paths" : 
+			[
+				"bin/RelWithDebInfo/llama.dll"
+			],
+			"targetId" : "llama::@861f781b9061fea4400e",
+			"targetIndex" : 8,
+			"type" : "target"
+		},
+		{
+			"backtrace" : 3,
+			"component" : "Unspecified",
+			"destination" : "/llama_cpp/lib",
+			"paths" : 
+			[
+				"vendor/llama.cpp/src/RelWithDebInfo/llama.lib"
+			],
+			"targetId" : "llama::@861f781b9061fea4400e",
+			"targetIndex" : 8,
+			"targetIsImportLibrary" : true,
+			"type" : "target"
+		},
+		{
+			"backtrace" : 3,
+			"component" : "Unspecified",
+			"destination" : "/llama_cpp/lib",
+			"paths" : 
+			[
+				"bin/RelWithDebInfo/llama.dll"
+			],
+			"targetId" : "llama::@861f781b9061fea4400e",
+			"targetIndex" : 8,
+			"type" : "target"
+		},
+		{
+			"backtrace" : 5,
+			"component" : "Unspecified",
+			"destination" : "C:/Users/ccrg6/Desktop/Serenities/Environment M/llama-cpp-python-src/llama-cpp-python-src/llama_cpp/lib",
+			"paths" : 
+			[
+				"vendor/llama.cpp/ggml/src/RelWithDebInfo/ggml.lib"
+			],
+			"targetId" : "ggml::@0330b3df5fef7ab8cd13",
+			"targetIndex" : 5,
+			"targetIsImportLibrary" : true,
+			"type" : "target"
+		},
+		{
+			"backtrace" : 5,
+			"component" : "Unspecified",
+			"destination" : "C:/Users/ccrg6/Desktop/Serenities/Environment M/llama-cpp-python-src/llama-cpp-python-src/llama_cpp/lib",
+			"paths" : 
+			[
+				"bin/RelWithDebInfo/ggml.dll"
+			],
+			"targetId" : "ggml::@0330b3df5fef7ab8cd13",
+			"targetIndex" : 5,
+			"type" : "target"
+		},
+		{
+			"backtrace" : 6,
+			"component" : "Unspecified",
+			"destination" : "/llama_cpp/lib",
+			"paths" : 
+			[
+				"vendor/llama.cpp/ggml/src/RelWithDebInfo/ggml.lib"
+			],
+			"targetId" : "ggml::@0330b3df5fef7ab8cd13",
+			"targetIndex" : 5,
+			"targetIsImportLibrary" : true,
+			"type" : "target"
+		},
+		{
+			"backtrace" : 6,
+			"component" : "Unspecified",
+			"destination" : "/llama_cpp/lib",
+			"paths" : 
+			[
+				"bin/RelWithDebInfo/ggml.dll"
+			],
+			"targetId" : "ggml::@0330b3df5fef7ab8cd13",
+			"targetIndex" : 5,
+			"type" : "target"
+		},
+		{
+			"backtrace" : 8,
+			"component" : "Unspecified",
+			"destination" : "C:/Users/ccrg6/Desktop/Serenities/Environment M/llama-cpp-python-src/llama-cpp-python-src/llama_cpp/lib",
+			"paths" : 
+			[
+				"vendor/llama.cpp/ggml/src/RelWithDebInfo/ggml-base.lib"
+			],
+			"targetId" : "ggml-base::@0330b3df5fef7ab8cd13",
+			"targetIndex" : 6,
+			"targetIsImportLibrary" : true,
+			"type" : "target"
+		},
+		{
+			"backtrace" : 8,
+			"component" : "Unspecified",
+			"destination" : "C:/Users/ccrg6/Desktop/Serenities/Environment M/llama-cpp-python-src/llama-cpp-python-src/llama_cpp/lib",
+			"paths" : 
+			[
+				"bin/RelWithDebInfo/ggml-base.dll"
+			],
+			"targetId" : "ggml-base::@0330b3df5fef7ab8cd13",
+			"targetIndex" : 6,
+			"type" : "target"
+		},
+		{
+			"backtrace" : 9,
+			"component" : "Unspecified",
+			"destination" : "/llama_cpp/lib",
+			"paths" : 
+			[
+				"vendor/llama.cpp/ggml/src/RelWithDebInfo/ggml-base.lib"
+			],
+			"targetId" : "ggml-base::@0330b3df5fef7ab8cd13",
+			"targetIndex" : 6,
+			"targetIsImportLibrary" : true,
+			"type" : "target"
+		},
+		{
+			"backtrace" : 9,
+			"component" : "Unspecified",
+			"destination" : "/llama_cpp/lib",
+			"paths" : 
+			[
+				"bin/RelWithDebInfo/ggml-base.dll"
+			],
+			"targetId" : "ggml-base::@0330b3df5fef7ab8cd13",
+			"targetIndex" : 6,
+			"type" : "target"
+		},
+		{
+			"backtrace" : 11,
+			"component" : "Unspecified",
+			"destination" : "C:/Users/ccrg6/Desktop/Serenities/Environment M/llama-cpp-python-src/llama-cpp-python-src/llama_cpp/lib",
+			"paths" : 
+			[
+				"vendor/llama.cpp/ggml/src/RelWithDebInfo/ggml-cpu.lib"
+			],
+			"targetId" : "ggml-cpu::@0330b3df5fef7ab8cd13",
+			"targetIndex" : 7,
+			"targetIsImportLibrary" : true,
+			"type" : "target"
+		},
+		{
+			"backtrace" : 11,
+			"component" : "Unspecified",
+			"destination" : "C:/Users/ccrg6/Desktop/Serenities/Environment M/llama-cpp-python-src/llama-cpp-python-src/llama_cpp/lib",
+			"paths" : 
+			[
+				"bin/RelWithDebInfo/ggml-cpu.dll"
+			],
+			"targetId" : "ggml-cpu::@0330b3df5fef7ab8cd13",
+			"targetIndex" : 7,
+			"type" : "target"
+		},
+		{
+			"backtrace" : 12,
+			"component" : "Unspecified",
+			"destination" : "/llama_cpp/lib",
+			"paths" : 
+			[
+				"vendor/llama.cpp/ggml/src/RelWithDebInfo/ggml-cpu.lib"
+			],
+			"targetId" : "ggml-cpu::@0330b3df5fef7ab8cd13",
+			"targetIndex" : 7,
+			"targetIsImportLibrary" : true,
+			"type" : "target"
+		},
+		{
+			"backtrace" : 12,
+			"component" : "Unspecified",
+			"destination" : "/llama_cpp/lib",
+			"paths" : 
+			[
+				"bin/RelWithDebInfo/ggml-cpu.dll"
+			],
+			"targetId" : "ggml-cpu::@0330b3df5fef7ab8cd13",
+			"targetIndex" : 7,
+			"type" : "target"
+		},
+		{
+			"backtrace" : 13,
+			"component" : "Unspecified",
+			"destination" : "C:/Users/ccrg6/Desktop/Serenities/Environment M/llama-cpp-python-src/llama-cpp-python-src/llama_cpp/lib",
+			"paths" : 
+			[
+				"C:/Users/ccrg6/Desktop/Serenities/Environment M/build/bin/RelWithDebInfo/ggml.dll",
+				"C:/Users/ccrg6/Desktop/Serenities/Environment M/build/bin/RelWithDebInfo/ggml-cpu.dll",
+				"C:/Users/ccrg6/Desktop/Serenities/Environment M/build/bin/RelWithDebInfo/ggml-base.dll"
+			],
+			"type" : "file"
+		},
+		{
+			"backtrace" : 14,
+			"component" : "Unspecified",
+			"destination" : "/llama_cpp/lib",
+			"paths" : 
+			[
+				"C:/Users/ccrg6/Desktop/Serenities/Environment M/build/bin/RelWithDebInfo/ggml.dll",
+				"C:/Users/ccrg6/Desktop/Serenities/Environment M/build/bin/RelWithDebInfo/ggml-cpu.dll",
+				"C:/Users/ccrg6/Desktop/Serenities/Environment M/build/bin/RelWithDebInfo/ggml-base.dll"
+			],
+			"type" : "file"
+		},
+		{
+			"backtrace" : 15,
+			"component" : "Unspecified",
+			"destination" : "C:/Users/ccrg6/Desktop/Serenities/Environment M/llama-cpp-python-src/llama-cpp-python-src/llama_cpp/lib",
+			"paths" : 
+			[
+				"C:/Users/ccrg6/Desktop/Serenities/Environment M/build/bin/RelWithDebInfo/ggml-cpu.dll",
+				"C:/Users/ccrg6/Desktop/Serenities/Environment M/build/bin/RelWithDebInfo/ggml-base.dll"
+			],
+			"type" : "file"
+		},
+		{
+			"backtrace" : 16,
+			"component" : "Unspecified",
+			"destination" : "/llama_cpp/lib",
+			"paths" : 
+			[
+				"C:/Users/ccrg6/Desktop/Serenities/Environment M/build/bin/RelWithDebInfo/ggml-cpu.dll",
+				"C:/Users/ccrg6/Desktop/Serenities/Environment M/build/bin/RelWithDebInfo/ggml-base.dll"
+			],
+			"type" : "file"
+		},
+		{
+			"backtrace" : 18,
+			"component" : "Unspecified",
+			"destination" : "C:/Users/ccrg6/Desktop/Serenities/Environment M/llama-cpp-python-src/llama-cpp-python-src/llama_cpp/lib",
+			"paths" : 
+			[
+				"vendor/llama.cpp/tools/mtmd/RelWithDebInfo/mtmd.lib"
+			],
+			"targetId" : "mtmd::@492ed0349834f5db3f0f",
+			"targetIndex" : 11,
+			"targetIsImportLibrary" : true,
+			"type" : "target"
+		},
+		{
+			"backtrace" : 18,
+			"component" : "Unspecified",
+			"destination" : "C:/Users/ccrg6/Desktop/Serenities/Environment M/llama-cpp-python-src/llama-cpp-python-src/llama_cpp/lib",
+			"paths" : 
+			[
+				"vendor/llama.cpp/tools/mtmd/RelWithDebInfo/mtmd.dll"
+			],
+			"targetId" : "mtmd::@492ed0349834f5db3f0f",
+			"targetIndex" : 11,
+			"type" : "target"
+		},
+		{
+			"backtrace" : 19,
+			"component" : "Unspecified",
+			"destination" : "/llama_cpp/lib",
+			"paths" : 
+			[
+				"vendor/llama.cpp/tools/mtmd/RelWithDebInfo/mtmd.lib"
+			],
+			"targetId" : "mtmd::@492ed0349834f5db3f0f",
+			"targetIndex" : 11,
+			"targetIsImportLibrary" : true,
+			"type" : "target"
+		},
+		{
+			"backtrace" : 19,
+			"component" : "Unspecified",
+			"destination" : "/llama_cpp/lib",
+			"paths" : 
+			[
+				"vendor/llama.cpp/tools/mtmd/RelWithDebInfo/mtmd.dll"
+			],
+			"targetId" : "mtmd::@492ed0349834f5db3f0f",
+			"targetIndex" : 11,
+			"type" : "target"
+		},
+		{
+			"backtrace" : 20,
+			"component" : "Unspecified",
+			"destination" : "C:/Users/ccrg6/Desktop/Serenities/Environment M/llama-cpp-python-src/llama-cpp-python-src/llama_cpp/lib",
+			"paths" : 
+			[
+				"C:/Users/ccrg6/Desktop/Serenities/Environment M/build/bin/RelWithDebInfo/llama.dll",
+				"C:/Users/ccrg6/Desktop/Serenities/Environment M/build/bin/RelWithDebInfo/ggml.dll",
+				"C:/Users/ccrg6/Desktop/Serenities/Environment M/build/bin/RelWithDebInfo/ggml-cpu.dll",
+				"C:/Users/ccrg6/Desktop/Serenities/Environment M/build/bin/RelWithDebInfo/ggml-base.dll"
+			],
+			"type" : "file"
+		},
+		{
+			"backtrace" : 21,
+			"component" : "Unspecified",
+			"destination" : "/llama_cpp/lib",
+			"paths" : 
+			[
+				"C:/Users/ccrg6/Desktop/Serenities/Environment M/build/bin/RelWithDebInfo/llama.dll",
+				"C:/Users/ccrg6/Desktop/Serenities/Environment M/build/bin/RelWithDebInfo/ggml.dll",
+				"C:/Users/ccrg6/Desktop/Serenities/Environment M/build/bin/RelWithDebInfo/ggml-cpu.dll",
+				"C:/Users/ccrg6/Desktop/Serenities/Environment M/build/bin/RelWithDebInfo/ggml-base.dll"
+			],
+			"type" : "file"
+		}
+	],
+	"paths" : 
+	{
+		"build" : ".",
+		"source" : "."
+	}
+}

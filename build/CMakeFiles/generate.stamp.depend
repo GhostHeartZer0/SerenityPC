@@ -1,0 +1,34 @@
+# CMake generation dependency list for this directory.
+C:/Users/ccrg6/Desktop/Serenities/Environment M/build/CMakeFiles/4.4.0/CMakeCCompiler.cmake
+C:/Users/ccrg6/Desktop/Serenities/Environment M/build/CMakeFiles/4.4.0/CMakeCXXCompiler.cmake
+C:/Users/ccrg6/Desktop/Serenities/Environment M/build/CMakeFiles/4.4.0/CMakeRCCompiler.cmake
+C:/Users/ccrg6/Desktop/Serenities/Environment M/build/CMakeFiles/4.4.0/CMakeSystem.cmake
+C:/Users/ccrg6/Desktop/Serenities/Environment M/llama-cpp-python-src/llama-cpp-python-src/CMakeLists.txt
+C:/w64devkit/share/cmake-4.4/Modules/CMakeCInformation.cmake
+C:/w64devkit/share/cmake-4.4/Modules/CMakeCXXInformation.cmake
+C:/w64devkit/share/cmake-4.4/Modules/CMakeCommonLanguageInclude.cmake
+C:/w64devkit/share/cmake-4.4/Modules/CMakeGenericSystem.cmake
+C:/w64devkit/share/cmake-4.4/Modules/CMakeInitializeConfigs.cmake
+C:/w64devkit/share/cmake-4.4/Modules/CMakeLanguageInformation.cmake
+C:/w64devkit/share/cmake-4.4/Modules/CMakeRCInformation.cmake
+C:/w64devkit/share/cmake-4.4/Modules/CMakeSystemSpecificInformation.cmake
+C:/w64devkit/share/cmake-4.4/Modules/CMakeSystemSpecificInitialize.cmake
+C:/w64devkit/share/cmake-4.4/Modules/Compiler/CMakeCommonCompilerMacros.cmake
+C:/w64devkit/share/cmake-4.4/Modules/Compiler/MSVC-C.cmake
+C:/w64devkit/share/cmake-4.4/Modules/Compiler/MSVC-CXX.cmake
+C:/w64devkit/share/cmake-4.4/Modules/Compiler/MSVC.cmake
+C:/w64devkit/share/cmake-4.4/Modules/Internal/CMakeCLinkerInformation.cmake
+C:/w64devkit/share/cmake-4.4/Modules/Internal/CMakeCXXLinkerInformation.cmake
+C:/w64devkit/share/cmake-4.4/Modules/Internal/CMakeCommonLinkerInformation.cmake
+C:/w64devkit/share/cmake-4.4/Modules/Linker/MSVC-C.cmake
+C:/w64devkit/share/cmake-4.4/Modules/Linker/MSVC-CXX.cmake
+C:/w64devkit/share/cmake-4.4/Modules/Linker/MSVC.cmake
+C:/w64devkit/share/cmake-4.4/Modules/Platform/Linker/Windows-MSVC-C.cmake
+C:/w64devkit/share/cmake-4.4/Modules/Platform/Linker/Windows-MSVC-CXX.cmake
+C:/w64devkit/share/cmake-4.4/Modules/Platform/Linker/Windows-MSVC.cmake
+C:/w64devkit/share/cmake-4.4/Modules/Platform/Windows-Initialize.cmake
+C:/w64devkit/share/cmake-4.4/Modules/Platform/Windows-MSVC-C.cmake
+C:/w64devkit/share/cmake-4.4/Modules/Platform/Windows-MSVC-CXX.cmake
+C:/w64devkit/share/cmake-4.4/Modules/Platform/Windows-MSVC.cmake
+C:/w64devkit/share/cmake-4.4/Modules/Platform/Windows.cmake
+C:/w64devkit/share/cmake-4.4/Modules/Platform/WindowsPaths.cmake

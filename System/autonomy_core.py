@@ -141,11 +141,33 @@ def truncate_tool_output(text: str, token_cap: int = 3072) -> str:
     char_cap = max(512, int(token_cap) * 4)
     if len(raw) <= char_cap:
         return raw
+    lines = raw.splitlines(keepends=True)
+    total_lines = len(lines)
     half = char_cap // 2
+    head, head_len = [], 0
+    for ln in lines:
+        if head_len + len(ln) > half:
+            break
+        head.append(ln)
+        head_len += len(ln)
+    tail, tail_len = [], 0
+    for ln in reversed(lines[len(head):]):
+        if tail_len + len(ln) > half:
+            break
+        tail.append(ln)
+        tail_len += len(ln)
+    tail.reverse()
+    if not head and not tail:
+        return (
+            raw[:half].rstrip()
+            + f"\n\n... [TRUNCATED: showing 0/{total_lines} full lines (oversized line clipped to budget)] ...\n\n"
+            + raw[-half:].lstrip()
+        )
+    omitted = max(0, total_lines - len(head) - len(tail))
     return (
-        raw[:half].rstrip()
-        + f"\n\n... [TRUNCATED {len(raw) - char_cap} chars to protect context budget] ...\n\n"
-        + raw[-half:].lstrip()
+        "".join(head).rstrip()
+        + f"\n\n... [TRUNCATED: omitted {omitted} of {total_lines} lines (showing first {len(head)} + last {len(tail)} lines) to protect context budget] ...\n\n"
+        + "".join(tail).lstrip()
     )
 
 

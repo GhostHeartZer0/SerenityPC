@@ -233,7 +233,7 @@ def patch_gguf_architecture(model_path: str, new_arch: str = "llama", default_ar
                 "llama", "gemma", "gemma2", "gemma3", "gemma3n", "gemma4", "gemma4-assistant",
                 "muse", "glimmer", "muse-glimmer", "nemotron", "nemotron_h", "nemotron_h_moe",
                 "gpt-oss", "olmo", "olmo2", "olmoe", "phi", "phi2", "phi3", "deepseek",
-                "deepseek2", "deepseek3", "qwen", "qwen2", "qwen35", "granite", "granitemoe",
+                "deepseek2", "deepseek3", "qwen", "qwen2", "qwen3", "qwen3moe", "qwen35", "qwen35moe", "qwen4", "qwen4exp", "granite", "granitemoe",
                 "granitehybrid", "command-r", "cohere2", "dbrx", "chatglm", "glm4", "glm4moe",
                 "rwkv6", "rwkv7", "chameleon", "bitnet", "t5", "t5encoder", "exaone", "exaone4",
                 "exaone-moe", "smollm3", "lfm2", "lfm2moe", "mamba", "mamba2", "jamba",

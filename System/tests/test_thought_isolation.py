@@ -223,6 +223,29 @@ def test_xml_tool_residual_cleaning():
     assert "<tool_call>" not in ans and "<function=" not in ans
     print("[PASS] XML tool tags cleanly stripped from final answer")
 
+def test_inkling2_and_preopened_closer_isolation():
+    from System.thought_isolation import ThoughtIsolation
+    iso = ThoughtIsolation()
+
+    t1, _, r1 = iso.isolate_stages("", "<|think|>Inkling think</|think|>Inkling answer")
+    assert "Inkling think" in t1
+    assert r1 == "Inkling answer"
+
+    t2, _, r2 = iso.isolate_stages(
+        "",
+        "<|message_model|><|content_thinking|>Deep reasoning<|end_message|><|message_model|><|content_text|>Final text",
+    )
+    assert "Deep reasoning" in t2
+    assert r2 == "Final text"
+
+    t3, _, r3 = iso.isolate_stages("", "Pre-opened gemma thought<channel|>Visible gemma")
+    assert "Pre-opened gemma thought" in t3
+    assert r3 == "Visible gemma"
+
+    t4, _, r4 = iso.isolate_stages("", "Pre-opened inkling<|end_message|><|content_text|>Visible inkling")
+    assert "Pre-opened inkling" in t4
+    assert r4 == "Visible inkling"
+
 if __name__ == "__main__":
     test_qwen_thought_split()
     test_deepseek_think_split()

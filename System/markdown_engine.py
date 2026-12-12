@@ -84,7 +84,20 @@ class MarkdownEngine:
         if k.lstrip('^\\/').isalpha() and not k.startswith('^')
     }
 
-    STANDALONE_SLASH_REGEX = re.compile(r'(?<![a-zA-Z0-9_/])/(' + _ALL_CMDS_PATTERN + r')(?![a-zA-Z])')
+    _STANDALONE_SLASH_EXCLUDE = {
+        'to', 'in', 'sum', 'int', 'div', 'bar', 'hat', 'dot', 'vec',
+        'cap', 'cup', 'sim', 'ne', 'le', 'ge', 'll', 'gg', 'ell',
+        'Re', 'Im', 'angle', 'parallel', 'left', 'right', 'text', 'cdot',
+        'prod', 'neg',
+    }
+    _STANDALONE_SLASH_CMDS = sorted(
+        set(SLASH_SYMBOL_MAP.keys()) - _STANDALONE_SLASH_EXCLUDE,
+        key=len, reverse=True
+    )
+    _STANDALONE_SLASH_PATTERN = '|'.join(_STANDALONE_SLASH_CMDS)
+    STANDALONE_SLASH_REGEX = re.compile(
+        r'(?:^|(?<=\s))/(' + _STANDALONE_SLASH_PATTERN + r')(?![a-zA-Z0-9_/\\])'
+    )
 
     @staticmethod
     def _extract_balanced_braces(text: str, start_delim: str = '{', end_delim: str = '}') -> Tuple[Optional[str], int, int]:
@@ -425,6 +438,42 @@ class MarkdownEngine:
         return spans
 
     @classmethod
+    def _parse_thought_inline_spans(cls, text: str, thought_tags: tuple) -> List[Tuple[str, tuple]]:
+        """Parses bold/italic inside thought text using only thought-safe tags."""
+        if not text:
+            return []
+        intervals = []
+        for m in re.finditer(r'(?<![a-zA-Z0-9_*])\*\*\*(.+?)\*\*\*(?![a-zA-Z0-9_*])|(?<![a-zA-Z0-9_])___(.+?)___(?![a-zA-Z0-9_])', text):
+            inner = m.group(1) if m.group(1) is not None else m.group(2)
+            intervals.append((m.start(), m.end(), inner, thought_tags + ("md_thought_bold", "md_thought_italic"), 1))
+        for m in re.finditer(r'(?<![a-zA-Z0-9_*])\*\*(.+?)\*\*(?![a-zA-Z0-9_*])|(?<![a-zA-Z0-9_])__(.+?)__(?![a-zA-Z0-9_])', text):
+            inner = m.group(1) if m.group(1) is not None else m.group(2)
+            intervals.append((m.start(), m.end(), inner, thought_tags + ("md_thought_bold",), 2))
+        for m in re.finditer(r'(?<![a-zA-Z0-9_*])\*([^\*\n\s](?:[^\*\n]*?[^\*\n\s])?)\*(?![a-zA-Z0-9_*])', text):
+            intervals.append((m.start(), m.end(), m.group(1), thought_tags + ("md_thought_italic",), 3))
+        for m in re.finditer(r'(?<=\s)_([^_ \n](?:[^_\n]*?[^_ \n])?)_(?=\s|[.,;:!?\)]|$)', text):
+            intervals.append((m.start(), m.end(), m.group(1), thought_tags + ("md_thought_italic",), 3))
+
+        intervals.sort(key=lambda x: (x[0], x[4], -(x[1] - x[0])))
+        non_overlapping = []
+        last_end = 0
+        for start, end, inner_txt, tags, prio in intervals:
+            if start >= last_end:
+                non_overlapping.append((start, end, inner_txt, tags))
+                last_end = end
+
+        spans: List[Tuple[str, tuple]] = []
+        curr = 0
+        for start, end, inner_txt, tags in non_overlapping:
+            if start > curr:
+                spans.append((text[curr:start], thought_tags))
+            spans.append((inner_txt, tags))
+            curr = end
+        if curr < len(text):
+            spans.append((text[curr:], thought_tags))
+        return spans
+
+    @classmethod
     def parse_to_spans(cls, text: str, base_tags: tuple = ("ai",), is_thought: bool = False) -> List[Tuple[str, tuple]]:
         """
         Parses raw Markdown text into tagged spans.
@@ -436,19 +485,19 @@ class MarkdownEngine:
         # Thoughts handling
         if is_thought:
             thought_tags = base_tags if "md_thought" in base_tags else base_tags + ("md_thought",)
-            parts = re.split(r'(```[\w]*\n?[\s\S]*?```|`[^`\n]+?`)', text)
+            parts = re.split(r'(```[\w]*[ \t]*\r?\n?[\s\S]*?```|`[^`\n]+?`)', text)
             spans: List[Tuple[str, tuple]] = []
             for part in parts:
                 if not part:
                     continue
                 if part.startswith('```') and part.endswith('```'):
-                    inner = re.sub(r'^```[\w]*\n?', '', part)
-                    inner = re.sub(r'\n?```$', '', inner)
-                    spans.append((f"\n{inner}\n", base_tags + ("md_code",)))
+                    inner = re.sub(r'^```[\w]*[ \t]*\r?\n?', '', part)
+                    inner = re.sub(r'\r?\n?```$', '', inner)
+                    spans.append((f"\n{inner}\n", thought_tags + ("md_code",)))
                 elif part.startswith('`') and part.endswith('`') and len(part) >= 2:
-                    spans.append((part[1:-1], base_tags + ("md_code",)))
+                    spans.append((part[1:-1], thought_tags + ("md_code",)))
                 else:
-                    spans.extend(cls._parse_inline_spans(part, thought_tags))
+                    spans.extend(cls._parse_thought_inline_spans(part, thought_tags))
             return spans
 
         # Phase 1: Identify all Top-Level Block Intervals (Fenced Code, Math Display, Tables)
@@ -456,7 +505,7 @@ class MarkdownEngine:
         blocks = []
 
         # 1. Fenced Code Blocks: ```lang\n...```
-        for m in re.finditer(r'```(\w*)\r?\n([\s\S]*?)```', text):
+        for m in re.finditer(r'```(\w*)[ \t]*\r?\n([\s\S]*?)```', text):
             lang = m.group(1).strip() if m.group(1) else ""
             code_content = m.group(2)
             header_str = f"[{lang.upper()}]\n" if lang else ""
@@ -552,7 +601,9 @@ class MarkdownEngine:
                 level = len(header_match.group(1))
                 h_text = header_match.group(2)
                 h_tag = "md_header_1" if level == 1 else "md_header_2" if level == 2 else "md_header_3"
-                out_spans.append((f"\n{h_text}\n", base_tags + (h_tag,)))
+                out_spans.append(("\n", base_tags))
+                out_spans.extend(cls._parse_inline_spans(h_text, base_tags + (h_tag,)))
+                out_spans.append(("\n", base_tags))
                 continue
 
             # Horizontal rules
@@ -622,16 +673,52 @@ class MarkdownEngine:
         if is_thought:
             thought_tag = "md_thought"
             tag_ranges.append((0, len(text), thought_tag))
-            # Scan inline code inside thoughts
+            code_blocks = []
+            for m in re.finditer(r'```(\w*)[ \t]*\r?\n([\s\S]*?)```', text):
+                code_blocks.append((m.start(), m.end()))
+                tag_ranges.append((m.start(), m.end(), "md_code"))
+
+            def _in_code_block(s_idx: int, e_idx: int) -> bool:
+                return any(not (e_idx <= cs or s_idx >= ce) for cs, ce in code_blocks)
+
+            intervals = []
             for m in re.finditer(r'`([^`\n]+?)`', text):
-                tag_ranges.append((m.start(), m.start() + 1, "md_hidden"))
-                tag_ranges.append((m.start() + 1, m.end() - 1, "md_code"))
-                tag_ranges.append((m.end() - 1, m.end(), "md_hidden"))
+                if not _in_code_block(m.start(), m.end()):
+                    intervals.append((m.start(), m.end(), "code", 1, 1))
+            for m in re.finditer(r'(?<![a-zA-Z0-9_*])\*\*\*(.+?)\*\*\*(?![a-zA-Z0-9_*])|(?<![a-zA-Z0-9_])___(.+?)___(?![a-zA-Z0-9_])', text):
+                if not _in_code_block(m.start(), m.end()):
+                    intervals.append((m.start(), m.end(), "bold_italic", 3, 2))
+            for m in re.finditer(r'(?<![a-zA-Z0-9_*])\*\*(.+?)\*\*(?![a-zA-Z0-9_*])|(?<![a-zA-Z0-9_])__(.+?)__(?![a-zA-Z0-9_])', text):
+                if not _in_code_block(m.start(), m.end()):
+                    intervals.append((m.start(), m.end(), "bold", 2, 3))
+            for m in re.finditer(r'(?<![a-zA-Z0-9_*])\*([^\*\n\s](?:[^\*\n]*?[^\*\n\s])?)\*(?![a-zA-Z0-9_*])', text):
+                if not _in_code_block(m.start(), m.end()):
+                    intervals.append((m.start(), m.end(), "italic", 1, 4))
+            for m in re.finditer(r'(?<=\s)_([^_ \n](?:[^_\n]*?[^_ \n])?)_(?=\s|[.,;:!?\)]|$)', text):
+                if not _in_code_block(m.start(), m.end()):
+                    intervals.append((m.start(), m.end(), "italic", 1, 4))
+
+            intervals.sort(key=lambda x: (x[0], x[4], -(x[1] - x[0])))
+            last_t_end = 0
+            for start, end, el_type, delim_len, _prio in intervals:
+                if start >= last_t_end:
+                    tag_ranges.append((start, start + delim_len, "md_hidden"))
+                    if el_type == "code":
+                        tag_ranges.append((start + delim_len, end - delim_len, "md_code"))
+                    elif el_type == "bold_italic":
+                        tag_ranges.append((start + delim_len, end - delim_len, "md_thought_bold"))
+                        tag_ranges.append((start + delim_len, end - delim_len, "md_thought_italic"))
+                    elif el_type == "bold":
+                        tag_ranges.append((start + delim_len, end - delim_len, "md_thought_bold"))
+                    elif el_type == "italic":
+                        tag_ranges.append((start + delim_len, end - delim_len, "md_thought_italic"))
+                    tag_ranges.append((end - delim_len, end, "md_hidden"))
+                    last_t_end = end
             return tag_ranges, []
 
         # Phase 1: Identify top-level code blocks and display math blocks
         blocks = []
-        for m in re.finditer(r'```(\w*)\r?\n([\s\S]*?)```', text):
+        for m in re.finditer(r'```(\w*)[ \t]*\r?\n([\s\S]*?)```', text):
             blocks.append((m.start(), m.end(), "code", None))
         for m in re.finditer(r'\${2,4}([\s\S]+?)\${2,4}|\\\[([\s\S]+?)\\\]', text):
             inner = m.group(1) if m.group(1) is not None else m.group(2)
@@ -710,9 +797,10 @@ class MarkdownEngine:
             if header_match:
                 level = len(header_match.group(1))
                 h_tag = "md_header_1" if level == 1 else "md_header_2" if level == 2 else "md_header_3"
-                prefix_len = level + 1
+                prefix_len = header_match.start(2)
                 tag_ranges.append((line_offset, line_offset + prefix_len, "md_hidden"))
                 tag_ranges.append((line_offset + prefix_len, line_offset + line_len, h_tag))
+                cls._scan_overlay_line(header_match.group(2), line_offset + prefix_len, tag_ranges, replacements=replacements)
                 line_offset += line_len + 1
                 continue
 

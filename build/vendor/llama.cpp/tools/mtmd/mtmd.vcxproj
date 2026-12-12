@@ -1,0 +1,575 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" ToolsVersion="17.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <PreferredToolArchitecture>x64</PreferredToolArchitecture>
+  </PropertyGroup>
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="MinSizeRel|x64">
+      <Configuration>MinSizeRel</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="RelWithDebInfo|x64">
+      <Configuration>RelWithDebInfo</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{981AA511-B366-3B19-B785-F871EABC7B5D}</ProjectGuid>
+    <Keyword>Win32Proj</Keyword>
+    <WindowsTargetPlatformVersion>10.0.26100.0</WindowsTargetPlatformVersion>
+    <Platform>x64</Platform>
+    <ProjectName>mtmd</ProjectName>
+    <VCProjectUpgraderObjectName>NoUpgrade</VCProjectUpgraderObjectName>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <CharacterSet>MultiByte</CharacterSet>
+    <PlatformToolset>v143</PlatformToolset>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <CharacterSet>MultiByte</CharacterSet>
+    <PlatformToolset>v143</PlatformToolset>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='MinSizeRel|x64'" Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <CharacterSet>MultiByte</CharacterSet>
+    <PlatformToolset>v143</PlatformToolset>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'" Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <CharacterSet>MultiByte</CharacterSet>
+    <PlatformToolset>v143</PlatformToolset>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="ExtensionSettings">
+  </ImportGroup>
+  <ImportGroup Label="PropertySheets">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <PropertyGroup Label="UserMacros" />
+  <PropertyGroup>
+    <_ProjectFileVersion>10.0.20506.1</_ProjectFileVersion>
+    <OutDir Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">C:\Users\ccrg6\Desktop\Serenities\Environment M\build\vendor\llama.cpp\tools\mtmd\Debug\</OutDir>
+    <IntDir Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">mtmd.dir\Debug\</IntDir>
+    <TargetName Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">mtmd</TargetName>
+    <TargetExt Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">.dll</TargetExt>
+    <LinkIncremental Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">true</LinkIncremental>
+    <GenerateManifest Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">true</GenerateManifest>
+    <OutDir Condition="'$(Configuration)|$(Platform)'=='Release|x64'">C:\Users\ccrg6\Desktop\Serenities\Environment M\build\vendor\llama.cpp\tools\mtmd\Release\</OutDir>
+    <IntDir Condition="'$(Configuration)|$(Platform)'=='Release|x64'">mtmd.dir\Release\</IntDir>
+    <TargetName Condition="'$(Configuration)|$(Platform)'=='Release|x64'">mtmd</TargetName>
+    <TargetExt Condition="'$(Configuration)|$(Platform)'=='Release|x64'">.dll</TargetExt>
+    <LinkIncremental Condition="'$(Configuration)|$(Platform)'=='Release|x64'">false</LinkIncremental>
+    <GenerateManifest Condition="'$(Configuration)|$(Platform)'=='Release|x64'">true</GenerateManifest>
+    <OutDir Condition="'$(Configuration)|$(Platform)'=='MinSizeRel|x64'">C:\Users\ccrg6\Desktop\Serenities\Environment M\build\vendor\llama.cpp\tools\mtmd\MinSizeRel\</OutDir>
+    <IntDir Condition="'$(Configuration)|$(Platform)'=='MinSizeRel|x64'">mtmd.dir\MinSizeRel\</IntDir>
+    <TargetName Condition="'$(Configuration)|$(Platform)'=='MinSizeRel|x64'">mtmd</TargetName>
+    <TargetExt Condition="'$(Configuration)|$(Platform)'=='MinSizeRel|x64'">.dll</TargetExt>
+    <LinkIncremental Condition="'$(Configuration)|$(Platform)'=='MinSizeRel|x64'">false</LinkIncremental>
+    <GenerateManifest Condition="'$(Configuration)|$(Platform)'=='MinSizeRel|x64'">true</GenerateManifest>
+    <OutDir Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">C:\Users\ccrg6\Desktop\Serenities\Environment M\build\vendor\llama.cpp\tools\mtmd\RelWithDebInfo\</OutDir>
+    <IntDir Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">mtmd.dir\RelWithDebInfo\</IntDir>
+    <TargetName Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">mtmd</TargetName>
+    <TargetExt Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">.dll</TargetExt>
+    <LinkIncremental Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">true</LinkIncremental>
+    <GenerateManifest Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">true</GenerateManifest>
+  </PropertyGroup>
+  <PropertyGroup />
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <ClCompile>
+      <AdditionalIncludeDirectories>C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\.;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\ggml\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\ggml\src\..\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\src\..\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\hash\..;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\miniaudio\..;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\stb\..;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\sheredom\..;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AssemblerListingLocation>$(IntDir)</AssemblerListingLocation>
+      <BasicRuntimeChecks>EnableFastChecks</BasicRuntimeChecks>
+      <BufferSecurityCheck></BufferSecurityCheck>
+      <CallingConvention></CallingConvention>
+      <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
+      <ExceptionHandling>Sync</ExceptionHandling>
+      <FloatingPointModel></FloatingPointModel>
+      <ForceConformanceInForLoopScope></ForceConformanceInForLoopScope>
+      <InlineFunctionExpansion>Disabled</InlineFunctionExpansion>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+      <MinimalRebuild></MinimalRebuild>
+      <Optimization>Disabled</Optimization>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <RemoveUnreferencedCodeData></RemoveUnreferencedCodeData>
+      <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
+      <SupportJustMyCode></SupportJustMyCode>
+      <TreatWChar_tAsBuiltInType></TreatWChar_tAsBuiltInType>
+      <UseFullPaths>false</UseFullPaths>
+      <PreprocessorDefinitions>%(PreprocessorDefinitions);WIN32;_WINDOWS;_USE_MATH_DEFINES;MTMD_VIDEO;LLAMA_BUILD;LLAMA_SHARED;GGML_USE_CPU;GGML_SHARED;GGML_BACKEND_SHARED;CMAKE_INTDIR="Debug";mtmd_EXPORTS</PreprocessorDefinitions>
+      <ObjectFileName>$(IntDir)</ObjectFileName>
+      <ScanSourceForModuleDependencies>false</ScanSourceForModuleDependencies>
+    </ClCompile>
+    <ResourceCompile>
+      <PreprocessorDefinitions>%(PreprocessorDefinitions);WIN32;_DEBUG;_WINDOWS;_USE_MATH_DEFINES;MTMD_VIDEO;LLAMA_BUILD;LLAMA_SHARED;GGML_USE_CPU;GGML_SHARED;GGML_BACKEND_SHARED;CMAKE_INTDIR=\"Debug\";mtmd_EXPORTS</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\.;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\ggml\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\ggml\src\..\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\src\..\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\hash\..;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\miniaudio\..;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\stb\..;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\sheredom\..;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ResourceCompile>
+    <Midl>
+      <AdditionalIncludeDirectories>C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\.;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\ggml\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\ggml\src\..\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\src\..\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\hash\..;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\miniaudio\..;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\stb\..;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\sheredom\..;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <OutputDirectory>$(ProjectDir)/$(IntDir)</OutputDirectory>
+      <HeaderFileName>%(Filename).h</HeaderFileName>
+      <TypeLibraryName>%(Filename).tlb</TypeLibraryName>
+      <InterfaceIdentifierFileName>%(Filename)_i.c</InterfaceIdentifierFileName>
+      <ProxyFileName>%(Filename)_p.c</ProxyFileName>
+    </Midl>
+    <PreLinkEvent>
+      <UseUtf8Encoding>Always</UseUtf8Encoding>
+      <Message>Auto build dll exports</Message>
+      <Command>setlocal
+cd "C:\Users\ccrg6\Desktop\Serenities\Environment M\build\vendor\llama.cpp\tools\mtmd"
+if %errorlevel% neq 0 goto :cmEnd
+C:
+if %errorlevel% neq 0 goto :cmEnd
+C:\w64devkit\bin\cmake.exe -E __create_def "C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/mtmd.dir/Debug/exports.def" "C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/mtmd.dir/Debug//objects.txt"
+if %errorlevel% neq 0 goto :cmEnd
+:cmEnd
+endlocal &amp; call :cmErrorLevel %errorlevel% &amp; goto :cmDone
+:cmErrorLevel
+exit /b %1
+:cmDone
+if %errorlevel% neq 0 goto :VCEnd</Command>
+    </PreLinkEvent>
+    <Link>
+      <AdditionalDependencies>..\..\src\Debug\llama.lib;..\..\vendor\hash\Debug\vendor-hash.lib;..\..\ggml\src\Debug\ggml.lib;..\..\ggml\src\Debug\ggml-cpu.lib;..\..\ggml\src\Debug\ggml-base.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;comdlg32.lib;advapi32.lib</AdditionalDependencies>
+      <AdditionalLibraryDirectories>%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalOptions>%(AdditionalOptions) /machine:x64</AdditionalOptions>
+      <DataExecutionPrevention></DataExecutionPrevention>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <IgnoreSpecificDefaultLibraries>%(IgnoreSpecificDefaultLibraries)</IgnoreSpecificDefaultLibraries>
+      <ImageHasSafeExceptionHandlers></ImageHasSafeExceptionHandlers>
+      <ImportLibrary>C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/Debug/mtmd.lib</ImportLibrary>
+      <LinkErrorReporting></LinkErrorReporting>
+      <ModuleDefinitionFile>C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/mtmd.dir/Debug/exports.def</ModuleDefinitionFile>
+      <ProgramDataBaseFile>C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/Debug/mtmd.pdb</ProgramDataBaseFile>
+      <RandomizedBaseAddress></RandomizedBaseAddress>
+      <SubSystem>Console</SubSystem>
+      <Version>1.0</Version>
+    </Link>
+    <ProjectReference>
+      <LinkLibraryDependencies>false</LinkLibraryDependencies>
+    </ProjectReference>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <ClCompile>
+      <AdditionalIncludeDirectories>C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\.;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\ggml\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\ggml\src\..\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\src\..\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\hash\..;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\miniaudio\..;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\stb\..;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\sheredom\..;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AssemblerListingLocation>$(IntDir)</AssemblerListingLocation>
+      <BasicRuntimeChecks>Default</BasicRuntimeChecks>
+      <BufferSecurityCheck></BufferSecurityCheck>
+      <CallingConvention></CallingConvention>
+      <ExceptionHandling>Sync</ExceptionHandling>
+      <FloatingPointModel></FloatingPointModel>
+      <ForceConformanceInForLoopScope></ForceConformanceInForLoopScope>
+      <InlineFunctionExpansion>AnySuitable</InlineFunctionExpansion>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+      <MinimalRebuild></MinimalRebuild>
+      <Optimization>MaxSpeed</Optimization>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <RemoveUnreferencedCodeData></RemoveUnreferencedCodeData>
+      <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
+      <SupportJustMyCode></SupportJustMyCode>
+      <TreatWChar_tAsBuiltInType></TreatWChar_tAsBuiltInType>
+      <UseFullPaths>false</UseFullPaths>
+      <PreprocessorDefinitions>%(PreprocessorDefinitions);WIN32;_WINDOWS;NDEBUG;_USE_MATH_DEFINES;MTMD_VIDEO;LLAMA_BUILD;LLAMA_SHARED;GGML_USE_CPU;GGML_SHARED;GGML_BACKEND_SHARED;CMAKE_INTDIR="Release";mtmd_EXPORTS</PreprocessorDefinitions>
+      <ObjectFileName>$(IntDir)</ObjectFileName>
+      <DebugInformationFormat>
+      </DebugInformationFormat>
+      <ScanSourceForModuleDependencies>false</ScanSourceForModuleDependencies>
+    </ClCompile>
+    <ResourceCompile>
+      <PreprocessorDefinitions>%(PreprocessorDefinitions);WIN32;_WINDOWS;NDEBUG;_USE_MATH_DEFINES;MTMD_VIDEO;LLAMA_BUILD;LLAMA_SHARED;GGML_USE_CPU;GGML_SHARED;GGML_BACKEND_SHARED;CMAKE_INTDIR=\"Release\";mtmd_EXPORTS</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\.;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\ggml\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\ggml\src\..\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\src\..\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\hash\..;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\miniaudio\..;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\stb\..;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\sheredom\..;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ResourceCompile>
+    <Midl>
+      <AdditionalIncludeDirectories>C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\.;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\ggml\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\ggml\src\..\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\src\..\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\hash\..;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\miniaudio\..;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\stb\..;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\sheredom\..;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <OutputDirectory>$(ProjectDir)/$(IntDir)</OutputDirectory>
+      <HeaderFileName>%(Filename).h</HeaderFileName>
+      <TypeLibraryName>%(Filename).tlb</TypeLibraryName>
+      <InterfaceIdentifierFileName>%(Filename)_i.c</InterfaceIdentifierFileName>
+      <ProxyFileName>%(Filename)_p.c</ProxyFileName>
+    </Midl>
+    <PreLinkEvent>
+      <UseUtf8Encoding>Always</UseUtf8Encoding>
+      <Message>Auto build dll exports</Message>
+      <Command>setlocal
+cd "C:\Users\ccrg6\Desktop\Serenities\Environment M\build\vendor\llama.cpp\tools\mtmd"
+if %errorlevel% neq 0 goto :cmEnd
+C:
+if %errorlevel% neq 0 goto :cmEnd
+C:\w64devkit\bin\cmake.exe -E __create_def "C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/mtmd.dir/Release/exports.def" "C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/mtmd.dir/Release//objects.txt"
+if %errorlevel% neq 0 goto :cmEnd
+:cmEnd
+endlocal &amp; call :cmErrorLevel %errorlevel% &amp; goto :cmDone
+:cmErrorLevel
+exit /b %1
+:cmDone
+if %errorlevel% neq 0 goto :VCEnd</Command>
+    </PreLinkEvent>
+    <Link>
+      <AdditionalDependencies>..\..\src\Release\llama.lib;..\..\vendor\hash\Release\vendor-hash.lib;..\..\ggml\src\Release\ggml.lib;..\..\ggml\src\Release\ggml-cpu.lib;..\..\ggml\src\Release\ggml-base.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;comdlg32.lib;advapi32.lib</AdditionalDependencies>
+      <AdditionalLibraryDirectories>%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalOptions>%(AdditionalOptions) /machine:x64</AdditionalOptions>
+      <DataExecutionPrevention></DataExecutionPrevention>
+      <GenerateDebugInformation>false</GenerateDebugInformation>
+      <IgnoreSpecificDefaultLibraries>%(IgnoreSpecificDefaultLibraries)</IgnoreSpecificDefaultLibraries>
+      <ImageHasSafeExceptionHandlers></ImageHasSafeExceptionHandlers>
+      <ImportLibrary>C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/Release/mtmd.lib</ImportLibrary>
+      <LinkErrorReporting></LinkErrorReporting>
+      <ModuleDefinitionFile>C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/mtmd.dir/Release/exports.def</ModuleDefinitionFile>
+      <ProgramDataBaseFile>C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/Release/mtmd.pdb</ProgramDataBaseFile>
+      <RandomizedBaseAddress></RandomizedBaseAddress>
+      <SubSystem>Console</SubSystem>
+      <Version>1.0</Version>
+    </Link>
+    <ProjectReference>
+      <LinkLibraryDependencies>false</LinkLibraryDependencies>
+    </ProjectReference>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='MinSizeRel|x64'">
+    <ClCompile>
+      <AdditionalIncludeDirectories>C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\.;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\ggml\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\ggml\src\..\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\src\..\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\hash\..;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\miniaudio\..;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\stb\..;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\sheredom\..;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AssemblerListingLocation>$(IntDir)</AssemblerListingLocation>
+      <BasicRuntimeChecks>Default</BasicRuntimeChecks>
+      <BufferSecurityCheck></BufferSecurityCheck>
+      <CallingConvention></CallingConvention>
+      <ExceptionHandling>Sync</ExceptionHandling>
+      <FloatingPointModel></FloatingPointModel>
+      <ForceConformanceInForLoopScope></ForceConformanceInForLoopScope>
+      <InlineFunctionExpansion>OnlyExplicitInline</InlineFunctionExpansion>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+      <MinimalRebuild></MinimalRebuild>
+      <Optimization>MinSpace</Optimization>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <RemoveUnreferencedCodeData></RemoveUnreferencedCodeData>
+      <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
+      <SupportJustMyCode></SupportJustMyCode>
+      <TreatWChar_tAsBuiltInType></TreatWChar_tAsBuiltInType>
+      <UseFullPaths>false</UseFullPaths>
+      <PreprocessorDefinitions>%(PreprocessorDefinitions);WIN32;_WINDOWS;NDEBUG;_USE_MATH_DEFINES;MTMD_VIDEO;LLAMA_BUILD;LLAMA_SHARED;GGML_USE_CPU;GGML_SHARED;GGML_BACKEND_SHARED;CMAKE_INTDIR="MinSizeRel";mtmd_EXPORTS</PreprocessorDefinitions>
+      <ObjectFileName>$(IntDir)</ObjectFileName>
+      <DebugInformationFormat>
+      </DebugInformationFormat>
+      <ScanSourceForModuleDependencies>false</ScanSourceForModuleDependencies>
+    </ClCompile>
+    <ResourceCompile>
+      <PreprocessorDefinitions>%(PreprocessorDefinitions);WIN32;_WINDOWS;NDEBUG;_USE_MATH_DEFINES;MTMD_VIDEO;LLAMA_BUILD;LLAMA_SHARED;GGML_USE_CPU;GGML_SHARED;GGML_BACKEND_SHARED;CMAKE_INTDIR=\"MinSizeRel\";mtmd_EXPORTS</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\.;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\ggml\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\ggml\src\..\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\src\..\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\hash\..;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\miniaudio\..;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\stb\..;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\sheredom\..;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ResourceCompile>
+    <Midl>
+      <AdditionalIncludeDirectories>C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\.;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\ggml\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\ggml\src\..\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\src\..\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\hash\..;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\miniaudio\..;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\stb\..;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\sheredom\..;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <OutputDirectory>$(ProjectDir)/$(IntDir)</OutputDirectory>
+      <HeaderFileName>%(Filename).h</HeaderFileName>
+      <TypeLibraryName>%(Filename).tlb</TypeLibraryName>
+      <InterfaceIdentifierFileName>%(Filename)_i.c</InterfaceIdentifierFileName>
+      <ProxyFileName>%(Filename)_p.c</ProxyFileName>
+    </Midl>
+    <PreLinkEvent>
+      <UseUtf8Encoding>Always</UseUtf8Encoding>
+      <Message>Auto build dll exports</Message>
+      <Command>setlocal
+cd "C:\Users\ccrg6\Desktop\Serenities\Environment M\build\vendor\llama.cpp\tools\mtmd"
+if %errorlevel% neq 0 goto :cmEnd
+C:
+if %errorlevel% neq 0 goto :cmEnd
+C:\w64devkit\bin\cmake.exe -E __create_def "C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/mtmd.dir/MinSizeRel/exports.def" "C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/mtmd.dir/MinSizeRel//objects.txt"
+if %errorlevel% neq 0 goto :cmEnd
+:cmEnd
+endlocal &amp; call :cmErrorLevel %errorlevel% &amp; goto :cmDone
+:cmErrorLevel
+exit /b %1
+:cmDone
+if %errorlevel% neq 0 goto :VCEnd</Command>
+    </PreLinkEvent>
+    <Link>
+      <AdditionalDependencies>..\..\src\MinSizeRel\llama.lib;..\..\vendor\hash\MinSizeRel\vendor-hash.lib;..\..\ggml\src\MinSizeRel\ggml.lib;..\..\ggml\src\MinSizeRel\ggml-cpu.lib;..\..\ggml\src\MinSizeRel\ggml-base.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;comdlg32.lib;advapi32.lib</AdditionalDependencies>
+      <AdditionalLibraryDirectories>%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalOptions>%(AdditionalOptions) /machine:x64</AdditionalOptions>
+      <DataExecutionPrevention></DataExecutionPrevention>
+      <GenerateDebugInformation>false</GenerateDebugInformation>
+      <IgnoreSpecificDefaultLibraries>%(IgnoreSpecificDefaultLibraries)</IgnoreSpecificDefaultLibraries>
+      <ImageHasSafeExceptionHandlers></ImageHasSafeExceptionHandlers>
+      <ImportLibrary>C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/MinSizeRel/mtmd.lib</ImportLibrary>
+      <LinkErrorReporting></LinkErrorReporting>
+      <ModuleDefinitionFile>C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/mtmd.dir/MinSizeRel/exports.def</ModuleDefinitionFile>
+      <ProgramDataBaseFile>C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/MinSizeRel/mtmd.pdb</ProgramDataBaseFile>
+      <RandomizedBaseAddress></RandomizedBaseAddress>
+      <SubSystem>Console</SubSystem>
+      <Version>1.0</Version>
+    </Link>
+    <ProjectReference>
+      <LinkLibraryDependencies>false</LinkLibraryDependencies>
+    </ProjectReference>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">
+    <ClCompile>
+      <AdditionalIncludeDirectories>C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\.;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\ggml\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\ggml\src\..\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\src\..\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\hash\..;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\miniaudio\..;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\stb\..;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\sheredom\..;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AssemblerListingLocation>$(IntDir)</AssemblerListingLocation>
+      <BasicRuntimeChecks>Default</BasicRuntimeChecks>
+      <BufferSecurityCheck></BufferSecurityCheck>
+      <CallingConvention></CallingConvention>
+      <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
+      <ExceptionHandling>Sync</ExceptionHandling>
+      <FloatingPointModel></FloatingPointModel>
+      <ForceConformanceInForLoopScope></ForceConformanceInForLoopScope>
+      <InlineFunctionExpansion>OnlyExplicitInline</InlineFunctionExpansion>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+      <MinimalRebuild></MinimalRebuild>
+      <Optimization>MaxSpeed</Optimization>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <RemoveUnreferencedCodeData></RemoveUnreferencedCodeData>
+      <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
+      <SupportJustMyCode></SupportJustMyCode>
+      <TreatWChar_tAsBuiltInType></TreatWChar_tAsBuiltInType>
+      <UseFullPaths>false</UseFullPaths>
+      <PreprocessorDefinitions>%(PreprocessorDefinitions);WIN32;_WINDOWS;NDEBUG;_USE_MATH_DEFINES;MTMD_VIDEO;LLAMA_BUILD;LLAMA_SHARED;GGML_USE_CPU;GGML_SHARED;GGML_BACKEND_SHARED;CMAKE_INTDIR="RelWithDebInfo";mtmd_EXPORTS</PreprocessorDefinitions>
+      <ObjectFileName>$(IntDir)</ObjectFileName>
+      <ScanSourceForModuleDependencies>false</ScanSourceForModuleDependencies>
+    </ClCompile>
+    <ResourceCompile>
+      <PreprocessorDefinitions>%(PreprocessorDefinitions);WIN32;_WINDOWS;NDEBUG;_USE_MATH_DEFINES;MTMD_VIDEO;LLAMA_BUILD;LLAMA_SHARED;GGML_USE_CPU;GGML_SHARED;GGML_BACKEND_SHARED;CMAKE_INTDIR=\"RelWithDebInfo\";mtmd_EXPORTS</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\.;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\ggml\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\ggml\src\..\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\src\..\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\hash\..;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\miniaudio\..;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\stb\..;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\sheredom\..;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ResourceCompile>
+    <Midl>
+      <AdditionalIncludeDirectories>C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\.;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\ggml\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\ggml\src\..\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\src\..\include;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\hash\..;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\miniaudio\..;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\stb\..;C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\vendor\sheredom\..;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <OutputDirectory>$(ProjectDir)/$(IntDir)</OutputDirectory>
+      <HeaderFileName>%(Filename).h</HeaderFileName>
+      <TypeLibraryName>%(Filename).tlb</TypeLibraryName>
+      <InterfaceIdentifierFileName>%(Filename)_i.c</InterfaceIdentifierFileName>
+      <ProxyFileName>%(Filename)_p.c</ProxyFileName>
+    </Midl>
+    <PreLinkEvent>
+      <UseUtf8Encoding>Always</UseUtf8Encoding>
+      <Message>Auto build dll exports</Message>
+      <Command>setlocal
+cd "C:\Users\ccrg6\Desktop\Serenities\Environment M\build\vendor\llama.cpp\tools\mtmd"
+if %errorlevel% neq 0 goto :cmEnd
+C:
+if %errorlevel% neq 0 goto :cmEnd
+C:\w64devkit\bin\cmake.exe -E __create_def "C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/mtmd.dir/RelWithDebInfo/exports.def" "C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/mtmd.dir/RelWithDebInfo//objects.txt"
+if %errorlevel% neq 0 goto :cmEnd
+:cmEnd
+endlocal &amp; call :cmErrorLevel %errorlevel% &amp; goto :cmDone
+:cmErrorLevel
+exit /b %1
+:cmDone
+if %errorlevel% neq 0 goto :VCEnd</Command>
+    </PreLinkEvent>
+    <Link>
+      <AdditionalDependencies>..\..\src\RelWithDebInfo\llama.lib;..\..\vendor\hash\RelWithDebInfo\vendor-hash.lib;..\..\ggml\src\RelWithDebInfo\ggml.lib;..\..\ggml\src\RelWithDebInfo\ggml-cpu.lib;..\..\ggml\src\RelWithDebInfo\ggml-base.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;comdlg32.lib;advapi32.lib</AdditionalDependencies>
+      <AdditionalLibraryDirectories>%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalOptions>%(AdditionalOptions) /machine:x64</AdditionalOptions>
+      <DataExecutionPrevention></DataExecutionPrevention>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <IgnoreSpecificDefaultLibraries>%(IgnoreSpecificDefaultLibraries)</IgnoreSpecificDefaultLibraries>
+      <ImageHasSafeExceptionHandlers></ImageHasSafeExceptionHandlers>
+      <ImportLibrary>C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/RelWithDebInfo/mtmd.lib</ImportLibrary>
+      <LinkErrorReporting></LinkErrorReporting>
+      <ModuleDefinitionFile>C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/mtmd.dir/RelWithDebInfo/exports.def</ModuleDefinitionFile>
+      <ProgramDataBaseFile>C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/RelWithDebInfo/mtmd.pdb</ProgramDataBaseFile>
+      <RandomizedBaseAddress></RandomizedBaseAddress>
+      <SubSystem>Console</SubSystem>
+      <Version>1.0</Version>
+    </Link>
+    <ProjectReference>
+      <LinkLibraryDependencies>false</LinkLibraryDependencies>
+    </ProjectReference>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <CustomBuild Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\CMakeLists.txt">
+      <UseUtf8Encoding>Always</UseUtf8Encoding>
+      <Message Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Building Custom Rule C:/Users/ccrg6/Desktop/Serenities/Environment M/llama-cpp-python-src/llama-cpp-python-src/vendor/llama.cpp/tools/mtmd/CMakeLists.txt</Message>
+      <Command Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">setlocal
+C:\w64devkit\bin\cmake.exe "-SC:/Users/ccrg6/Desktop/Serenities/Environment M/llama-cpp-python-src/llama-cpp-python-src" "-BC:/Users/ccrg6/Desktop/Serenities/Environment M/build" --check-stamp-file "C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/generate.stamp"
+if %errorlevel% neq 0 goto :cmEnd
+:cmEnd
+endlocal &amp; call :cmErrorLevel %errorlevel% &amp; goto :cmDone
+:cmErrorLevel
+exit /b %1
+:cmDone
+if %errorlevel% neq 0 goto :VCEnd</Command>
+      <AdditionalInputs Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">C:\w64devkit\share\cmake-4.4\Modules\CheckCSourceCompiles.cmake;C:\w64devkit\share\cmake-4.4\Modules\CheckIncludeFile.cmake;C:\w64devkit\share\cmake-4.4\Modules\CheckLibraryExists.cmake;C:\w64devkit\share\cmake-4.4\Modules\FindPackageHandleStandardArgs.cmake;C:\w64devkit\share\cmake-4.4\Modules\FindPackageMessage.cmake;C:\w64devkit\share\cmake-4.4\Modules\FindThreads.cmake;%(AdditionalInputs)</AdditionalInputs>
+      <Outputs Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">C:\Users\ccrg6\Desktop\Serenities\Environment M\build\vendor\llama.cpp\tools\mtmd\CMakeFiles\generate.stamp</Outputs>
+      <LinkObjects Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">false</LinkObjects>
+      <Message Condition="'$(Configuration)|$(Platform)'=='Release|x64'">Building Custom Rule C:/Users/ccrg6/Desktop/Serenities/Environment M/llama-cpp-python-src/llama-cpp-python-src/vendor/llama.cpp/tools/mtmd/CMakeLists.txt</Message>
+      <Command Condition="'$(Configuration)|$(Platform)'=='Release|x64'">setlocal
+C:\w64devkit\bin\cmake.exe "-SC:/Users/ccrg6/Desktop/Serenities/Environment M/llama-cpp-python-src/llama-cpp-python-src" "-BC:/Users/ccrg6/Desktop/Serenities/Environment M/build" --check-stamp-file "C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/generate.stamp"
+if %errorlevel% neq 0 goto :cmEnd
+:cmEnd
+endlocal &amp; call :cmErrorLevel %errorlevel% &amp; goto :cmDone
+:cmErrorLevel
+exit /b %1
+:cmDone
+if %errorlevel% neq 0 goto :VCEnd</Command>
+      <AdditionalInputs Condition="'$(Configuration)|$(Platform)'=='Release|x64'">C:\w64devkit\share\cmake-4.4\Modules\CheckCSourceCompiles.cmake;C:\w64devkit\share\cmake-4.4\Modules\CheckIncludeFile.cmake;C:\w64devkit\share\cmake-4.4\Modules\CheckLibraryExists.cmake;C:\w64devkit\share\cmake-4.4\Modules\FindPackageHandleStandardArgs.cmake;C:\w64devkit\share\cmake-4.4\Modules\FindPackageMessage.cmake;C:\w64devkit\share\cmake-4.4\Modules\FindThreads.cmake;%(AdditionalInputs)</AdditionalInputs>
+      <Outputs Condition="'$(Configuration)|$(Platform)'=='Release|x64'">C:\Users\ccrg6\Desktop\Serenities\Environment M\build\vendor\llama.cpp\tools\mtmd\CMakeFiles\generate.stamp</Outputs>
+      <LinkObjects Condition="'$(Configuration)|$(Platform)'=='Release|x64'">false</LinkObjects>
+      <Message Condition="'$(Configuration)|$(Platform)'=='MinSizeRel|x64'">Building Custom Rule C:/Users/ccrg6/Desktop/Serenities/Environment M/llama-cpp-python-src/llama-cpp-python-src/vendor/llama.cpp/tools/mtmd/CMakeLists.txt</Message>
+      <Command Condition="'$(Configuration)|$(Platform)'=='MinSizeRel|x64'">setlocal
+C:\w64devkit\bin\cmake.exe "-SC:/Users/ccrg6/Desktop/Serenities/Environment M/llama-cpp-python-src/llama-cpp-python-src" "-BC:/Users/ccrg6/Desktop/Serenities/Environment M/build" --check-stamp-file "C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/generate.stamp"
+if %errorlevel% neq 0 goto :cmEnd
+:cmEnd
+endlocal &amp; call :cmErrorLevel %errorlevel% &amp; goto :cmDone
+:cmErrorLevel
+exit /b %1
+:cmDone
+if %errorlevel% neq 0 goto :VCEnd</Command>
+      <AdditionalInputs Condition="'$(Configuration)|$(Platform)'=='MinSizeRel|x64'">C:\w64devkit\share\cmake-4.4\Modules\CheckCSourceCompiles.cmake;C:\w64devkit\share\cmake-4.4\Modules\CheckIncludeFile.cmake;C:\w64devkit\share\cmake-4.4\Modules\CheckLibraryExists.cmake;C:\w64devkit\share\cmake-4.4\Modules\FindPackageHandleStandardArgs.cmake;C:\w64devkit\share\cmake-4.4\Modules\FindPackageMessage.cmake;C:\w64devkit\share\cmake-4.4\Modules\FindThreads.cmake;%(AdditionalInputs)</AdditionalInputs>
+      <Outputs Condition="'$(Configuration)|$(Platform)'=='MinSizeRel|x64'">C:\Users\ccrg6\Desktop\Serenities\Environment M\build\vendor\llama.cpp\tools\mtmd\CMakeFiles\generate.stamp</Outputs>
+      <LinkObjects Condition="'$(Configuration)|$(Platform)'=='MinSizeRel|x64'">false</LinkObjects>
+      <Message Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">Building Custom Rule C:/Users/ccrg6/Desktop/Serenities/Environment M/llama-cpp-python-src/llama-cpp-python-src/vendor/llama.cpp/tools/mtmd/CMakeLists.txt</Message>
+      <Command Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">setlocal
+C:\w64devkit\bin\cmake.exe "-SC:/Users/ccrg6/Desktop/Serenities/Environment M/llama-cpp-python-src/llama-cpp-python-src" "-BC:/Users/ccrg6/Desktop/Serenities/Environment M/build" --check-stamp-file "C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/generate.stamp"
+if %errorlevel% neq 0 goto :cmEnd
+:cmEnd
+endlocal &amp; call :cmErrorLevel %errorlevel% &amp; goto :cmDone
+:cmErrorLevel
+exit /b %1
+:cmDone
+if %errorlevel% neq 0 goto :VCEnd</Command>
+      <AdditionalInputs Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">C:\w64devkit\share\cmake-4.4\Modules\CheckCSourceCompiles.cmake;C:\w64devkit\share\cmake-4.4\Modules\CheckIncludeFile.cmake;C:\w64devkit\share\cmake-4.4\Modules\CheckLibraryExists.cmake;C:\w64devkit\share\cmake-4.4\Modules\FindPackageHandleStandardArgs.cmake;C:\w64devkit\share\cmake-4.4\Modules\FindPackageMessage.cmake;C:\w64devkit\share\cmake-4.4\Modules\FindThreads.cmake;%(AdditionalInputs)</AdditionalInputs>
+      <Outputs Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">C:\Users\ccrg6\Desktop\Serenities\Environment M\build\vendor\llama.cpp\tools\mtmd\CMakeFiles\generate.stamp</Outputs>
+      <LinkObjects Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">false</LinkObjects>
+    </CustomBuild>
+  </ItemGroup>
+  <PropertyGroup>
+    <EnableUnitySupport>true</EnableUnitySupport>
+  </PropertyGroup>
+  <ItemGroup>
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\build\vendor\llama.cpp\tools\mtmd\CMakeFiles\mtmd.dir\Unity\unity_4_cxx.cxx" IncludeInUnityFile="false" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\build\vendor\llama.cpp\tools\mtmd\CMakeFiles\mtmd.dir\Unity\unity_3_cxx.cxx" IncludeInUnityFile="false" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\build\vendor\llama.cpp\tools\mtmd\CMakeFiles\mtmd.dir\Unity\unity_2_cxx.cxx" IncludeInUnityFile="false" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\build\vendor\llama.cpp\tools\mtmd\CMakeFiles\mtmd.dir\Unity\unity_1_cxx.cxx" IncludeInUnityFile="false" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\build\vendor\llama.cpp\tools\mtmd\CMakeFiles\mtmd.dir\Unity\unity_0_cxx.cxx" IncludeInUnityFile="false" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\mtmd.cpp" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\mtmd-audio.cpp" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\mtmd-image.cpp" />
+    <ClInclude Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\mtmd.h" />
+    <ClInclude Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\mtmd-internal.h" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\mtmd-helper.cpp" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\mtmd-helper-gen.cpp" />
+    <ClInclude Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\mtmd-helper-common.h" />
+    <ClInclude Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\mtmd-helper.h" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\mtmd-model.cpp" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\mtmd-subcontext.cpp" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\mtmd-graph.cpp" />
+    <ClInclude Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\mtmd-subcontext.h" />
+    <ClInclude Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\mtmd-impl.h" />
+    <ClInclude Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\mtmd-model.h" />
+    <ClInclude Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\mtmd-graph.h" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\mtmd-helper-video-ffmpeg.cpp" />
+    <ClInclude Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\models.h" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\chatterbox-gen.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\chatterbox-spkenc.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\cogvlm.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\conformer.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\deepseek4v.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\dots3note.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\dotsocr.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\exaone4_5.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\gemma4a.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\gemma4v.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\gemma4ua.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\gemma4uv.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\glm4v.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\granite-speech.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\granite4-vision.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\hunyuanvl.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\inkling2v.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\internvl.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\kimivl.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\kimik25.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\nemotron-v2-vl.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\nemotron-omni.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\nemotron-transcribe.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\muse-glimmer.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\muse-spark-audio.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\vibevoice-asr.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\llama4.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\llava.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\minicpmv.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\paddleocr.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\pixtral.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\qwen2vl.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\sensenova-u1.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\minimax-m3.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\qwen3vl.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\magevl.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\lfm3vl.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\lfm3a.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\lfm3a-gen.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\ling3vl.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\mimovl.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\qwen3a.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\mimo-audio.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\qwen3tts-spkenc.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\qwen3tts-gen.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\drama3-gen.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\fish-s2-gen.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\fish-s2-spkenc.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\zonos3-gen.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\yue2-gen.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\voxcpm2-gen.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\voxcpm2-spkenc.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\snake-vae.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\music3-gen.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\zonos3-spkenc.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\pockettts-seanet.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\pockettts-spkenc.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\pockettts-gen.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\moshi.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\soprano.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\kokoro.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\tiny-voca.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\step3vl.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\siglip.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\whisper-enc.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\voxtral-rt.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\deepseekocr.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\deepseekocr2.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\mobilenetv5.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\youtuvl.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\yasa2.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+    <ClCompile Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\llama-cpp-python-src\llama-cpp-python-src\vendor\llama.cpp\tools\mtmd\models\parakeet.cpp" IncludeInUnityFile="true" CustomUnityFile="true" UnityFilesDirectory="C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/CMakeFiles/mtmd.dir/Unity" />
+  </ItemGroup>
+  <ItemGroup />
+  <ItemGroup>
+    <ProjectReference Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\build\ZERO_CHECK.vcxproj">
+      <Project>{26D7177F-2B36-39B7-BED5-8929DC8A3506}</Project>
+      <Name>ZERO_CHECK</Name>
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <CopyToOutputDirectory>Never</CopyToOutputDirectory>
+    </ProjectReference>
+    <ProjectReference Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\build\vendor\llama.cpp\ggml\src\ggml.vcxproj">
+      <Project>{6796B35C-625C-3ACA-85C9-7602127B407C}</Project>
+      <Name>ggml</Name>
+    </ProjectReference>
+    <ProjectReference Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\build\vendor\llama.cpp\ggml\src\ggml-base.vcxproj">
+      <Project>{079FD958-4B23-36FE-B8F2-120ACF657865}</Project>
+      <Name>ggml-base</Name>
+    </ProjectReference>
+    <ProjectReference Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\build\vendor\llama.cpp\ggml\src\ggml-cpu.vcxproj">
+      <Project>{37CB8E75-0C5A-34BC-BD79-B3452CB5DB0F}</Project>
+      <Name>ggml-cpu</Name>
+    </ProjectReference>
+    <ProjectReference Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\build\vendor\llama.cpp\src\llama.vcxproj">
+      <Project>{AC6FCBF6-75AE-3660-AA50-51AD614D831E}</Project>
+      <Name>llama</Name>
+    </ProjectReference>
+    <ProjectReference Include="C:\Users\ccrg6\Desktop\Serenities\Environment M\build\vendor\llama.cpp\vendor\hash\vendor-hash.vcxproj">
+      <Project>{CFFFD10A-8CB7-35CB-B362-391857CB5837}</Project>
+      <Name>vendor-hash</Name>
+    </ProjectReference>
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <ImportGroup Label="ExtensionTargets">
+  </ImportGroup>
+</Project>

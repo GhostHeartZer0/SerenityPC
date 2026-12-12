@@ -1,0 +1,17 @@
+# CMake generation dependency list for this directory.
+C:/Users/ccrg6/Desktop/Serenities/Environment M/llama-cpp-python-src/llama-cpp-python-src/vendor/llama.cpp/ggml/cmake/common.cmake
+C:/Users/ccrg6/Desktop/Serenities/Environment M/llama-cpp-python-src/llama-cpp-python-src/vendor/llama.cpp/ggml/src/CMakeLists.txt
+C:/Users/ccrg6/Desktop/Serenities/Environment M/llama-cpp-python-src/llama-cpp-python-src/vendor/llama.cpp/ggml/src/ggml-cpu/cmake/FindSIMD.cmake
+C:/Users/ccrg6/Desktop/Serenities/Environment M/llama-cpp-python-src/llama-cpp-python-src/vendor/llama.cpp/ggml/src/ggml-version.h.in
+C:/w64devkit/share/cmake-4.4/Modules/CMakeCheckCompilerFlagCommonPatterns.cmake
+C:/w64devkit/share/cmake-4.4/Modules/CMakeParseImplicitLinkInfo.cmake
+C:/w64devkit/share/cmake-4.4/Modules/CheckCSourceRuns.cmake
+C:/w64devkit/share/cmake-4.4/Modules/CheckCXXCompilerFlag.cmake
+C:/w64devkit/share/cmake-4.4/Modules/CheckCXXSourceCompiles.cmake
+C:/w64devkit/share/cmake-4.4/Modules/FindOpenMP.cmake
+C:/w64devkit/share/cmake-4.4/Modules/FindPackageHandleStandardArgs.cmake
+C:/w64devkit/share/cmake-4.4/Modules/FindPackageMessage.cmake
+C:/w64devkit/share/cmake-4.4/Modules/Internal/CheckCompilerFlag.cmake
+C:/w64devkit/share/cmake-4.4/Modules/Internal/CheckFlagCommonConfig.cmake
+C:/w64devkit/share/cmake-4.4/Modules/Internal/CheckSourceCompiles.cmake
+C:/w64devkit/share/cmake-4.4/Modules/Internal/CheckSourceRuns.cmake

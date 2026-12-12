@@ -1,0 +1,14 @@
+C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/mtmd.dir/Release/unity_4_cxx.obj
+C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/mtmd.dir/Release/unity_3_cxx.obj
+C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/mtmd.dir/Release/unity_2_cxx.obj
+C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/mtmd.dir/Release/unity_1_cxx.obj
+C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/mtmd.dir/Release/unity_0_cxx.obj
+C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/mtmd.dir/Release/mtmd.obj
+C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/mtmd.dir/Release/mtmd-audio.obj
+C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/mtmd.dir/Release/mtmd-image.obj
+C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/mtmd.dir/Release/mtmd-helper.obj
+C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/mtmd.dir/Release/mtmd-helper-gen.obj
+C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/mtmd.dir/Release/mtmd-model.obj
+C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/mtmd.dir/Release/mtmd-subcontext.obj
+C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/mtmd.dir/Release/mtmd-graph.obj
+C:/Users/ccrg6/Desktop/Serenities/Environment M/build/vendor/llama.cpp/tools/mtmd/mtmd.dir/Release/mtmd-helper-video-ffmpeg.obj

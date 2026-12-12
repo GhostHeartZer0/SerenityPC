@@ -998,6 +998,9 @@ def build_additional_tab(parent, app, win, vars_dict):
 
     defaults = {
         "offline_mode_var": tk.BooleanVar(value=app.config.get("offline_mode", False)),
+        "true_autonomy_var": tk.BooleanVar(
+            value=bool(app.config.get("true_autonomy_enabled", False)) and bool(app.config.get("offline_mode", False))
+        ),
         "kiwix_search_enabled_var": tk.BooleanVar(value=app.config.get("kiwix_search_enabled", True)),
         "kiwix_zim_dir_var": tk.StringVar(value=app.config.get("kiwix_zim_dir", "")),
         "extended_archive_dir_var": tk.StringVar(value=app.config.get("extended_archive_dir", "")),
@@ -1053,16 +1056,72 @@ def build_additional_tab(parent, app, win, vars_dict):
         ("Enable Hover Tooltips / Help", vars_dict["show_tooltips_var"], "Displays helpful linger-hover information boxes across UI controls."),
         ("Show Bottom Terminal Drawer", vars_dict["show_terminal_drawer_var"], "Shows or hides the collapsible bottom terminal drawer under the chat area."),
         ("Wait on Tool Calls", vars_dict["wait_on_tool_calls_var"], "Wait synchronously for external tool subprocesses and media synthesis to finish before resuming LLM generation."),
-        ("Expanded File Access (Read/Write/Move for Cecilia & Power Users)", vars_dict["expanded_file_access_var"], "Allows read_file, write_file, list_directory, and organize_files across user/workspace folders (sensitive .env/keys/OS dirs remain blocked).")
+        ("Expanded File Access (Read/Write/Move for Cecilia & Power Users)", vars_dict["expanded_file_access_var"], "Allows read_file, write_file, list_directory, and organize_files across user/workspace folders (sensitive .env/keys/OS dirs remain blocked)."),
+        ("True Autonomy (Unattended Terminal — Offline Only)", vars_dict["true_autonomy_var"], "Bypasses the terminal command approval popup for unattended runs. REQUIRES Offline Mode ON. Credential/key/vault, sandbox, and destructive-command guards remain enforced.")
     ]
+
+    _true_auto_cb = None
+
+    def _on_true_autonomy_toggle():
+        if not vars_dict["true_autonomy_var"].get():
+            return
+        if not vars_dict["offline_mode_var"].get():
+            vars_dict["true_autonomy_var"].set(False)
+            messagebox.showwarning(
+                "Offline Mode Required",
+                "True Autonomy cannot be enabled while Offline Mode is OFF.\n\n"
+                "Enable 'Offline Mode (Block Net)' first as a mandatory security boundary.",
+                parent=win,
+            )
+            return
+        disclaimer = (
+            "TRUE AUTONOMY SECURITY DISCLAIMER\n\n"
+            "Enabling True Autonomy bypasses the interactive terminal command approval popup "
+            "so Serenity Prime, Cecilia, and subagents can execute local shell commands unattended.\n\n"
+            "ACTIVE SAFEGUARDS (ALWAYS ENFORCED):\n"
+            "• Offline Mode MUST remain ON (turning Offline Mode OFF automatically disables True Autonomy).\n"
+            "• Credential, key, .env, and vault file access remains blocked.\n"
+            "• Workspace sandbox roots and destructive OS/disk command guards remain active.\n"
+            "• Every auto-approved command is written to the terminal/backend log.\n\n"
+            "You assume full responsibility for unattended local command execution.\n"
+            "Enable True Autonomy?"
+        )
+        if not messagebox.askyesno(
+            "True Autonomy — Security Disclaimer",
+            disclaimer,
+            icon="warning",
+            default=messagebox.NO,
+            parent=win,
+        ):
+            vars_dict["true_autonomy_var"].set(False)
 
     for idx, (txt, var, tip) in enumerate(toggles_list):
         r, c = divmod(idx, 2)
-        cb = tk.Checkbutton(tog_grid, text=txt, variable=var, bg=THEME["bg_color"],
-                            fg="#ff8800" if "Offline" in txt else THEME["fg_color"],
-                            selectcolor=THEME["widget_bg_color"], font=app.fonts["ui_small"])
+        is_true_auto = "True Autonomy" in txt
+        cb = tk.Checkbutton(
+            tog_grid,
+            text=txt,
+            variable=var,
+            command=_on_true_autonomy_toggle if is_true_auto else None,
+            bg=THEME["bg_color"],
+            fg="#ff4444" if is_true_auto else ("#ff8800" if "Offline" in txt else THEME["fg_color"]),
+            selectcolor=THEME["widget_bg_color"],
+            font=app.fonts["ui_small"],
+        )
         cb.grid(row=r, column=c, sticky="w", padx=6, pady=2)
         ToolTip(cb, tip, app=app)
+        if is_true_auto:
+            _true_auto_cb = cb
+
+    def _sync_true_auto_offline_lock(*_args):
+        off_on = bool(vars_dict["offline_mode_var"].get())
+        if not off_on and vars_dict["true_autonomy_var"].get():
+            vars_dict["true_autonomy_var"].set(False)
+        if _true_auto_cb is not None and _true_auto_cb.winfo_exists():
+            _true_auto_cb.config(state=tk.NORMAL if off_on else tk.DISABLED)
+
+    vars_dict["offline_mode_var"].trace_add("write", _sync_true_auto_offline_lock)
+    _sync_true_auto_offline_lock()
 
     # Kiwix ZIM Folder selector
     zim_row = tk.Frame(frame, bg=THEME["bg_color"])

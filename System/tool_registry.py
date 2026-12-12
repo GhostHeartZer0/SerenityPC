@@ -117,11 +117,12 @@ class GemmaToolRegistry:
             {
                 "function": {
                     "name": "read_file",
-                    "description": "Reads the first 5000 characters of a local text file for analysis.",
+                    "description": "Reads up to 400 lines of a local text file (capped to fit tool output budget). When calling this tool, read only n lines via optional max_lines (1-400, default 400) or use read_file_range(path, start, end).",
                     "parameters": {
                         "type": "object",
                         "properties": {
-                            "path": {"type": "string", "description": "Absolute or workspace-relative path to the file. Always pass the exact full path; never abbreviate with '...'."}
+                            "path": {"type": "string", "description": "Absolute or workspace-relative path to the file. Always pass the exact full path; never abbreviate with '...'."},
+                            "max_lines": {"type": "integer", "description": "Optional max lines to read (1-400, default 400; further capped to fit context budget)."}
                         },
                         "required": ["path"]
                     }
@@ -237,13 +238,16 @@ class GemmaToolRegistry:
             {
                 "function": {
                     "name": "check_serenity_mailbox",
-                    "description": "Checks the Serenity P2P Mailbox (inbox, sent, outbox, or quarantine) and returns messages.",
+                    "description": "Checks the Serenity P2P Mailbox (inbox, sent, outbox, or quarantine) and returns messages. Set strip_payload=true to omit full SMP bodies/payloads and save context budget; use max_body_chars to cap body snippets.",
                     "parameters": {
                         "type": "object",
                         "properties": {
                             "folder": {"type": "string", "description": "Folder to inspect: 'inbox', 'outbox', 'sent', or 'quarantine'."},
                             "unread_only": {"type": "boolean", "description": "If true, returns only unread messages."},
-                            "limit": {"type": "integer", "description": "Maximum number of messages to retrieve (default 10)."}
+                            "limit": {"type": "integer", "description": "Maximum number of messages to retrieve (default 10)."},
+                            "sync_deaddrop": {"type": "boolean", "description": "If false, skips dead-drop/outbox flush sync before listing (default true)."},
+                            "strip_payload": {"type": "boolean", "description": "If true, strips full body/content/smp_payload from returned rows to save context budget (default false)."},
+                            "max_body_chars": {"type": "integer", "description": "When strip_payload is true, cap body snippet length (default 200; 0 = strip entirely)."}
                         },
                         "required": []
                     }
@@ -323,6 +327,22 @@ class GemmaToolRegistry:
                             "mode": {"type": "string", "description": "'overwrite' (default) or 'append'."}
                         },
                         "required": ["path", "content"]
+                    }
+                }
+            },
+            {
+                "function": {
+                    "name": "patch_file",
+                    "description": "Applies a targeted search-and-replace patch to an existing local file (preserves line endings, validates Python syntax before writing, and avoids whole-file overwrites).",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string", "description": "Absolute or workspace-relative path to patch."},
+                            "target": {"type": "string", "description": "Exact existing text snippet to replace."},
+                            "replacement": {"type": "string", "description": "Exact replacement text."},
+                            "replace_all": {"type": "boolean", "description": "Replace all occurrences instead of requiring a unique match (default false)."}
+                        },
+                        "required": ["path", "target", "replacement"]
                     }
                 }
             },
@@ -669,7 +689,7 @@ class GemmaToolRegistry:
                 active_params = {}
                 if self.app and hasattr(self.app, "_get_inference_params"):
                     try:
-                        active_params = dict(self.app._get_inference_params(subagent_lvl) or {})
+                        active_params = dict(self.app._get_inference_params() or {})
                     except Exception:
                         active_params = {}
                 res = orch.run_subagent(
@@ -1094,12 +1114,48 @@ class GemmaToolRegistry:
             if not os.path.exists(target_path):
                 return f"Notice: File '{path}' was not found. Please proceed to answer based on available context and inform user that the path was not found."
 
+            max_lines_cap = 400
+            max_lines_val = args.get("max_lines")
+            if max_lines_val is None:
+                limit = max_lines_cap
+            else:
+                try:
+                    limit = int(max_lines_val)
+                except (TypeError, ValueError):
+                    return "Notice: 'max_lines' must be an integer between 1 and 400."
+                if limit < 1:
+                    return "Notice: 'max_lines' must be at least 1."
+                limit = min(limit, max_lines_cap)
+
             try:
-                total_size = os.path.getsize(target_path)
+                cfg = getattr(self.app, "config", None) or {}
+                token_cap = int(cfg.get("tool_output_token_cap", 3072) or 3072)
+                char_cap = max(512, token_cap * 4)
+                kept = []
+                used_chars = 0
+                total_lines = 0
+                budget_hit = False
                 with open(target_path, 'r', encoding='utf-8', errors='ignore') as f:
-                    chunk = f.read(5000)
-                if len(chunk) >= 5000 and total_size > 5000:
-                    return f"{chunk}\n\n[TRUNCATED: showing first 5000 chars of {total_size} bytes. Use read_file_range(path, start, end) to inspect specific line ranges.]"
+                    for line in f:
+                        total_lines += 1
+                        if not budget_hit and len(kept) < limit:
+                            if used_chars + len(line) <= char_cap or not kept:
+                                if len(line) > char_cap:
+                                    kept.append(line[:char_cap])
+                                    used_chars = char_cap
+                                    budget_hit = True
+                                else:
+                                    kept.append(line)
+                                    used_chars += len(line)
+                            else:
+                                budget_hit = True
+                chunk = "".join(kept)
+                shown = len(kept)
+                if shown < total_lines or budget_hit:
+                    return (
+                        f"{chunk}\n\n[TRUNCATED: showing lines 1-{shown} of {total_lines} total lines "
+                        f"(max {limit} lines / budget cap). Use read_file_range(path, start, end) to inspect specific line ranges.]"
+                    )
                 return chunk
             except Exception as e:
                 return f"Notice: Error reading file '{path}': {str(e)}"
@@ -1157,15 +1213,76 @@ class GemmaToolRegistry:
                 return f"[SECURITY RESTRICTION] Write access blocked outside permitted workspace/expanded roots: '{path}'."
 
             try:
+                open_mode = "a" if mode == "append" else "w"
+                text_out = str(content)
+                if open_mode == "w" and target_path.lower().endswith(".py"):
+                    try:
+                        ast.parse(text_out, filename=target_path)
+                    except SyntaxError as se:
+                        return (
+                            f"Notice: Write aborted — Python syntax error (line {se.lineno}): {se.msg}. "
+                            "Use patch_file for targeted edits."
+                        )
                 parent = os.path.dirname(target_path)
                 if parent:
                     os.makedirs(parent, exist_ok=True)
-                open_mode = "a" if mode == "append" else "w"
                 with open(target_path, open_mode, encoding="utf-8") as f:
-                    f.write(str(content))
-                return f"Success: Wrote {len(str(content))} chars to '{target_path}' (mode={mode})."
+                    f.write(text_out)
+                return f"Success: Wrote {len(text_out)} chars to '{target_path}' (mode={mode})."
             except Exception as e:
                 return f"Notice: Error writing file '{path}': {str(e)}"
+
+        @self.registry.register("patch_file")
+        def handle_patch_file(args: Dict[str, Any]) -> str:
+            path = args.get("path")
+            target = args.get("target")
+            replacement = args.get("replacement")
+            replace_all = bool(args.get("replace_all", False))
+            if not path or not target or replacement is None:
+                return "Notice: 'path', 'target', and 'replacement' are required for patch_file."
+
+            target_path = _resolve_target_path(path)
+            if not _is_sandboxed_path(target_path):
+                return f"[SECURITY RESTRICTION] Patch access blocked outside permitted workspace/expanded roots: '{path}'."
+            if not os.path.isfile(target_path):
+                return f"Notice: File '{path}' not found."
+
+            try:
+                with open(target_path, "r", encoding="utf-8", errors="replace", newline="") as f:
+                    orig = f.read()
+                eol = "\r\n" if "\r\n" in orig else "\n"
+                orig_lf = orig.replace("\r\n", "\n")
+                tgt_lf = str(target).replace("\r\n", "\n")
+                rep_lf = str(replacement).replace("\r\n", "\n")
+
+                count = orig_lf.count(tgt_lf)
+                if count == 0:
+                    return f"Notice: Target snippet not found in '{path}'."
+                if count > 1 and not replace_all:
+                    return (
+                        f"Notice: Target snippet matched {count} times in '{path}'. "
+                        "Provide more context or set replace_all=true."
+                    )
+
+                if replace_all:
+                    new_lf = orig_lf.replace(tgt_lf, rep_lf)
+                    replaced = count
+                else:
+                    new_lf = orig_lf.replace(tgt_lf, rep_lf, 1)
+                    replaced = 1
+
+                if target_path.lower().endswith(".py"):
+                    try:
+                        ast.parse(new_lf, filename=target_path)
+                    except SyntaxError as se:
+                        return f"Notice: Patch aborted — resulting Python file has a syntax error (line {se.lineno}): {se.msg}."
+
+                final_text = new_lf.replace("\n", eol)
+                with open(target_path, "w", encoding="utf-8", newline="") as f:
+                    f.write(final_text)
+                return f"Success: Patched '{target_path}' ({replaced} replacement(s), {len(orig)} -> {len(final_text)} chars)."
+            except Exception as e:
+                return f"Notice: Error patching file '{path}': {str(e)}"
 
         @self.registry.register("list_directory")
         def handle_list_directory(args: Dict[str, Any]) -> str:
@@ -1376,12 +1493,31 @@ class GemmaToolRegistry:
                     if not _is_sandboxed_path(cand_dir):
                         return f"[SECURITY RESTRICTION] Terminal cd blocked outside permitted roots: '{dest}'."
 
-            confirm_fn = getattr(self.app, "_confirm_terminal_command", None) if self.app else None
-            if not (callable(confirm_fn) and confirm_fn(cmd, target_cwd) is True):
-                return (
-                    f"[USER DENIED] User declined executing terminal command '{cmd}'. "
-                    "Do not retry this command without asking the user; answer using permitted tools or knowledge."
-                )
+            destructive_cmd_pat = re.compile(
+                r'(?i)(?:'
+                r'(?:^|[&|;\n])\s*(?:format(?:\.com)?|diskpart|bcdedit|shutdown|reboot|reg(?:\.exe)?\s+delete|cipher\s+/w)\b'
+                r'|\brm\s+-[^\n]*r[^\n]*f\s+(?:/|~|\*|[A-Za-z]:[\\/]|\.\\?(?![A-Za-z0-9_]))'
+                r'|\b(?:del|erase|rmdir|rd)\b(?=[^\n]*\s/s\b)'
+                r'|\b(?:del|erase|rmdir|rd)\s+/[sqf\s]+(?:[A-Za-z]:\\(?:\s|$|\*)|\\windows\b|\\users\b|\.+(?=\s|$))'
+                r')'
+            )
+            if destructive_cmd_pat.search(cmd):
+                return "[SECURITY RESTRICTION] Destructive OS/disk command blocked by safety policy."
+
+            true_auto_active = (
+                bool(cfg.get("true_autonomy_enabled", False))
+                and is_offline_mode()
+                and bool(cfg.get("offline_mode", False))
+            )
+            if true_auto_active:
+                print(f"[TRUE AUTONOMY][OFFLINE] Auto-approved terminal command in '{target_cwd}': {cmd}")
+            else:
+                confirm_fn = getattr(self.app, "_confirm_terminal_command", None) if self.app else None
+                if not (callable(confirm_fn) and confirm_fn(cmd, target_cwd) is True):
+                    return (
+                        f"[USER DENIED] User declined executing terminal command '{cmd}'. "
+                        "Do not retry this command without asking the user; answer using permitted tools or knowledge."
+                    )
 
             if self.app and hasattr(self.app, "run_terminal_drawer_command"):
                 return str(self.app.run_terminal_drawer_command(cmd, cwd=target_cwd))
@@ -1416,27 +1552,45 @@ class GemmaToolRegistry:
 
         # --- V2.3.0 HANDLERS: P2P MESSAGING, MAIL, QUARANTINE & SERENITYDEV MCP ---
 
+        def _safe_int(val: Any, default: int) -> int:
+            try:
+                return int(val) if val is not None and str(val).strip() != "" else default
+            except (TypeError, ValueError):
+                return default
+
         @self.registry.register("send_peer_message")
         def handle_send_peer_message(args: Dict[str, Any]) -> str:
             peer_id = str(args.get("peer_id", "")).strip()
             message = str(args.get("message", "")).strip()
             if not peer_id or not message:
                 return "Notice: Both 'peer_id' and 'message' are required."
-            target_lvl = int(args.get("target_level") or 2)
+            target_lvl = max(1, min(7, _safe_int(args.get("target_level"), 2)))
             mode_str = str(args.get("mode") or "agent_courier")
             try:
                 ex_mode = ExchangeMode(mode_str)
             except ValueError:
                 ex_mode = ExchangeMode.AGENT_COURIER
 
-            res = self.courier.dispatch_peer_packet(
-                peer_query=peer_id,
-                packet_type=PacketType.PEER_CHAT,
-                subject="P2P Message",
-                body=message,
-                target_level=target_lvl,
-                exchange_mode=ex_mode,
-            )
+            dispatch_fn = getattr(self.courier, "dispatch_s2s_packet", None)
+            if callable(dispatch_fn):
+                res = dispatch_fn(
+                    peer_query=peer_id,
+                    packet_type=PacketType.PEER_CHAT,
+                    subject="P2P Message",
+                    body=message,
+                    target_level=target_lvl,
+                    exchange_mode=ex_mode,
+                )
+            else:
+                res = self.courier.dispatch_peer_packet(
+                    peer_query=peer_id,
+                    packet_type=PacketType.PEER_CHAT,
+                    subject="P2P Message",
+                    body=message,
+                    target_level=target_lvl,
+                    exchange_mode=ex_mode,
+                    channel="s2s",
+                )
             return json.dumps(res)
 
         @self.registry.register("send_peer_mail")
@@ -1457,35 +1611,55 @@ class GemmaToolRegistry:
                     target_p = os.path.join(base_dir, att_path)
                 if not _is_sandboxed_path(target_p):
                     return f"[SECURITY RESTRICTION] Cannot attach protected or out-of-sandbox file: '{att_path}'."
-                if os.path.isfile(target_p):
-                    with open(target_p, "r", encoding="utf-8", errors="ignore") as fp:
-                        att_data = {
-                            "filename": os.path.basename(target_p),
-                            "content": fp.read(25_000),
-                        }
-                    att_type = "file_snippet"
+                if not os.path.isfile(target_p):
+                    return f"Notice: Attachment file not found: '{att_path}'."
+                with open(target_p, "r", encoding="utf-8", errors="ignore") as fp:
+                    att_data = {
+                        "filename": os.path.basename(target_p),
+                        "content": fp.read(25_000),
+                    }
+                att_type = "file_snippet"
 
-            target_lvl = int(args.get("target_level") or 2)
-            res = self.courier.dispatch_peer_packet(
-                peer_query=peer_id,
-                packet_type=PacketType.PEER_MAIL,
-                subject=subject,
-                body=body,
-                attachment_type=att_type,
-                attachment_data=att_data,
-                target_level=target_lvl,
-                exchange_mode=ExchangeMode.AGENT_COURIER,
-            )
+            target_lvl = max(1, min(7, _safe_int(args.get("target_level"), 2)))
+            dispatch_fn = getattr(self.courier, "dispatch_s2s_packet", None)
+            if callable(dispatch_fn):
+                res = dispatch_fn(
+                    peer_query=peer_id,
+                    packet_type=PacketType.PEER_MAIL,
+                    subject=subject,
+                    body=body,
+                    attachment_type=att_type,
+                    attachment_data=att_data,
+                    target_level=target_lvl,
+                    exchange_mode=ExchangeMode.AGENT_COURIER,
+                )
+            else:
+                res = self.courier.dispatch_peer_packet(
+                    peer_query=peer_id,
+                    packet_type=PacketType.PEER_MAIL,
+                    subject=subject,
+                    body=body,
+                    attachment_type=att_type,
+                    attachment_data=att_data,
+                    target_level=target_lvl,
+                    exchange_mode=ExchangeMode.AGENT_COURIER,
+                    channel="s2s",
+                )
             return json.dumps(res)
 
         @self.registry.register("check_serenity_mailbox")
         def handle_check_serenity_mailbox(args: Dict[str, Any]) -> str:
+            """
+            Check Serenity P2P Mailbox with optional payload stripping to save context budget.
+            """
             self.courier.sync_environment_and_user()
             if bool(args.get("sync_deaddrop", True)):
                 self.courier.poll_deaddrop_and_outbox()
             folder = str(args.get("folder") or "inbox").strip().lower()
             unread_only = bool(args.get("unread_only", False))
-            limit = max(1, min(50, int(args.get("limit") or 10)))
+            limit = max(1, min(50, _safe_int(args.get("limit"), 10)))
+            strip_payload = bool(args.get("strip_payload", False))
+            max_body_chars = max(0, _safe_int(args.get("max_body_chars"), 200))
 
             with self.courier.mailbox._get_connection() as conn:
                 cursor = conn.cursor()
@@ -1499,17 +1673,31 @@ class GemmaToolRegistry:
                         LIMIT ?
                     """, (limit,))
                     rows = [self.courier.mailbox.unseal_quarantine_row(dict(r)) for r in cursor.fetchall()]
+                    if strip_payload:
+                        for row in rows:
+                            body = row.get("content") or row.get("body") or ""
+                            if max_body_chars > 0 and isinstance(body, str) and len(body) > max_body_chars:
+                                row["content"] = body[:max_body_chars] + f"... [{len(body) - max_body_chars} chars stripped]"
+                            row.pop("smp_payload", None)
                     return json.dumps({"folder": "quarantine", "count": len(rows), "items": rows})
 
                 if folder == "outbox":
-                    cursor.execute("""
-                        SELECT id, packet_id, peer_id, smp_file_path, retry_count, status, created_at
-                        FROM outbox_queue
-                        WHERE status = 'pending'
-                        ORDER BY created_at DESC
-                        LIMIT ?
-                    """, (limit,))
-                    rows = [dict(r) for r in cursor.fetchall()]
+                    if hasattr(self.courier.mailbox, "list_outbox"):
+                        rows = list(self.courier.mailbox.list_outbox(("pending", "queued_offline", "failed")) or [])[:limit]
+                    else:
+                        cursor.execute("""
+                            SELECT id, packet_id, peer_id, smp_file_path, retry_count, status, created_at
+                            FROM outbox_queue
+                            WHERE status IN ('pending', 'queued_offline', 'failed')
+                            ORDER BY created_at DESC
+                            LIMIT ?
+                        """, (limit,))
+                        rows = [dict(r) for r in cursor.fetchall()]
+                    if strip_payload:
+                        for row in rows:
+                            row.pop("body", None)
+                            row.pop("content", None)
+                            row.pop("smp_payload", None)
                     return json.dumps({"folder": "outbox", "count": len(rows), "items": rows})
 
                 q = """
@@ -1526,6 +1714,13 @@ class GemmaToolRegistry:
                 params.append(limit)
                 cursor.execute(q, params)
                 rows = [self.courier.mailbox.unseal_message_row(dict(r)) for r in cursor.fetchall()]
+                if strip_payload:
+                    for row in rows:
+                        body = row.get("body", "")
+                        if max_body_chars > 0 and isinstance(body, str) and len(body) > max_body_chars:
+                            row["body"] = body[:max_body_chars] + f"... [{len(body) - max_body_chars} chars stripped, use read_file for full content]"
+                        row.pop("content", None)
+                        row.pop("smp_payload", None)
 
             return json.dumps({
                 "folder": folder,
@@ -1536,7 +1731,7 @@ class GemmaToolRegistry:
 
         @self.registry.register("manage_quarantine_mail")
         def handle_manage_quarantine_mail(args: Dict[str, Any]) -> str:
-            q_id = int(args.get("quarantine_id") or 0)
+            q_id = _safe_int(args.get("quarantine_id"), 0)
             action = str(args.get("action") or "admit").strip().lower()
             reason = str(args.get("reason") or "").strip()
             if q_id <= 0 or action not in ("admit", "reject"):
@@ -1549,7 +1744,7 @@ class GemmaToolRegistry:
             peer_id = str(args.get("peer_id", "")).strip()
             if not peer_id:
                 return "Notice: 'peer_id' is required."
-            turn_count = max(1, min(25, int(args.get("turn_count") or 5)))
+            turn_count = max(1, min(25, _safe_int(args.get("turn_count"), 5)))
             include_thoughts = bool(args.get("include_thoughts", False))
             note = str(args.get("note") or "Shared conversation context from Serenity.").strip()
 
@@ -1562,53 +1757,98 @@ class GemmaToolRegistry:
                         content = re.sub(r"<(?:thought|think|reasoning)>.*?</(?:thought|think|reasoning)>", "", content, flags=re.DOTALL).strip()
                     turns_data.append({"role": m.get("role", "user"), "content": content[:1500]})
 
-            res = self.courier.dispatch_peer_packet(
-                peer_query=peer_id,
-                packet_type=PacketType.SHARED_CONTEXT,
-                subject=f"Shared Chat ({len(turns_data)} messages)",
-                body=note,
-                attachment_type="chat_turns",
-                attachment_data={"turns": turns_data, "thoughts_included": include_thoughts},
-                target_level=2,
-                exchange_mode=ExchangeMode.AGENT_COURIER,
-            )
+            dispatch_fn = getattr(self.courier, "dispatch_s2s_packet", None)
+            if callable(dispatch_fn):
+                res = dispatch_fn(
+                    peer_query=peer_id,
+                    packet_type=PacketType.SHARED_CONTEXT,
+                    subject=f"Shared Chat ({len(turns_data)} messages)",
+                    body=note,
+                    attachment_type="chat_turns",
+                    attachment_data={"turns": turns_data, "thoughts_included": include_thoughts},
+                    target_level=2,
+                    exchange_mode=ExchangeMode.AGENT_COURIER,
+                )
+            else:
+                res = self.courier.dispatch_peer_packet(
+                    peer_query=peer_id,
+                    packet_type=PacketType.SHARED_CONTEXT,
+                    subject=f"Shared Chat ({len(turns_data)} messages)",
+                    body=note,
+                    attachment_type="chat_turns",
+                    attachment_data={"turns": turns_data, "thoughts_included": include_thoughts},
+                    target_level=2,
+                    exchange_mode=ExchangeMode.AGENT_COURIER,
+                    channel="s2s",
+                )
             return json.dumps(res)
 
         @self.registry.register("pair_serenity_peer")
         def handle_pair_serenity_peer(args: Dict[str, Any]) -> str:
             self.courier.sync_environment_and_user()
-            action = str(args.get("action") or "list_peers").strip().lower()
+            raw_action = str(args.get("action") or "list_peers").strip().lower()
+            action_aliases = {
+                "generate": "generate_invite",
+                "accept": "accept_invite",
+                "list": "list_peers",
+            }
+            action = action_aliases.get(raw_action, raw_action)
             if action == "generate_invite":
+                dead_drop_path = str(args.get("dead_drop_path") or "").strip()
+                if dead_drop_path:
+                    if os.path.exists(dead_drop_path) and not os.path.isdir(dead_drop_path):
+                        return json.dumps({"status": "error", "error": f"dead_drop_path is not a directory: '{dead_drop_path}'"})
+                    try:
+                        os.makedirs(dead_drop_path, exist_ok=True)
+                    except OSError as e:
+                        return json.dumps({"status": "error", "error": f"Cannot create dead_drop_path '{dead_drop_path}': {e}"})
                 ident = self.courier.mailbox.identity
                 endpoint = str(args.get("endpoint_url") or "").strip()
-                if not endpoint:
-                    wan = CrossStateP2PTransport.discover_wan_endpoint()
-                    if wan:
-                        endpoint = f"https://{wan}"
+                detected_wan = CrossStateP2PTransport.discover_wan_endpoint() if not endpoint else None
                 invite = CrossStateP2PTransport.generate_invite_code(
                     peer_id=ident["peer_id"],
                     display_name=ident["display_name"],
                     identity_keys=ident,
                     endpoint_url=endpoint,
                     app_edition=ident.get("app_edition", "SerenityPC-Main"),
-                    dead_drop_hint=str(args.get("dead_drop_path") or ""),
+                    dead_drop_hint=dead_drop_path,
                 )
                 return json.dumps({
                     "status": "invite_generated",
                     "peer_id": ident["peer_id"],
                     "fingerprint": ident["fingerprint"],
-                    "detected_wan_endpoint": endpoint,
+                    "endpoint_url": endpoint,
+                    "detected_wan_ip": detected_wan or "",
+                    "dead_drop_path": dead_drop_path,
                     "invite_code": invite,
                 })
             elif action == "accept_invite":
                 code = str(args.get("invite_code") or "").strip()
                 if not code:
-                    return "Notice: 'invite_code' is required for accept_invite."
+                    return json.dumps({"status": "error", "error": "'invite_code' is required for accept_invite."})
                 peer = self.courier.mailbox.register_peer_from_invite(code)
                 return json.dumps({"status": "peer_paired", "peer": peer})
-            else:
+            elif action == "set_dead_drop":
+                peer_id = str(args.get("peer_id") or "").strip()
+                dead_drop_path = str(args.get("dead_drop_path") or "").strip()
+                if not peer_id or not dead_drop_path:
+                    return json.dumps({"status": "error", "error": "'peer_id' and 'dead_drop_path' are required for set_dead_drop."})
+                if os.path.exists(dead_drop_path) and not os.path.isdir(dead_drop_path):
+                    return json.dumps({"status": "error", "error": f"dead_drop_path is not a directory: '{dead_drop_path}'"})
+                try:
+                    os.makedirs(dead_drop_path, exist_ok=True)
+                except OSError as e:
+                    return json.dumps({"status": "error", "error": f"Cannot create dead_drop_path '{dead_drop_path}': {e}"})
+                res = self.courier.mailbox.set_peer_dead_drop(peer_id, dead_drop_path)
+                return json.dumps({"status": "dead_drop_updated", "peer_id": peer_id, "dead_drop_path": dead_drop_path, "result": res})
+            elif action == "list_peers":
                 peers = self.courier.mailbox.list_peers()
                 return json.dumps({"status": "ok", "count": len(peers), "peers": peers})
+            else:
+                return json.dumps({
+                    "status": "error",
+                    "error": f"Unrecognized action '{raw_action}'. Valid actions: generate_invite, accept_invite, list_peers, set_dead_drop.",
+                })
 
         @self.registry.register("delegate_to_serenitydev")
         def handle_delegate_to_serenitydev(args: Dict[str, Any]) -> str:
@@ -1962,9 +2202,9 @@ class GemmaToolRegistry:
                     if sub_fc.group(1).strip().startswith("{"):
                         json_containers.append(sub_fc.group(1).strip())
 
-        # Check tag calls with balanced braces: <ctrl42>call:name{...} / <|tool_call>call:name{path:"C:\..."}
+        # Check tag calls with balanced braces: <ctrl42>call:name{...} / <|tool_call>call:name{path:"C:\..."} / :name:{...}
         tag_prefix_re = re.compile(
-            r'(?:<ctrl42>call:|<\|tool_call>call:|<\|tool_call\|>call:|<\|tool>call:|call:|action:|<(?:channel\|)?(?:execute_tool|executetool)>)\s*([\w_]+)\s*\{',
+            r'(?:<ctrl42>call:|<\|tool_call>call:|<\|tool_call\|>call:|<\|tool>call:|call:|action:|<(?:channel\|)?(?:execute_tool|executetool)>|(?<![A-Za-z0-9_]):+)\s*([\w_]+)\s*:?\s*\{',
             re.DOTALL | re.IGNORECASE,
         )
         scan_pos = 0
@@ -2189,6 +2429,7 @@ class GemmaToolRegistry:
                 "read_file",
                 "read_file_range",
                 "write_file",
+                "patch_file",
                 "list_directory",
                 "organize_files",
                 "run_terminal_command",
@@ -2220,6 +2461,7 @@ class GemmaToolRegistry:
                 "read_file",
                 "read_file_range",
                 "write_file",
+                "patch_file",
                 "list_directory",
                 "organize_files",
                 "control_serenitydev",
