@@ -731,7 +731,7 @@ class ChatbotApp:
         )
         self.tool_registry = GemmaToolRegistry(self)
         self.orchestration_manager = OrchestrationManager(self)
-        init_u_dir = os.path.join(self.dirs.get("users", "Users"), "Default")
+        init_u_dir = os.path.join(self.dirs.get("Users", os.path.join(self.script_dir, "Users")), "Default")
         os.makedirs(init_u_dir, exist_ok=True)
         self.semantic_vault = SemanticVault(db_path=os.path.join(init_u_dir, "semantic_vault.db"))
         self.affect_engine = CognitiveAffectEngine()
@@ -14381,6 +14381,14 @@ class ChatbotApp:
              self.right_panel.itemconfig(self.avatar_text_item, state='hidden')
         else:
             p = os.path.join(self.dirs["Media"], fname)
+            if not os.path.exists(p):
+                # Case-insensitive fallback (Media/ vs System/Media casing drift on case-sensitive checkouts)
+                try:
+                    _media_dir = self.dirs["Media"]
+                    _by_lower = {f.lower(): f for f in os.listdir(_media_dir)}
+                    p = os.path.join(_media_dir, _by_lower.get(fname.lower(), fname))
+                except OSError:
+                    pass
             if os.path.exists(p):
                 try:
                     raw = Image.open(p)

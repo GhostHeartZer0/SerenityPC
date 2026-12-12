@@ -22,7 +22,7 @@ SUBAGENTS_CONFIG_PATH = os.path.join(SYSTEM_DIR, "subagents.json")
 
 # Core App Assets
 APP_ICON = os.path.join(SYSTEM_DIR, "serenity.ico")
-LIVE_ICON = os.path.join(MEDIA_DIR, "transcendent_serenity_ws_hq2.png")
+LIVE_ICON = os.path.join(MEDIA_DIR, "transcendent_serenity.png")
 
 # --- THEME PRESETS & TEXTURE STYLES ---
 THEMES = {

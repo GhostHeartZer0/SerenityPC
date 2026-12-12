@@ -16,6 +16,8 @@ from System.gamerenity_router import (
 )
 
 CORE_PATH = ROOT / "benchmarks" / "training station" / "cartridges" / "game_assistants" / "gamerenity_core.py"
+if not CORE_PATH.exists():
+    pytest.skip("gamerenity_core.py not present in this clone", allow_module_level=True)
 _spec = importlib.util.spec_from_file_location("gamerenity_core", str(CORE_PATH))
 _core_mod = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_core_mod)

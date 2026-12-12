@@ -16,7 +16,7 @@ SerenityPC is a local-first, privacy-respecting intelligent desktop interface an
 ### 1. Installation
 Run the self-correcting installer to create an isolated environment and build hardware-optimized inference backends:
 ```bash
-python SETUPfile.py
+python setup.py --yes   (or simply run run.bat)
 ```
 *(Developers can use `python setup.py` for manual compilation, CUDA toolchain isolation, and component inspection).*
 

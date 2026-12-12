@@ -68,7 +68,7 @@ Communicate and share context across states or offline machines with zero cloud 
 SerenityPC/
 ├── main.py                         # Primary GUI Application, Generation Workers & Stream Demuxer
 ├── serenity_resources.py           # 7-Tier Persona Matrix, Prompts, 9 Themes, 7 Textures & Assets
-├── SETUPfile.py                    # User-facing 4-pass self-correcting installer & .venv bootstrapper
+├── setup.py                        # User-facing one-shot installer & .venv bootstrapper
 ├── setup.py                        # Developer build orchestrator (CUDA 13.3+ / MSVC native compile)
 ├── SerenityPC.spec / build_exe.bat # PyInstaller onedir / onefile standalone packager
 ├── llama-cpp-python-src/           # Custom C++/CUDA llama.cpp fork (Gemma-4, Muse-Glimmer,
@@ -124,7 +124,7 @@ SerenityPC/
 ### Step 1: Automated Installation
 Run the self-correcting installer from your SerenityPC root directory. It automatically creates an isolated `.venv`, isolates your latest CUDA + MSVC `vcvarsall.bat x64` environment, strips conflicting MinGW paths, and compiles `llama-cpp-python` across 4 fallback passes (Portable Multi-Arch → Native `sm_XX` → Generic CUDA → Pre-compiled Wheel):
 ```bash
-python SETUPfile.py
+python setup.py --yes   (or simply run run.bat)
 ```
 *(Advanced developers can run `python setup.py` for interactive 6-option menu control over local `llama-cpp-python-src` C++ kernel builds and DLL synchronization).*
 

@@ -18,20 +18,27 @@ if str(BASE_DIR) not in sys.path:
 if str(STATION_DIR) not in sys.path:
     sys.path.insert(0, str(STATION_DIR))
 
-from harvesters.kiwix_zim_harvester import KiwixZimHarvester
-from harvesters.game_lore_harvester import GameLoreHarvester
-from harvesters.dmn_dream_harvester import DmnDreamHarvester
-from harvesters.fluff_trim_harvester import harvest_fluff_trim_pairs
-from crucible.solver_rollout import SolverRollout
-from crucible.wringer_gate import WringerGate
-from crucible.retrain_recipe import RECIPE_PRESETS, run_recipe_preset
-from trainers.dense_qlora_grpo import compute_fluff_trim_reward, run_dense_training
-from trainers.gguf_forge import GgufForge
+try:
+    from harvesters.kiwix_zim_harvester import KiwixZimHarvester
+    from harvesters.game_lore_harvester import GameLoreHarvester
+    from harvesters.dmn_dream_harvester import DmnDreamHarvester
+    from harvesters.fluff_trim_harvester import harvest_fluff_trim_pairs
+    from crucible.solver_rollout import SolverRollout
+    from crucible.wringer_gate import WringerGate
+    from crucible.retrain_recipe import RECIPE_PRESETS, run_recipe_preset
+    from trainers.dense_qlora_grpo import compute_fluff_trim_reward, run_dense_training
+    from trainers.gguf_forge import GgufForge
+except Exception as _exc:
+    # Training Station files or heavy deps (torch/transformers/libzim) absent on fresh clones
+    import pytest
+    pytest.skip(f"Training Station modules unavailable on this machine: {_exc}", allow_module_level=True)
 
 
 class TestTrainingStation(unittest.TestCase):
 
     def test_zim_harvester_discovery(self):
+        if not Path("S:/Wikiwiki").is_dir():
+            self.skipTest("S:/Wikiwiki ZIM directory not present on this machine")
         harvester = KiwixZimHarvester("S:/Wikiwiki")
         zims = harvester.list_available_zims()
         self.assertIsInstance(zims, list)
