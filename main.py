@@ -699,7 +699,7 @@ class ChatbotApp:
         )
         self.tool_registry = GemmaToolRegistry(self)
         self.orchestration_manager = OrchestrationManager(self)
-        init_u_dir = os.path.join(self.dirs.get("users", "Users"), "Default")
+        init_u_dir = os.path.join(self.dirs.get("Users", os.path.join(self.script_dir, "Users")), "Default")
         os.makedirs(init_u_dir, exist_ok=True)
         self.semantic_vault = SemanticVault(db_path=os.path.join(init_u_dir, "semantic_vault.db"))
         self.affect_engine = CognitiveAffectEngine()

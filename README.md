@@ -14,11 +14,15 @@ SerenityPC is a local-first, privacy-respecting intelligent desktop interface an
 - **Hardware**: 4-core CPU, 8GB RAM minimum; 6GB+ VRAM NVIDIA GPU, 16–32GB RAM, and SSD storage recommended.
 
 ### 1. Installation
-Run the self-correcting installer to create an isolated environment and build hardware-optimized inference backends:
+Clone the **Legacy** branch (required - the default `main` branch targets newer hardware):
 ```bash
-python SETUPfile.py
+git clone -b Legacy https://github.com/GhostHeartZer0/SerenityPC.git
 ```
-*(Developers can use `python setup.py` for manual compilation, CUDA toolchain isolation, and component inspection).*
+Then run the one-shot setup installer (or simply `run.bat`):
+```bash
+python setup.py --yes
+```
+*(Use `python setup.py --help` for `--cpu` / `--cuda` / `--pre-avx2` engine options. Source builds use an explicit pre-AVX2-safe SSE4.2 baseline.)*
 
 ### 2. Desktop Shortcut
 Generate a clean desktop launcher:

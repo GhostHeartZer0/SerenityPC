@@ -1,17 +1,39 @@
+# SerenityPC Local Legacy - core runtime dependencies (slimmed for older systems)
+# (Inference engine llama-cpp-python is installed separately by setup.py.)
+# Heavy/unused packages removed: playwright, chromadb (+ its ~30 deps), fastapi,
+# uvicorn, pydantic, pystray, pyttsx3, transformers - see requirements-optional.txt.
+
+# --- Core ---
 requests
 psutil
-speechrecognition
-pyttsx3
-pystray
+numpy
 Pillow
-fastapi
-uvicorn
-pydantic
-transformers
-sounddevice
+cryptography>=49.0.0
 beautifulsoup4
-playwright
-chromadb
-cryptography
+jinja2
+diskcache
+
+# --- Vision / media ---
 opencv-python
+
+# --- Speech / STT ---
+speechrecognition
+sounddevice
+# Python 3.13+ removed stdlib audio modules that SpeechRecognition needs:
+standard-aifc; python_version >= "3.13"
+standard-chunk; python_version >= "3.13"
+audioop-lts; python_version >= "3.13"
+
+# --- Research / search ---
+libzim
+ddgs
+gguf
+
+# --- Audio analysis (guarded lazy import in vision_handler) ---
+scipy
+
+# --- GPU telemetry ---
 nvidia-ml-py
+
+# --- Windows-only integrations ---
+pywin32; sys_platform == "win32"

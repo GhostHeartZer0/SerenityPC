@@ -1,0 +1,13 @@
+# SerenityPC Local Legacy - optional heavy packages (NOT installed by setup.py).
+# Only needed for specific tools; skip on older/slow machines.
+#
+# transformers        - Misc/modelconv.py model conversion only
+# sentence-transformers - KV-manager semantic indexing (lazy import, optional)
+# torch               - CUDA cache clearing / vision helpers (lazy, optional)
+# pyttsx3             - benchmarks/debate narration only
+#
+# Install selectively, e.g.:  pip install transformers
+
+# NOTE for pre-AVX2 machines: opencv-python bundles ffmpeg DLLs with AVX code
+# and no dispatch check on some versions. If cv2 crashes at import on an old
+# CPU, remove opencv-python - vision features degrade gracefully without it.

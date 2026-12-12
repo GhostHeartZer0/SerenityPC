@@ -113,7 +113,7 @@ When a lightweight patch zip (such as `SerenityPC_Legacy_v1.9.0_P2P_Update.zip`)
 
 ### Option C: Building Legacy from Source (For Developers & Custom Packaging)
 If you want to package your own custom `onedir` or `onefile` Legacy build from the source repository:
-1. Ensure `.venv` is built (`python SETUPfile.py`).
+1. Ensure `.venv` is built (`python setup.py --yes`, or just run `run.bat`).
 2. Run **`build_exe.bat`** and select **`[1] Fast Onedir Folder`** (recommended for instant startup) or **`[2] Single-File Standalone EXE`**.
 3. Your complete standalone distribution will be assembled automatically in `dist\`.
 

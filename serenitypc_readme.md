@@ -68,7 +68,7 @@ Communicate and share context across states or offline machines with zero cloud 
 SerenityPC/
 ├── main.py                         # Primary GUI Application, Generation Workers & Stream Demuxer
 ├── serenity_resources.py           # 7-Tier Persona Matrix, Prompts, 9 Themes, 7 Textures & Assets
-├── SETUPfile.py                    # User-facing 4-pass self-correcting installer & .venv bootstrapper
+├── setup.py                        # User-facing one-shot installer & .venv bootstrapper (pre-AVX2 safe)
 ├── setup.py                        # Developer build orchestrator (CUDA 13.3+ / MSVC native compile)
 ├── SerenityPC.spec / build_exe.bat # PyInstaller onedir / onefile standalone packager
 ├── llama-cpp-python-src/           # Custom C++/CUDA llama.cpp fork (Gemma-4, Muse-Glimmer,
