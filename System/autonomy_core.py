@@ -18,7 +18,19 @@ from enum import IntEnum
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 
-EXTENDED_STORAGE_ROOT = r"S:\LLM\M Data"
+def _resolve_extended_storage_root() -> str:
+    """Env override -> legacy S: drive (if present) -> workspace-local System/research."""
+    env_root = str(os.environ.get("SERENITY_EXTENDED_ARCHIVE_DIR") or "").strip()
+    if env_root:
+        return env_root
+    legacy_root = r"S:\LLM\M Data"
+    if os.path.isdir(legacy_root):
+        return legacy_root
+    workspace_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(workspace_root, "System", "research")
+
+
+EXTENDED_STORAGE_ROOT = _resolve_extended_storage_root()
 DEFAULT_RESEARCH_STATE_DB = os.path.join(EXTENDED_STORAGE_ROOT, "research_state.db")
 DEFAULT_KNOWLEDGE_FTS5_DB = os.path.join(EXTENDED_STORAGE_ROOT, "research_knowledge_fts5.db")
 DEFAULT_LEAN_PROJECT_DIR = os.path.join(EXTENDED_STORAGE_ROOT, "lean_formalizer")

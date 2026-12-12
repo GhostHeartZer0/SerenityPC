@@ -1,0 +1,22 @@
+# SerenityPC / Environment M - optional heavy training / fine-tuning stack.
+# Install with:  python setup.py --yes --with-training
+# NOTE: torch/transformers are optional at runtime (guarded imports); they are
+# only required for Training Station trainers, GGUF surgery tools, and
+# sentence-transformers KV indexing.
+
+torch
+transformers
+accelerate
+datasets
+safetensors
+peft
+trl
+sentence-transformers
+pytest
+zstandard
+matplotlib
+
+# --- Serenity-internal / platform-specific: install manually if available ---
+# bitsandbytes   (Linux/WSL only in practice; Windows support is experimental)
+# turbovec       (Serenity internal build - not on public PyPI)
+# turboquant     (Serenity internal build - not on public PyPI)

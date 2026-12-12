@@ -1,17 +1,37 @@
+# SerenityPC / Environment M - core runtime dependencies
+# (Inference engine llama-cpp-python is installed separately by setup.py.)
+
+# --- Core ---
 requests
 psutil
-speechrecognition
-pyttsx3
-pystray
+numpy
 Pillow
-fastapi
-uvicorn
-pydantic
-transformers
-sounddevice
-beautifulsoup4
-playwright
-chromadb
 cryptography>=49.0.0
+beautifulsoup4
+python-dotenv
+jinja2
+diskcache
+
+# --- Vision / media ---
 opencv-python
+
+# --- Speech / STT ---
+speechrecognition
+sounddevice
+# Python 3.13+ removed stdlib audio modules that SpeechRecognition needs:
+standard-aifc; python_version >= "3.13"
+standard-chunk; python_version >= "3.13"
+audioop-lts; python_version >= "3.13"
+
+# --- Research / harvesters ---
+libzim
+aiohttp
+ddgs
+gguf
+
+# --- GPU telemetry ---
 nvidia-ml-py
+
+# --- Windows-only integrations ---
+pywin32; sys_platform == "win32"
+comtypes; sys_platform == "win32"

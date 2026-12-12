@@ -62,6 +62,23 @@ def setup_localized_environment():
     })
     return directories["users"]
 
+
+def _serenity_ext_root(script_dir: str) -> str:
+    """Resolve the extended research archive root: env -> config-set env -> legacy S: drive -> workspace."""
+    root = str(os.environ.get("SERENITY_EXTENDED_ARCHIVE_DIR") or "").strip()
+    if root:
+        return root
+    legacy = r"S:\LLM\M Data"
+    if os.path.isdir(legacy):
+        return legacy
+    fallback = os.path.join(script_dir, "System", "research")
+    try:
+        os.makedirs(fallback, exist_ok=True)
+    except OSError:
+        pass
+    return fallback
+
+
 def initialize_system_managers():
     """Load system components after the localized paths are available."""
     global WidgetLogger, FileAndWidgetLogger, LoadingScreen, log_uncaught_exception
@@ -801,7 +818,7 @@ class ChatbotApp:
         )
         self.tool_registry = GemmaToolRegistry(self)
         self.orchestration_manager = OrchestrationManager(self)
-        init_u_dir = os.path.join(self.dirs.get("users", "Users"), "Default")
+        init_u_dir = os.path.join(self.dirs.get("Users", os.path.join(self.script_dir, "Users")), "Default")
         os.makedirs(init_u_dir, exist_ok=True)
         self.semantic_vault = SemanticVault(db_path=os.path.join(init_u_dir, "semantic_vault.db"))
         self.affect_engine = CognitiveAffectEngine()
@@ -14933,9 +14950,9 @@ class ChatbotApp:
             "tool_output_token_cap": 3072,
             "compact_trigger_pct": 80,
             "allow_cecilia_prompt_override": False,
-            "research_state_db": r"S:\LLM\M Data\research_state.db",
-            "research_knowledge_db": r"S:\LLM\M Data\research_knowledge_fts5.db",
-            "lean_project_dir": r"S:\LLM\M Data\lean_formalizer",
+            "research_state_db": os.path.join(_serenity_ext_root(self.script_dir), "research_state.db"),
+            "research_knowledge_db": os.path.join(_serenity_ext_root(self.script_dir), "research_knowledge_fts5.db"),
+            "lean_project_dir": os.path.join(_serenity_ext_root(self.script_dir), "lean_formalizer"),
         }
         for _k, _v in config_defaults.items():
             self.config.setdefault(_k, _v)

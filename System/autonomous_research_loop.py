@@ -773,7 +773,8 @@ class ResearchKnowledgeBase:
         if cfg.get("kiwix_search_enabled", True) if isinstance(cfg, dict) else True:
             try:
                 from System.kiwix_search import search_kiwix_zims
-                zim_hits = search_kiwix_zims(query, zim_dir or r"S:\LLM\M Data\zim", max_results=3)
+                from System.autonomy_core import EXTENDED_STORAGE_ROOT as _ext_root
+                zim_hits = search_kiwix_zims(query, zim_dir or os.path.join(_ext_root, "zim"), max_results=3)
                 if zim_hits:
                     sections.append(
                         "[KIWIX ZIM EXTRACTS]:\n"
