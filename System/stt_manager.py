@@ -149,7 +149,8 @@ class STTManager:
         wav_bytes: bytes,
         language: str = "en-US",
         on_complete: Optional[Callable[[str, Optional[str]], None]] = None,
-        llm_model: Optional[Any] = None
+        llm_model: Optional[Any] = None,
+        llm_lock: Optional[Any] = None
     ) -> None:
         """
         Transcribes WAV bytes completely offline on a background thread.
@@ -190,7 +191,7 @@ class STTManager:
                                         {"type": "text", "text": "Transcribe the following speech segment into text. Output only the verbatim transcription."}
                                     ]}
                                 ]
-                                model_lock = getattr(llm_model, "lock", None) or getattr(llm_model, "_lock", None)
+                                model_lock = llm_lock or getattr(llm_model, "lock", None) or getattr(llm_model, "_lock", None)
                                 if model_lock is not None:
                                     with model_lock:
                                         res = llm_model.create_chat_completion(messages=msgs, max_tokens=256, temperature=0.1, stream=False)

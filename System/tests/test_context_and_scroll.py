@@ -107,6 +107,8 @@ class TestContextAndScroll(unittest.TestCase):
         dummy._expand_context_config = lambda tier, req, persist=False: ChatbotApp._expand_context_config(dummy, tier, req, persist)
         dummy._is_ctx_overflow_error = ChatbotApp._is_ctx_overflow_error
         dummy._auto_scale_context_as_needed = lambda req, tier=None, level=None: ChatbotApp._auto_scale_context_as_needed(dummy, req, tier, level)
+        dummy._open_guarded_chat_stream_inner = lambda *a, **k: ChatbotApp._open_guarded_chat_stream_inner(dummy, *a, **k)
+        dummy._wrap_inference_stream = lambda it: ChatbotApp._wrap_inference_stream(dummy, it)
 
         # ~561,389 chars -> len//4 = 140,347 (under old 0.9*163840), real tokenize = 207,922!
         huge_payload = "x" * 561389
@@ -231,6 +233,8 @@ class TestContextAndScroll(unittest.TestCase):
             dummy._expand_context_config = lambda tier, req, persist=False: ChatbotApp._expand_context_config(dummy, tier, req, persist)
             dummy._is_ctx_overflow_error = ChatbotApp._is_ctx_overflow_error
             dummy._auto_scale_context_as_needed = lambda req, tier=None, level=None: ChatbotApp._auto_scale_context_as_needed(dummy, req, tier, level)
+            dummy._open_guarded_chat_stream_inner = lambda *a, **k: ChatbotApp._open_guarded_chat_stream_inner(dummy, *a, **k)
+            dummy._wrap_inference_stream = lambda it: ChatbotApp._wrap_inference_stream(dummy, it)
 
             def _swap_ok(target_level=None, target_tier=None):
                 dummy.model = _RecoveredLlama()

@@ -3044,6 +3044,16 @@ class Level2CourierAgent:
                 ch_ident = ident
             dest_lvl = target_level or courier_lvl
 
+            def _resolve_persona_advertised(lvl: int, fb: str) -> str:
+                try:
+                    from serenity_resources import get_persona_advertised_name
+                    return get_persona_advertised_name(lvl, fb)
+                except Exception:
+                    _fb = {1: "The Speedy (Lvl 1)", 2: "The Helper (Lvl 2)", 3: "Collaborator (Lvl 3)",
+                           4: "The Confidant (Lvl 4)", 5: "The Brains (Lvl 5)", 6: "Serenity Prime (Lvl 6)",
+                           7: "Cecilia / ExPERT (Lvl 7)"}
+                    return _fb.get(int(lvl), fb)
+
             envelope = InterSerenityEnvelope(
                 type=packet_type.value,
                 version="2.0",
@@ -3055,6 +3065,7 @@ class Level2CourierAgent:
                     "name": ident["display_name"],
                     "edition": ident["app_edition"],
                     "persona_lvl": courier_lvl,
+                    "persona_name": _resolve_persona_advertised(courier_lvl, ident["display_name"]),
                     "channel": ch,
                     "fingerprint": ch_ident.get("fp_v2") or ch_ident["fingerprint"],
                     "fp_v2": ch_ident.get("fp_v2") or ch_ident["fingerprint"],

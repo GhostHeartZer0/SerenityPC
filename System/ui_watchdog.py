@@ -69,7 +69,30 @@ class UIWatchdog(threading.Thread):
                 f.write(f"Freeze Event Count: {self.freeze_count}\n")
                 f.write(f"{'='*80}\n\n")
                 
-                f.write("--- THREAD STACK DUMP ---\n")
+                f.write("--- RESOURCE SNAPSHOT (starvation vs deadlock triage) ---\n")
+                try:
+                    import psutil
+                    proc = psutil.Process()
+                    proc.cpu_percent(interval=None)
+                    time.sleep(0.25)
+                    cpu_pct = proc.cpu_percent(interval=None)
+                    rss_mib = proc.memory_info().rss / (1024 * 1024)
+                    n_threads = proc.num_threads()
+                    f.write(f"Process CPU: {cpu_pct:.1f}% | RSS: {rss_mib:.0f} MiB | Threads: {n_threads}\n")
+                    gen_workers = []
+                    for t in threading.enumerate():
+                        tgt = getattr(t, "_target", None)
+                        tname = getattr(tgt, "__name__", "") or ""
+                        if "generation" in tname or "inference" in tname:
+                            gen_workers.append(f"{t.name}({tname})")
+                    f.write(f"Active generation/inference workers: {len(gen_workers)}"
+                            + (f" -> {', '.join(gen_workers)}" if gen_workers else "") + "\n")
+                    f.write("NOTE: High CPU + frozen UI = resource starvation (not a deadlock). "
+                            "Idle CPU + frozen UI = true block. Concurrent generation workers = "
+                            "serialization failure (should be impossible after inference-lock fix).\n")
+                except Exception as diag_err:
+                    f.write(f"[Resource snapshot unavailable: {diag_err}]\n")
+                f.write("\n--- THREAD STACK DUMP ---\n")
                 # sys._current_frames() returns a mapping of thread IDs to stack frames
                 for thread_id, frame in sys._current_frames().items():
                     f.write(f"\nThread ID: {thread_id}")

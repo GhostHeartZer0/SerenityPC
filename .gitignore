@@ -1,18 +1,170 @@
-.cache/
-.env
-.tmp/
-Logs/
-Models/
+# ==============================================================================
+# Byte-compiled / Optimized / Caches / Environments
+# ==============================================================================
 __pycache__/
-*.pyc
-*.bak
+*.py[cod]
+*$py.class
+.cache/
+.pytest_cache/
+.tmp/
+tmp/
+.venv/
+env/
+venv/
+ENV/
+MagicMock/
+
+# ==============================================================================
+# PyInstaller & Build Outputs
+# ==============================================================================
+build/
+dist/
+*.manifest
+*.spec.bak
+/build_log.txt
+/build_log_utf8.txt
+/stderr
+
+# ==============================================================================
+# IDEs & Editor Files
+# ==============================================================================
+.vscode/
+.idea/
+.vs/
+*.code-workspace
+
+# ==============================================================================
+# OS Generated Files
+# ==============================================================================
+[Dd]esktop.ini
+Thumbs.db
+ehthumbs.db
+.DS_Store
+
+# ==============================================================================
+# App Runtime Logs, History, Board, & User Artifacts
+# ==============================================================================
+Logs/
+System/Logs/
+Live/Logs/
+History/
+Users/
+Board/
+crash_*.txt
+*.log
+*.history.encz
+*.history.jsonz
+*.smp
+.cuda_cache/
 unsloth_compiled_cache/
-llama-cpp-python-src.zip
+Media/Generated/
+
+# ==============================================================================
+# Local Configs, Secrets & State
+# ==============================================================================
+.env
+*.env
+*.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+*.db
+*.sqlite
+*.sqlite3
+System/config.json
+System/rgb_state.json
+System/vault/
+System/vault_state.json
+System/rlhf_logs.json
+System/dmn_backbone.json
+System/subagents.json
+System/.pyre_configuration
+*.encz
+*.p2p.bak
+*.bak
+*.bak_*
+*.dpapi
+backups/
+trim_pending_queue*
+trim_oversight_state.json
+level_customizations*
+
+# ==============================================================================
+# Heavy Model Weights & External Binaries
+# ==============================================================================
+Models/
 *.gguf
 *.safetensors
-Misc/build/
+*.bin
+*.model
+*.onnx
+*.exe
+*.dll
+*.so
+*.dylib
+*.whl
+*.zip
+*.tar.gz
+*.tgz
+*.rar
+
+# ==============================================================================
+# Source / External Repos / Training Artifacts
+# ==============================================================================
+/llama.cpp
+/llama-diffusion-src
+/llama-b9592
+/llama-cpp-python-src
+/SerenityDev
+/Mystic_light_SDK_1.0.0.08
+/Live/t5gemma-2-4b-4b
+/Live/t5gemma-2-1b-1b
+/Live/t5gemma-2-270m-270m
 Training Station/GGUForge/
 Training Station/staging_datasets/
-dist/
+Training Station/monitor_state.json
+Training Station/station_config.json
+Training Station/benchmarks/training station/
 
-*.dpapi
+# ==============================================================================
+# Benchmarks, Scratch & Test Artifacts
+# ==============================================================================
+benchmarks/wringer/benchmark_reports/
+Training Station/benchmarks/wringer/benchmark_reports/
+debate_reports/
+benchmarks/wringer/old/
+Training Station/benchmarks/wringer/old/
+Training Station/benchmarks/wringer/h3_debug.txt
+wringer_highscores*.json
+benchmarks/wringer/*.gguf_report.md
+Training Station/benchmarks/wringer/*.gguf_report.md
+gemma4_param_notes.md
+test01rough.md
+modeltest*.txt
+scratch/
+/Deep Cook Latest.txt
+/Notepad.txt
+/removedcode.txt
+/.agents
+Misc/
+test files/
+/temp_zip
+System/tests/test_stop_out.txt
+System/tests/test_history_out.txt
+
+# ==============================================================================
+# Local Plans, Ledgers, Handoffs & Provenance Documents
+# ==============================================================================
+System/PATCH_MANIFEST.json
+System/prime_handoff*.md
+System/signal_ledger.md
+System/shared_signal_register.md
+System/shared_signal_register.md.archived
+System/shared_signal_register - Copy.md
+System/_register_watch.log
+System/_watch_register.ps1
+System/_apply_harness_landing.py
+System/_apply_harness_landing_rest.py
+System/_apply_main_edits.py
+System/_apply_swarm_contract.py

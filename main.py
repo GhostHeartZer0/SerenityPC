@@ -549,6 +549,24 @@ _REP_FN_TOOL_RE = re.compile(
 )
 
 
+# --- Inference serialization fallback (module scope) -------------------------
+# The canonical inference lock lives on the ChatbotApp instance (`_inference_lock`,
+# an RLock). `_gate_for` resolves it for real app instances and falls back to a
+# process-global RLock for stub/partially-initialized objects (unit-test dummies,
+# mocks) so the guarded-stream helpers never raise AttributeError on them.
+_GLOBAL_INFERENCE_LOCK = threading.RLock()
+
+
+def _gate_for(obj):
+    gate = getattr(obj, "_inference_gate", None)
+    if callable(gate):
+        return gate()
+    lock = getattr(obj, "_inference_lock", None)
+    if lock is None:
+        return _GLOBAL_INFERENCE_LOCK
+    return lock
+
+
 class ChatbotApp:
     if TYPE_CHECKING:
         root: tk.Tk
@@ -742,6 +760,13 @@ class ChatbotApp:
         # Core Objects
         self.model = None
         self._model_load_lock = threading.RLock()
+        # Process-wide inference serialization: prevents concurrent decode on the shared
+        # llama_cpp Llama instance (root cause of 'Fatal Python error: Aborted' crashes,
+        # see Logs/fault_log.txt: two _generation_worker threads inside llama decode).
+        self._inference_lock = threading.RLock()
+        # Atomic generation-slot claim gate (closes the send_message check-then-spawn
+        # TOCTOU race that allowed double worker spawns).
+        self._send_gate = threading.Lock()
         self._load_gen = 0
         self.model_path = ""
         self.media_processor = MediaProcessor(self)
@@ -1395,9 +1420,15 @@ class ChatbotApp:
         if isinstance(saved_sash, (int, float)) and saved_sash > 50:
             self.root.after(350, lambda: self._apply_sash_pos(int(saved_sash)))
         
-        # Start UI Watchdog to detect freezes
-        #self.ui_watchdog = UIWatchdog(self.root)
-        #self.ui_watchdog.start() #commented out for now to save threads
+        # Start UI Watchdog to detect freezes (12s timeout rides out IDE-debug/prefill
+        # hiccups while still catching true main-thread hangs; reports now include
+        # CPU/RSS/thread-count triage data to distinguish starvation from deadlock)
+        try:
+            from System.ui_watchdog import UIWatchdog
+            self.ui_watchdog = UIWatchdog(self.root, timeout=12.0)
+            self.ui_watchdog.start()
+        except Exception as _wd_err:
+            print(f"[WATCHDOG] Not started: {_wd_err}")
         
         self.load_all_images()
         self.initialize_app()
@@ -1966,6 +1997,37 @@ class ChatbotApp:
                 return False
         return True
 
+    def _inference_gate(self):
+        """Lazily-initialized process-wide inference RLock (serializes all llama_cpp decode)."""
+        lock = getattr(self, "_inference_lock", None)
+        if lock is None:
+            lock = threading.RLock()
+            try:
+                self._inference_lock = lock
+            except Exception:
+                pass
+        return lock
+
+    def _wrap_inference_stream(self, it):
+        """
+        Wrap a model stream generator so `_inference_lock` is held for the FULL iteration
+        lifecycle (prefill through final chunk) and released exactly once on exhaustion,
+        early close (GeneratorExit), or exception. Prevents two workers from decoding on the
+        shared llama_cpp Llama instance concurrently (native C++ abort).
+        """
+        lock = _gate_for(self)
+        owner = threading.get_ident()
+        try:
+            yield from it
+        finally:
+            if threading.get_ident() == owner:
+                try:
+                    lock.release()
+                except RuntimeError:
+                    pass
+            else:
+                print("[INFERENCE WARN] Stream closed from non-owner thread; lock release deferred to owner timeout.", flush=True)
+
     def _open_guarded_chat_stream(
         self,
         msgs: List[Dict[str, Any]],
@@ -1978,7 +2040,32 @@ class ChatbotApp:
         Opens a streaming chat completion after proactively auto-scaling/clamping `msgs` to `n_ctx`
         and eagerly pulling the first chunk so lazy llama_cpp ValueError overflows are caught,
         auto-scaled or clamped, and retried transparently.
+
+        Thread-safety: acquires the process-wide inference lock for the FULL lifecycle of the
+        returned stream (held by `_wrap_inference_stream` until exhaustion/close) so two
+        workers can never decode on the shared llama_cpp instance concurrently.
         """
+        lock = _gate_for(self)
+        if not lock.acquire(timeout=600):
+            raise RuntimeError(
+                "[INFERENCE] Timed out (600s) waiting for the inference lock — a previous generation "
+                "may be stuck in native decode. Check Logs/fault_log.txt; restart if persistent."
+            )
+        try:
+            return self._open_guarded_chat_stream_inner(msgs, params, tier=tier, level=level, reserve_tokens=reserve_tokens)
+        except BaseException:
+            lock.release()
+            raise
+
+    def _open_guarded_chat_stream_inner(
+        self,
+        msgs: List[Dict[str, Any]],
+        params: Dict[str, Any],
+        tier: Optional[str] = None,
+        level: Optional[int] = None,
+        reserve_tokens: int = 512,
+    ):
+        """Inner implementation; caller MUST hold `_inference_lock` (see `_open_guarded_chat_stream`)."""
         import itertools
         t = tier or getattr(self, "current_model_tier", None) or "low"
         lvl = int(level if level is not None else getattr(self, "active_persona_level", 3))
@@ -2012,9 +2099,9 @@ class ChatbotApp:
             try:
                 raw_iter = iter(self.model.create_chat_completion(messages=safe_msgs, **call_params))
                 first_chunk = next(raw_iter)
-                return itertools.chain([first_chunk], raw_iter), safe_msgs
+                return self._wrap_inference_stream(itertools.chain([first_chunk], raw_iter)), safe_msgs
             except StopIteration:
-                return iter(()), safe_msgs
+                return self._wrap_inference_stream(iter(())), safe_msgs
             except Exception as prefill_err:
                 is_ctx, req_tok, win_tok = self._is_ctx_overflow_error(prefill_err)
                 if is_ctx and attempt < 2:
@@ -2051,7 +2138,32 @@ class ChatbotApp:
         level: Optional[int] = None,
         reserve_tokens: int = 512,
     ):
-        """Context-guarded wrapper for raw string `self.model(prompt, ...)` streaming calls."""
+        """Context-guarded wrapper for raw string `self.model(prompt, ...)` streaming calls.
+
+        Thread-safety: acquires the process-wide inference lock for the FULL lifecycle of the
+        returned stream (same serialization contract as `_open_guarded_chat_stream`).
+        """
+        lock = _gate_for(self)
+        if not lock.acquire(timeout=600):
+            raise RuntimeError(
+                "[INFERENCE] Timed out (600s) waiting for the inference lock — a previous generation "
+                "may be stuck in native decode. Check Logs/fault_log.txt; restart if persistent."
+            )
+        try:
+            return self._open_guarded_raw_stream_inner(prompt_str, params, tier=tier, level=level, reserve_tokens=reserve_tokens)
+        except BaseException:
+            lock.release()
+            raise
+
+    def _open_guarded_raw_stream_inner(
+        self,
+        prompt_str: str,
+        params: Dict[str, Any],
+        tier: Optional[str] = None,
+        level: Optional[int] = None,
+        reserve_tokens: int = 512,
+    ):
+        """Inner implementation; caller MUST hold `_inference_lock` (see `_open_guarded_raw_stream`)."""
         import itertools
         t = tier or getattr(self, "current_model_tier", None) or "low"
         lvl = int(level if level is not None else getattr(self, "active_persona_level", 3))
@@ -2077,9 +2189,9 @@ class ChatbotApp:
             try:
                 raw_iter = iter(self.model(safe_prompt, echo=False, **call_params))
                 first_chunk = next(raw_iter)
-                return itertools.chain([first_chunk], raw_iter), safe_prompt
+                return self._wrap_inference_stream(itertools.chain([first_chunk], raw_iter)), safe_prompt
             except StopIteration:
-                return iter(()), safe_prompt
+                return self._wrap_inference_stream(iter(())), safe_prompt
             except Exception as prefill_err:
                 is_ctx, req_tok, win_tok = self._is_ctx_overflow_error(prefill_err)
                 if is_ctx and attempt < 2:
@@ -4800,7 +4912,22 @@ class ChatbotApp:
         """
         Synchronously swaps model for multi-agent delegation without halting generation,
         clearing the chat widget, or triggering UI state destruction.
+
+        Thread-safety: serialized under `_inference_lock` (reentrant) so a swap can never
+        evacuate/replace model weights while another thread is mid-decode on the shared
+        llama_cpp instance. Same-thread callers (guarded stream, orchestration worker that
+        already holds the lock) re-enter safely.
         """
+        lock = _gate_for(self)
+        if not lock.acquire(timeout=600):
+            print("[MODEL SWAP SYNC] Inference lock busy >600s; aborting swap to avoid corrupting an active decode.", flush=True)
+            return False
+        try:
+            return self._model_swap_synchronous_inner(target_level=target_level, target_tier=target_tier, timeout_sec=timeout_sec)
+        finally:
+            lock.release()
+
+    def _model_swap_synchronous_inner(self, target_level=None, target_tier=None, timeout_sec=120.0):
         raw_val = target_level if target_level is not None else 3
         level, target_tier, path = ChatbotApp._prepare_model_swap_target(self, raw_val, target_tier)
 
@@ -4909,7 +5036,13 @@ class ChatbotApp:
         self._log_and_display(f"Swapping to {target_tier.upper()} tier...")
         
         self.set_ui_state(model_loaded=False, loading=True)
+        _inf_lock = _gate_for(self)
+        _purge_ok = _inf_lock.acquire(timeout=20)
+        if not _purge_ok:
+            print("[APEX WARNING] Inference lock busy >20s during swap purge; proceeding (halt was requested).", flush=True)
         ChatbotApp._evacuate_model_vram(self, "[APEX] Breaking Core Paradox: Purging old model for VRAM evacuation...", sleep_sec=1.0)
+        if _purge_ok:
+            _inf_lock.release()
 
         self.clear_chat_ui()
         self.stop_process.clear(); self.state["running"] = True
@@ -5536,7 +5669,9 @@ class ChatbotApp:
 
                     self._display_ai_message(is_streaming=True)
                     self._set_prefill_avatar_state()
-                    self._prep_generation()
+                    if not self._prep_generation():
+                        print("[INFERENCE] Generation slot busy; skipping inline-media spawn (another generation is active).", flush=True)
+                        return
                     
                     # Construct multimodal content
                     content_list = []
@@ -5637,7 +5772,9 @@ class ChatbotApp:
         self._display_ai_message(is_streaming=True)
         self._set_prefill_avatar_state()
         
-        self._prep_generation()
+        if not self._prep_generation():
+            print("[INFERENCE] Generation slot busy; message dropped (another generation is active).", flush=True)
+            return
         ctx_msgs = self._get_contextual_history_messages()
         temp_msgs = ctx_msgs + [{"role": "user", "content": user_msg}]
         threading.Thread(target=self._generation_worker, args=(user_msg, temp_msgs), daemon=True).start()
@@ -5675,15 +5812,35 @@ class ChatbotApp:
         self._display_ai_message(is_streaming=True)
         self._set_prefill_avatar_state()
         
-        self._prep_generation()
+        if not self._prep_generation():
+            print("[INFERENCE] Generation slot busy; deep-cook message dropped (another generation is active).", flush=True)
+            return
         threading.Thread(target=self._generation_worker_deep_cook, args=(user_msg,), daemon=True).start()
         ChatbotApp._schedule_queue_poll(self, 100)
 
     def _prep_generation(self):
+        """Atomically claim the generation slot.
+
+        Returns True if the slot was claimed, False if a generation is already running.
+        This closes the check-then-spawn TOCTOU race between `send_message`'s
+        `state["running"]` guard and the worker spawn (double `_generation_worker`
+        threads decoding concurrently -> native abort).
+        """
+        gate = getattr(self, "_send_gate", None)
+        if gate is None:
+            gate = threading.Lock()
+            try:
+                self._send_gate = gate
+            except Exception:
+                pass
+        with gate:
+            if self.state.get("running"):
+                return False
+            self.state["running"] = True
         self.set_ui_state(model_loaded=True, generating=True)
         self.stop_process.clear()
         self.text_buffer, self.last_update_time = "", 0
-        self.state["running"] = True
+        return True
 
     @staticmethod
     def _read_gguf_header_meta(model_path: str) -> Dict[str, Any]:
@@ -6540,15 +6697,30 @@ class ChatbotApp:
 
     def _load_model_worker(self, target_level, target_tier, is_subagent_swap=False, load_gen=None):
         lock = getattr(self, "_model_load_lock", None)
-        with (lock if lock is not None else contextlib.nullcontext()):
-            if not is_subagent_swap:
-                if (load_gen is not None and load_gen != getattr(self, "_load_gen", load_gen)) or (
-                    getattr(self, "stop_process", None) and self.stop_process.is_set()
-                ):
-                    return None
-            if getattr(self, "model", None) is not None:
-                ChatbotApp._evacuate_model_vram(self, "[APEX] Evacuating leftover model inside load lock...")
-            return self._load_model_worker_locked(target_level, target_tier, is_subagent_swap=is_subagent_swap, load_gen=load_gen)
+        inf_lock = None
+        if not is_subagent_swap:
+            # Serialize against active generation: never evacuate/load weights while a
+            # worker is mid-decode on the shared llama_cpp instance (native abort vector).
+            # Subagent swaps are skipped because `model_swap_synchronous` already holds
+            # the inference lock on the calling thread (acquiring here would deadlock
+            # against its done_event wait).
+            inf_lock = _gate_for(self)
+            if not inf_lock.acquire(timeout=30):
+                print("[APEX WARNING] Inference lock busy >30s before model load; proceeding anyway (generation may be stuck).", flush=True)
+                inf_lock = None
+        try:
+            with (lock if lock is not None else contextlib.nullcontext()):
+                if not is_subagent_swap:
+                    if (load_gen is not None and load_gen != getattr(self, "_load_gen", load_gen)) or (
+                        getattr(self, "stop_process", None) and self.stop_process.is_set()
+                    ):
+                        return None
+                if getattr(self, "model", None) is not None:
+                    ChatbotApp._evacuate_model_vram(self, "[APEX] Evacuating leftover model inside load lock...")
+                return self._load_model_worker_locked(target_level, target_tier, is_subagent_swap=is_subagent_swap, load_gen=load_gen)
+        finally:
+            if inf_lock is not None:
+                inf_lock.release()
 
     def _load_model_worker_locked(self, target_level, target_tier, is_subagent_swap=False, load_gen=None):
         try:
@@ -7747,7 +7919,11 @@ class ChatbotApp:
                             self.model.disable_mtp_decode = True
                         if not full_resp:
                             try:
-                                gen_iterator = iter(self.model.create_chat_completion(messages=msgs, **params, stream=True))
+                                # Reroute through the guarded stream so the inference lock
+                                # is held (direct create_chat_completion here bypassed it).
+                                gen_iterator, msgs = self._open_guarded_chat_stream(
+ msgs, params, tier=self.current_model_tier, level=self.active_persona_level
+                                )
                                 continue
                             except Exception:
                                 break
@@ -12893,7 +13069,15 @@ class ChatbotApp:
             # Since generate_master_summary expects the model object, we'll let it run 
             # but we've already ensured it's in a thread.
             print(f"[SYSTEM] Master synthesis worker started for {len(task['results'])} files.")
-            summary = generate_master_summary(task["results"], self.model, task["persona"])
+            _inf_lock = _gate_for(self)
+            if _inf_lock.acquire(timeout=600):
+                try:
+                    summary = generate_master_summary(task["results"], self.model, task["persona"])
+                finally:
+                    _inf_lock.release()
+            else:
+                print("[SYNTHESIS WARNING] Inference lock busy >600s; skipping master synthesis.", flush=True)
+                summary = ""
             
             # Push results back to UI thread
             self.process_queue.put({
@@ -15967,7 +16151,8 @@ class ChatbotApp:
                 wav_bytes,
                 language=lang,
                 on_complete=_on_stt_done,
-                llm_model=self.model if (self.model and getattr(self.model, "chat_handler", None) is not None) else None
+                llm_model=self.model if (self.model and getattr(self.model, "chat_handler", None) is not None) else None,
+                llm_lock=getattr(self, "_inference_lock", None)
             )
 
     def _handle_stt_result(self, transcript: str, error: Optional[str] = None):
