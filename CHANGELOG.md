@@ -1,5 +1,109 @@
 # Changelog
 
+## [2026-12-11] — True Autonomy (Steps 1–9) + Destructive-Command Floor (`main.py`, `System/tool_registry.py`, `System/settings_ui.py`, `System/settings_tabs.py`)
+### Added
+- **True Autonomy opt-in mode** per `TrueAutonomySpec.md` / `Hub\dump\121126_01.txt` (Steps 1–9): config default `true_autonomy_enabled: False`; startup fail-closed invariant (force-False when Offline Mode is OFF); `[OFFLINE | AUTO]` top-bar indicator; save-config AND-coupling; execution gate in `handle_run_terminal_command` bypasses the confirm popup ONLY when `true_autonomy_enabled AND is_offline_mode() AND offline_mode`; Settings → Additional toggle with mandatory security-disclaimer modal + automatic offline lock (toggle disables/unchecks when Offline Mode turns off).
+- **`destructive_cmd_pat` hard floor** (Lvl 5 verified, round 3 APPROVE; amends spec regex): command-position anchoring for `format|format.com|diskpart|bcdedit|shutdown|reboot|reg[.exe] delete|cipher /w`; `rm -rf` targeting `/ ~ * drive . ./ ../`; recursive-delete floor for any `del/erase/rd/rmdir /s`; drive-root/`\windows`/`\users`/dot targets. Runs BEFORE the autonomy gate; credential/sandbox/network guards unchanged. Full rationale + landed form: `System\PATCH_MANIFEST.json` (deviation_1).
+### Verified
+- Pre-patch anchors mapped (findstr/read); originals archived to `tmp\prepatch_trueautonomy_20261211\` (size-verified, D7); 11 patch ops Success (syntax-validated at write); every patched region read back post-patch. Parity applied identically in SerenityPC (char deltas match: +1,063 / +981 / +2,892).
+- PENDING (terminal approvals): SHA256 archive hashes, `py_compile`, 55-command empirical regex run (`tmp\regex_test_trueautonomy.py`), spec Verification Command, runtime UI test, pytest.
+- Persona/Lvl 7 seal untouched. Legacy (`F:\app backup\SerenityPC Local Legacy`) mapped, NOT patched (archival role).
+
+## [2026-12-11] — Fix Stopping Instead of Tool Calling (`main.py`, `System/params.json`, `System/tests/test_tool_chaining.py`)
+### Fixed
+- **Native Jinja `tools=` Pass-Through (`main.py`)**: Added `_supports_native_tool_declarations`, allowed `"tools"` / `"tool_choice"` in `_get_inference_params` (`supported_keys`), stripped them from `_open_guarded_raw_stream`, accounted for `tools` token budget in `_open_guarded_chat_stream` and KV auto-scale/pruning, and passed `params["tools"] = tools` across standard generation, Deep Cook, and `_run_tool_loop` (stripping `tools` on cache-streak loop break) so Qwen4 and Gemma 4 receive official native Jinja `<tools>` / `<|tool>` declarations instead of conflicting Python stubs.
+- **Premature Stop-String Hygiene (`main.py`, `System/params.json`)**: Removed `"You:"` and `"Serenity:"` from `System/params.json`; stripped `</tool_call>` alongside `<tool_call|>`, and stripped thought-closer stop strings (`</think>`, `</thought>`, `<channel|>`, `</channel|>`) whenever thinking is enabled.
+- **Anti-Hesitation & Turn-0 Tool Recovery (`main.py`)**: Fixed thought-channel splitting in `_split_step_thought_and_visible` (`<|channel>thought...<channel|>` and `<|content_thinking|>...<|content_text|>`); updated `_is_tool_hesitation` to strip thoughts first, catch explicit tool-call narration at the tail of longer replies (up to 2500 chars) regardless of `user_query`, and expand action cues (`patch`, `edit`, `fix`, `subagent`, `delegate`, etc.); unified duplicate Turn-0 hesitation gates into a bounded retry loop with model-specific tool syntax hints (`_tool_call_format_hint`) and empty-after-thought tool-plan recovery (`_thought_planned_tool_call`); added `:fn:{...}` and `<|call>call:` to `tc_in_thought` / Deep Cook extraction.
+- **Verified**: `py_compile` clean (`main.py`, `System/tool_registry.py`); 9 pytest suites `83 passed`.
+
+## [2026-12-10] — Backslash/Yen Font Fix, Inline Markdown, Chronological Proxy Dropdowns, Qwen4/Gemma4 Streaming, Tool Parser & S2S/U2U P2P Separation (`main.py`, `serenity_resources.py`, `System/*`)
+### Fixed & Added
+- **Font Yen-Glyph Fix, Theme Contrast & Settings Apply (`serenity_resources.py`, `System/settings_ui.py`, `main.py`, `System/config.json`, `Users/GhostHeartZer0/config.json`)**:
+  - Removed JIS-0201 Yen-mapping fonts (`YU Gothic UI`, `Yu Gothic`, `MS Gothic`, `MS Mincho`, `Meiryo`) from `DEFAULT_UI_FONTS` and `UI_FONT_OPTIONS`; added `Consolas`/`Cascadia Mono` to `open_text_scaling_center` (`_reset_all` persists `Segoe UI`/`Consolas`); sanitized startup/apply fonts in `main.py`.
+  - Set distinct muted `thought_text_color` (`#8e99a8` dark / `#5f6b7a` light); enabled `inline_markdown: true` in `EnvM` configs; wired `pres_ents` -> `presence_penalty_config` and `stop_ents` -> `stop_strings_config` persistence in `_apply_settings`.
+- **Inline Markdown & Thought Safety (`System/markdown_engine.py`, `main.py`)**:
+  - Restricted `STANDALONE_SLASH_REGEX` to whitespace/start-of-line and excluded English/code/path words while preserving math-delimited LaTeX; allowed trailing spaces in fenced code headers; enabled inline formatting inside headers; added thought-safe formatting (`md_thought`, `md_code`, `md_thought_bold`, `md_thought_italic`) for `is_thought=True`.
+- **Chronological Proxy Dropdowns, Qwen4/Gemma4 & Multi-Tool Streaming (`main.py`, `System/thought_isolation.py`, `System/orchestration_manager.py`, `System/tool_registry.py`)**:
+  - Implemented `_dropdown_store`-backed lazy proxy dropdowns (`_create_proxy_dropdown`/`_toggle_proxy_dropdown`) and preserved chronological blocks across `_replace_ai_message`/`_finalize_message`.
+  - Synced Qwen4 + Inkling-2 + Gemma4 control-token detokenize + `reasoning_content` streaming; wired `stream_callback` through tool-loop/hesitation/synthesis; replaced `[Reasoning internally...]` with `activity_label`; fixed `:fn_name:{...}` tool parsing; fixed random halts / Lvl 6 parity / Mail Hub button sync.
+- **Offline P2P & S2S/U2U PQC Dual-Identity Separation (`System/pqc_crypto.py`, `System/serenity_mail_courier.py`, `System/serenity_p2p_ui_wiring.py`, `System/tool_registry.py`)**:
+  - Added `CHANNEL_S2S`/`CHANNEL_U2U` domain separation and `DualIdentityV2` (DPAPI-sealed `master_seed_enc`), `/p2p/s2s` and `/p2p/u2u` HTTP routes, `set_peer_dead_drop`/`list_outbox`/`queued_offline` handling, `pair_serenity_peer` aliases/errors, S2S-only enforcement on agent P2P tools, and U2U UI + subagent proxy dropdown wiring.
+- **Verified**: Cecilia/Lvl 7 seal intact; `py_compile` clean (34 files EnvM, 28 files SPC); 21-file pytest suite `147 passed` (EnvM) and `150 passed, 1 skipped` (SPC).
+
+## [2026-12-10] — P2P Security Hardening, Protocol Fixes & Main UI Mail Hub (`System/serenity_mail_courier.py`, `System/pqc_crypto.py`, `System/tool_registry.py`, `System/serenity_p2p_ui_wiring.py`, `main.py`)
+### Security & Protocol Fixed
+- **`System/pqc_crypto.py`**: Enforced strict URL-safe base64 validation in `b64u_decode`, added `expected_ctx` verification to `json_v2_open`, and added bounded thread-safe `(key_id, nonce)` TTL replay cache to `verify_http_request_v2`.
+- **`System/serenity_mail_courier.py`**:
+  - Blocked sender auth bypass in `receive_smp_packet` (known peers verify strictly against stored keys and `fp_v2`; no fallback to `envelope.sender` keys).
+  - Enforced TOFU key binding in `register_peer` (`allow_overwrite=False` default) and validated `peer_id`/`ts` in `parse_invite_code`; prioritized `peer_id` in `get_peer`; pruned blocked/deleted mailbox peers in `SubagentDiscoveryService.sync_from_mailbox`.
+  - Fixed `relay_envelope` signature/sender preservation via wrapped relay envelope and fail-closed non-loopback key check; added timestamp freshness + `packet_id` replay rejection before relay/insert.
+  - Hardened `LocalP2PHttpServer` (10s socket timeout, loopback `Host` check -> 403, `application/json` `Content-Type` check -> 415, `Authorization`/`X-PQC-Sig-V2` verification -> 401, `ValueError` -> 400); added SSRF link-local/metadata block and PQC HTTP request signing in `send_over_https`.
+  - Added SQLite WAL mode, `RLock` courier synchronization, 2 MB DeadDrop file cap, 10 MB zlib cap, outbox exponential backoff (`next_retry_at`, `flushed_at`, max 10 retries), shared `CrossStateP2PTransport.get_discovery_service()` wiring, and `delete_peer`/`delete_message`/`delete_quarantine_item`/`delete_outbox_item`/`mark_message_read` helpers.
+- **`System/tool_registry.py`**: Guarded integer tool arguments (`_safe_int`), returned explicit notice on missing `attachment_path`, and stopped writing closed STUN UDP ports as `https://` invite endpoints.
+- **Cleanup**: Removed stale pre-PQC duplicate directory `System/SerenityMail/`.
+### UI Changed
+- **`main.py` & `System/serenity_p2p_ui_wiring.py`**: Replaced the `[APEX]` hardware indicator in the chat tab bar with a clickable `📬 Mail` button (with live unread+quarantine badge) opening a unified 3-tab **Serenity P2P Hub** (`Mailbox`, `Contacts & Pairing`, `Messaging Settings`) with human-readable message details, mark-as-read, `🔄 Refresh`, and `🗑️ Delete` buttons; moved P2P controls out of Settings Tab 5 and offloaded UI network/sync actions to background threads.
+
+## [2026-12-10] — Line-Count Truncation Reporting & Offline Guard Loopback P2P Fix (`System/tool_registry.py`, `System/autonomy_core.py`, `System/serenity_mail_courier.py`, `System/network_guard.py`, `main.py`)
+### Changed & Fixed
+- **`System/tool_registry.py` (`read_file`, `read_file_range`)**: Switched `read_file` from 5000-char truncation to declared 400-line cap (optional `max_lines` 1–400, further capped to `tool_output_token_cap * 4`) reporting `showing lines 1-X of Y total lines`; mirrored to `SerenityPC\System\tool_registry.py` (including line-based `read_file_range` budget truncation).
+- **`System/autonomy_core.py` (`truncate_tool_output`) & `main.py` (`_cap_obs`, UI tool-result dropdown)**: Switched character-count truncation notices to line-boundary truncation reporting omitted/shown line counts (mirrored to `SerenityPC\main.py`).
+- **`System/serenity_mail_courier.py` & `System/network_guard.py`**: Removed blanket `if not is_offline_mode():` skip in `Level2CourierAgent.poll_deaddrop_and_outbox` so loopback P2P outbox packets still flush while Offline Mode blocks only non-loopback outbound targets; unified `_is_loopback_host` check in `CrossStateP2PTransport.send_over_https` and added `**kwargs` forwarding to `_guarded_create_connection` in both `Environment M` and `SerenityPC`.
+
+## [2026-12-10] — `patch_file` Tool, `.py` Syntax Guard & Translation/Vis Wiring (`System/tool_registry.py`, `main.py`, `System/tests/test_patch_file_tool.py`)
+### Added & Fixed
+- **`System/tool_registry.py` (`patch_file` & `handle_write_file`)**: Added targeted `patch_file(path, target, replacement, replace_all=False)` tool preserving line endings (`\r\n`/`\n`) and validating `.py` edits with `ast.parse` before writing; added `ast.parse` guard to `write_file` overwrite mode on `.py` files to block escaped-newline corruption; exposed `patch_file` in both `get_definitions` sets (both `Environment M` and `SerenityPC`).
+- **`main.py` (`_TOOL_PREFIX_RE`, `_REP_FN_TOOL_RE`, `req_arg_tools`)**: Added `patch_file` to streaming suppression, repetition cleanup, and required-argument validation in both `Environment M` and `SerenityPC`.
+- **`System/tests/test_patch_file_tool.py`**: Added unit tests for CRLF preservation, multi-match/missing-target guards, `.py` `ast.parse` abort on `patch_file` & `write_file`, sandbox enforcement, and PTC parsing.
+
+## [2026-12-10] — Loopback `LocalP2PHttpServer` & TurboVec `semantic_vault.db` Schema Fix (`System/serenity_mail_courier.py`, `main.py`, `System/kv_manager.py`, `System/tests/test_p2p_http_listener.py`)
+### Added
+- **`System/serenity_mail_courier.py` (`LocalP2PHttpServer`) & `main.py`**: Added loopback-only (`127.0.0.1` / `localhost` / `::1`) stdlib `ThreadingHTTPServer` handling `GET /health|/mcp|/p2p` and `POST /mcp|/p2p` (`serenity/receive_smp`, `serenity/ping`), wired into `ChatbotApp.__init__` (default port `8006` or `config["p2p_listen_port"]`) and `on_closing()` in both `Environment M` and `SerenityPC`.
+- **`System/tests/test_p2p_http_listener.py`**: Added unit tests for `LocalP2PHttpServer` loopback guard, `/health`, `CrossStateP2PTransport.send_over_https` -> `receive_smp_packet` dispatch, and `TurboVecIndex._read_semantic_vault_chunks` schema compatibility.
+### Fixed
+- **`main.py` (`SerenityPC` & `Environment M`)**: Restored truncated `_confirm_terminal_command` / `run_terminal_drawer_command` block in `SerenityPC\main.py` and sender-label / `_log_cleaned_tags` block in `Environment M\main.py`, resolving both `IndentationError`s.
+- **`System/kv_manager.py` (`TurboVecIndex._read_semantic_vault_chunks`)**: Detected `insight` vs `insight_text` column via `PRAGMA table_info(distilled_insights)` and safely unsealed `pqc_v2:`/`pqc_v1:` columns in both `Environment M` and `SerenityPC`, eliminating `no such column: insight_text`.
+
+## [2026-12-10] — `fluff_trimmer.py` Indentation Fix & Serenity Prime/Cecilia Address Book Registration (`System/fluff_trimmer.py`, `System/serenity_mail_courier.py`, `System/config.json`, `System/tests/test_fluff_trimmer.py`)
+### Fixed
+- **`System/fluff_trimmer.py` (`StyleTransplanter.clean_filler_phrases`)**: Preserved leading indentation (`indent` + `body`) during filler prefix/suffix stripping and line filtering instead of calling `.strip()` / `.lstrip()` on full lines; repaired escaped-newline corruption in `SerenityPC\System\fluff_trimmer.py` (byte-identical sync).
+### Added
+- **`System/serenity_mail_courier.py` (`Level2CourierAgent._refresh_discovery_book`)**: Wired `System/subagents.json` path into `discover_all(...)` in both `Environment M` and `SerenityPC`.
+- **`System/config.json` & `Users/GhostHeartZer0/serenity_mailbox.db`**: Added `"subagent_endpoints"` (`6` / `serenity_prime` -> `8006`, `7` / `cecilia` -> `8007`) and registered trusted PQC v2 peers `serenity_prime` (`Serenity Prime`) and `cecilia` (`Cecilia`) in both `Environment M` and `SerenityPC`.
+- **`System/tests/test_fluff_trimmer.py`**: Added unit tests for nested Markdown lists, indented blocks, fenced code blocks, and `<think>`/`<thought>` tag stripping.
+
+## [2026-12-10] — SMP v3.0 Control/Management/Relay & Subagent Discovery (`System/serenity_mail_courier.py`, `System/orchestration_manager.py`, `main.py`, `System/tests/*`)
+### Added
+- **`System/serenity_mail_courier.py` (`SubagentAddressEntry`, `SubagentDiscoveryService`, `HealthStatus`, `HealthStatusRegistry`, `NetworkWatchdog`)**: Added thread-safe in-memory Address Book resolving `peer_id` (or case-insensitive `display_name`), `role`, and `target_lvl` (1–7) to validated HTTP/HTTPS endpoints with TTL expiration, health metadata (`ACTIVE`, `DEGRADED`, `UNREACHABLE`), `Logs/message_log.txt` & `Logs/error_log.txt` tail scanning, self-healing hooks, and `sync_from_mailbox` / `sync_from_config` / `discover_all`.
+- **`CrossStateP2PTransport` & `Level2CourierAgent`**: Added `attach_discovery_service`, `get_discovery_service`, and `resolve_endpoint`; updated `send_over_https` to auto-resolve `peer_id`/`role`/`target_lvl` when `endpoint_url` is omitted; added `Level2CourierAgent.relay_envelope` (Relay Mode with `max_hops` guard, post-quarantine relay check in `receive_smp_packet`, and metadata-only `Logs/message_log.txt` logging).
+- **`System/orchestration_manager.py` (`RoutingEngine`, `RouteDecision`)**: Added SMP v3.0 Control Plane router with `RULE_HIERARCHICAL` (multi-hop via L2 Courier), `RULE_DIRECT`, `prepare_routed_envelope`, and multi-hop session state tracking.
+- **`main.py` (`ChatbotApp`)**: Added `self.message_log_file` (`Logs/message_log.txt`) and background daemon `self.network_watchdog` started in `__init__` and stopped cleanly in `on_closing`.
+- **`System/tests/test_subagent_discovery.py` & `System/tests/test_smp_v3_protocol.py`**: Added unit and integration tests for Discovery Service, `HealthStatusRegistry`, `RoutingEngine`, `Level2CourierAgent` Relay Mode, `Logs/message_log.txt`, and `NetworkWatchdog`.
+- **Parity**: Mirrored SMP v3.0 + `SubagentDiscoveryService` + `Logs/message_log.txt` changes to `SerenityPC` (`main.py`, `System/serenity_mail_courier.py`, `System/orchestration_manager.py`, `System/tests/*`).
+### Fixed
+- **`main.py` (`ChatbotApp._log_cleaned_tags`)**: Restored the truncated method body and missing `if pq:` / `try:` block that caused `NameError: name 'pq' is not defined` / `IndentationError` / `SyntaxError`, and mirrored the fix to `SerenityPC\main.py`.
+
+## [2026-12-09] — `run.bat` Local Venv Fix & Qwen4 `kv_overrides` Fallback (`run.bat`, `main.py`)
+### Fixed
+- **`run.bat`**: Removed duplicated/truncated script block; cleared `PYTHONHOME`/`PYTHONPATH` and set `PYTHONNOUSERSITE=1`; bypassed stale `activate.bat` (which hardcoded `Desktop\Hub`) by setting `VIRTUAL_ENV` and `PATH` directly from `%~dp0`; moved execution to `:run_venv` for accurate exit-code capture.
+- **`main.py` (`ChatbotApp._create_llama_instance`)**: Added `_call_llama()` fallback to retry `Llama(...)` once with `kv_overrides={'tokenizer.ggml.pre': 'qwen35'}` when a Qwen4 GGUF raises `ValueError` under `llama-cpp-python 0.3.37`.
+
+## [2026-12-07] — Templates & Automation Tuning (`System/subagents.json`, `System/params.json`)
+### Added & Changed
+- Added `System/subagents.json` and removed unsupported `dry_multiplier` / `disable_fim_autoswap` keys from `System/params.json`.
+
+## [2026-12-07] — Qwen4 (`qwen4exp`) Optimal Loading, Lazy Engram & Thought Isolation (`main.py`, `System/*`)
+### Added & Fixed
+- **`main.py` (`_read_gguf_header_meta`, `_estimate_kv_cache_vram_mb`, `calculate_dynamic_gpu_layers`, `_resolve_moe_override_config`, `_create_llama_instance`, `_load_model_worker_locked`)**:
+  - Added `qwen4exp` hybrid DeltaNet/QSA KV math, excluded `per_layer_token_embd.weight` / `token_embd.weight` / `nextn` from GPU spine math, kept `use_mmap=True` when `has_lazy_ple` is True (SSD lazy Engram), bridged `n_rs_seq=2` via Ctypes, added non-destructive `kv_overrides={'tokenizer.ggml.pre': 'qwen35'}` retry for `0.3.37`, and synced SerenityPC's header-based VRAM Scout + `_create_llama_instance` unknown-arch retry.
+- **Chat Template, Detokenize & Thought Isolation (`main.py`, `System/thought_isolation.py`, `System/orchestration_manager.py`, `System/serenity_utils.py`, `System/mtp_combo_scanner.py`)**:
+  - Added `_is_qwen4_model` + `_build_chat_template_kwargs`, generalized `_enable_control_token_detokenize` (`_enable_inkling_control_detokenize` alias), wired pre-opened `<think>` isolation (`start_in_thought` + `ThoughtIsolation.isolate_stages`), added `qwen3`/`qwen3moe`/`qwen35moe`/`qwen4`/`qwen4exp` to `KNOWN_NATIVE_ARCHS`, and filtered secondary `-00002-of-0000N.gguf` split shards.
+- **Verified**: `41 passed, 2 subtests passed` across 6 pytest suites (`System/tests/test_qwen4_loading_and_isolation.py` + 5 regression suites) and live `Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf` E2E.
+
+## [2026-12-07] — Diagram Delimiter Check Fix (`System/media_generator.py`)
+### Fixed
+- **`System/media_generator.py`**: Added `"--!>" in prompt` to the diagram-mode conditional on line 401 so prompts using only `--!>` enter the `re.split` node-extraction branch.
+
 ## [2026-12-07] — CodeQL High-Severity Security Fixes (`System/serenity_mail_courier.py`, `System/vault_manager.py`, `System/pqc_crypto.py`, `System/tests/test_pqc_crypto_v2.py`)
 ### Fixed
 - **`System/serenity_mail_courier.py`**: Removed unsalted `hashlib.sha256` on `passphrase` in `SerenityMailCrypto.derive_passphrase_key` (`_PBKDF2_KEY_CACHE` now keys directly on `(passphrase, bytes(salt))`), resolving CodeQL #14 (`py/weak-sensitive-data-hashing`).

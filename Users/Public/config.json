@@ -2,12 +2,12 @@
     "username": "Public",
     "main_window": "1259x887+137+77",
     "model_paths": {
-        "fast": "C:/Users/ccrg6/Desktop/Hub/Serenities/Environment M/Models/Doctored/gemma-4-E2B_q4_0-it_Doctored.gguf",
-        "search": "C:/Users/ccrg6/Desktop/Hub/Serenities/Environment M/Models/Doctored/gemma-4-E2B_q4_0-it_Doctored.gguf",
+        "fast": "C:/Users/ccrg6/Desktop/Serenities/Environment M/Models/Doctored/gemma-4-E2B_q4_0-it_Doctored.gguf",
+        "search": "C:/Users/ccrg6/Desktop/Serenities/Environment M/Models/Doctored/gemma-4-E2B_q4_0-it_Doctored.gguf",
         "low": "S:/LLM/gemma/gemma-4 QAT/12B/gemma-4-12B-it-qat-UD-Q4_K_XL.gguf",
-        "med": "C:/Users/ccrg6/Desktop/Hub/Serenities/Environment M/Models/Doctored/gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL_Doctored.gguf",
-        "high": "C:/Users/ccrg6/Desktop/Hub/Serenities/Environment M/Models/Doctored/gemma-4-26B_q4_0-it_Doctored.gguf",
-        "secret": "C:/Users/ccrg6/Desktop/Hub/Serenities/Environment M/Models/Doctored/gemma-4-26B-A4B-it-qat-heretic-UD-Q4_K_XL_Doctored.gguf",
+        "med": "C:/Users/ccrg6/Desktop/Serenities/Environment M/Models/Doctored/gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL_Doctored.gguf",
+        "high": "C:/Users/ccrg6/Desktop/Serenities/Environment M/Models/Doctored/gemma-4-26B_q4_0-it_Doctored.gguf",
+        "secret": "C:/Users/ccrg6/Desktop/Serenities/Environment M/Models/Doctored/gemma-4-26B-A4B-it-qat-heretic-UD-Q4_K_XL_Doctored.gguf",
         "deep_cook": "C:/Users/ccrg6/Desktop/Desktop/Hub/SerenityPC/Models/E4B/gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf",
         "vision_video": "C:/Users/ccrg6/Documents/SerenityPC/Models/E4B/gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf",
         "vision_video_projector": "C:/Users/ccrg6/Documents/SerenityPC/Models/E4B/mmproj-BF16.gguf",
@@ -16,15 +16,15 @@
         "vision_multimodal": "C:/Users/ccrg6/Documents/SerenityPC/Models/E4B/gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf",
         "vision_multimodal_projector": "C:/Users/ccrg6/Documents/SerenityPC/Models/E4B/mmproj-BF16.gguf",
         "mid": "S:/SerenityPC/Models/gemma-4-26B MoE/gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf",
-        "transcendent": "C:/Users/ccrg6/Desktop/Hub/Serenities/Environment M/Models/Doctored/gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL_Doctored.gguf"
+        "transcendent": "C:/Users/ccrg6/Desktop/Serenities/Environment M/Models/Doctored/gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL_Doctored.gguf"
     },
     "gpu_layer_config": {
         "fast": 99,
         "search": 99,
         "low": 20,
         "med": 99,
-        "high": 8,
-        "secret": 8,
+        "high": 99,
+        "secret": 99,
         "deep_cook": 99,
         "vision_video": 99,
         "vision_video_deep": 14,
@@ -499,7 +499,7 @@
     "history_lookup_mode": "targeted",
     "k_cache_type": "q8_0",
     "v_cache_type": "q8_0",
-    "hao_preset": "exps=CPU",
+    "hao_preset": "Auto",
     "swa_kv_cache": "Auto",
     "media_rendering": 1,
     "history_usage": "window",
@@ -544,7 +544,9 @@
     "mmproj_mapping": {
         "C:/Users/ccrg6/Documents/SerenityPC/Models/E4B/gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf": "C:/Users/ccrg6/Documents/SerenityPC/Models/E4B\\mmproj-BF16.gguf",
         "C:/Users/ccrg6/Documents/SerenityPC/Models/E2B/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf": "C:/Users/ccrg6/Documents/SerenityPC/Models/E2B\\mmproj-BF16.gguf",
-        "S:/LLM/gemma-4-unc/26B/gemma-4-26B-A4B-it-qat-q4_0-unquantized-uncensored-heretic.i1-Q4_K_M.gguf": "S:/LLM/gemma-4-unc/26B\\gemma-4-26B-A4B-it-qat-q4_0-unquantized-uncensored-heretic.mmproj-f16.gguf"
+        "S:/LLM/gemma-4-unc/26B/gemma-4-26B-A4B-it-qat-q4_0-unquantized-uncensored-heretic.i1-Q4_K_M.gguf": "S:/LLM/gemma-4-unc/26B\\gemma-4-26B-A4B-it-qat-q4_0-unquantized-uncensored-heretic.mmproj-f16.gguf",
+        "C:/Users/ccrg6/Desktop/Serenities/Environment M/Models/Doctored/gemma-4-26B_q4_0-it_Doctored.gguf": "C:/Users/ccrg6/Desktop/Serenities/Environment M/Models/Doctored/26B/gemma-4-26B-it-mmproj.gguf",
+        "C:/Users/ccrg6/Desktop/Serenities/Environment M/Models/Doctored/gemma-4-26B-A4B-it-qat-heretic-UD-Q4_K_XL_Doctored.gguf": "C:/Users/ccrg6/Desktop/Serenities/Environment M/Models/Doctored/26B/gemma-4-26B-it-mmproj.gguf"
     },
     "multimedia_handling": "native",
     "texture_intensity": 1.0,

@@ -1,0 +1,41 @@
+{
+	"abstract" : true,
+	"backtrace" : 1,
+	"backtraceGraph" : 
+	{
+		"commands" : 
+		[
+			"add_library"
+		],
+		"files" : 
+		[
+			"vendor/llama.cpp/vendor/stb/CMakeLists.txt"
+		],
+		"nodes" : 
+		[
+			{
+				"file" : 0
+			},
+			{
+				"command" : 0,
+				"file" : 0,
+				"line" : 3,
+				"parent" : 0
+			}
+		]
+	},
+	"codemodelVersion" : 
+	{
+		"major" : 2,
+		"minor" : 11
+	},
+	"id" : "stb::@230b3eea0e403bb66c49",
+	"name" : "stb",
+	"paths" : 
+	{
+		"build" : "vendor/llama.cpp/vendor/stb",
+		"source" : "vendor/llama.cpp/vendor/stb"
+	},
+	"sources" : [],
+	"type" : "INTERFACE_LIBRARY"
+}

@@ -9,8 +9,11 @@ import time
 import math
 import re
 import inspect
+import threading
 from dataclasses import dataclass, field, asdict
 from typing import Dict, List, Any, Optional, Tuple
+
+#from PIL.ImagePalette import raw
 
 
 def clean_model_display_name(p: str) -> str:
@@ -106,10 +109,11 @@ class _SubagentThoughtDemux:
         re.IGNORECASE,
     )
 
-    def __init__(self, emit_fn):
+    def __init__(self, emit_fn, start_in_thought: bool = False, activity_label: str = ""):
         self._emit = emit_fn
         self._buf = ""
-        self._in_thought = False
+        self._in_thought = bool(start_in_thought)
+        self._activity_label = (activity_label or "").strip()
         self._thought_emitted_notice = False
         self._visible_emitted = 0
         self.emitted_any = False
@@ -124,7 +128,7 @@ class _SubagentThoughtDemux:
                 m = self._CLOSER_RE.search(self._buf)
                 if m:
                     self._in_thought = False
-                    self._buf = self._buf[m.end():].lstrip("\r\n")
+                    self._buf = _strip_thought_control_tags(self._buf[m.end():])
                     self._visible_emitted = 0
                     continue
                 return
@@ -151,7 +155,8 @@ class _SubagentThoughtDemux:
                 self._in_thought = True
                 if not self._thought_emitted_notice:
                     self._thought_emitted_notice = True
-                    self._emit("[Reasoning internally...]")
+                    label = self._activity_label or "Subagent active"
+                    self._emit(f"[{label}]")
                     self.emitted_any = True
                 continue
             break
@@ -792,6 +797,16 @@ class OrchestrationManager:
         """
         prof = self.get_subagent_profile(subagent_level)
         sub_params = dict(params or {})
+        if "stop" not in sub_params and self.app and hasattr(self.app, "stop_strings_config"):
+            tier = prof.get("model_tier") or self.app.current_model_tier
+            raw_str = (
+                self.app.stop_strings_config.get(tier)
+                or self.app.stop_strings_config.get(getattr(self.app, "current_model_tier", ""))
+                or "###,<|endoftext|>,<|im_end|>,<|turn>,<turn|>,<|tool_response>,<tool_response|>,<eos>"
+            )
+            merged = [s.strip() for s in str(raw_str).split(",") if s.strip()]
+            if merged:
+                sub_params["stop"] = merged
         prof_max = int(prof.get("max_tokens", 2048))
         sub_params["max_tokens"] = max(prof_max, min(int(sub_params.get("max_tokens", prof_max)), 4096))
         if "temperature" not in sub_params:
@@ -802,7 +817,21 @@ class OrchestrationManager:
             {"role": "user", "content": user_content},
         ]
 
-        demux = _SubagentThoughtDemux(lambda chunk: emit_dropdown(sub_id, "stream", subagent_level, chunk=chunk))
+        _q4_think = bool(
+            self.app
+            and hasattr(self.app, "_is_qwen4_model")
+            and self.app._is_qwen4_model(getattr(self.app, "model", None), getattr(self.app, "model_path", ""))
+            and bool((sub_params.get("chat_template_kwargs") or {}).get("enable_thinking", True))
+        )
+        _task_line = next((ln.strip() for ln in (user_content or "").splitlines() if ln.strip()), "")
+        if _task_line.lower().startswith("task:"):
+            _task_line = _task_line[5:].strip()
+        _activity_label = f"Lvl {subagent_level}: {_task_line[:72]}" if _task_line else f"Lvl {subagent_level} working"
+        demux = _SubagentThoughtDemux(
+            lambda chunk: emit_dropdown(sub_id, "stream", subagent_level, chunk=chunk),
+            start_in_thought=_q4_think,
+            activity_label=_activity_label,
+        )
         raw_out = ""
 
         if self.app and hasattr(self.app, "_run_blocking_inference"):
@@ -1343,3 +1372,181 @@ class OrchestrationManager:
             "factual_data": "\n".join(active_ctx.staged_facts),
             "reasoning_data": reasoning_res
         }
+
+
+# ==============================================================================
+# SMP V3.0 CONTROL PLANE: ROUTING ENGINE & MULTI-HOP SESSION STATE
+# ==============================================================================
+
+RULE_HIERARCHICAL = "HIERARCHICAL"
+RULE_DIRECT = "DIRECT"
+
+
+@dataclass
+class RouteDecision:
+    """Routing plan produced by RoutingEngine for an InterSerenityEnvelope."""
+    policy: str
+    next_hop_endpoint: Optional[str]
+    final_endpoint: Optional[str]
+    next_hop_lvl: Optional[int]
+    final_lvl: Optional[int]
+    target_peer_id: str = ""
+    target_role: str = ""
+    via_courier: bool = False
+    session_id: str = ""
+    rationale: str = ""
+
+
+class RoutingEngine:
+    """
+    SMP v3.0 Control Plane Router.
+    Resolves logical roles (`target_role`), `target_lvl`, or `peer_id` via `SubagentDiscoveryService`,
+    applies `RULE_HIERARCHICAL` (multi-hop via L2 Courier) or `RULE_DIRECT`, and tracks session state.
+    """
+
+    def __init__(self, discovery_service: Any, default_courier_lvl: int = 2) -> None:
+        self.discovery_service = discovery_service
+        self.default_courier_lvl = int(default_courier_lvl)
+        self._lock = threading.RLock()
+        self._sessions: Dict[str, Dict[str, Any]] = {}
+
+    def resolve_route(
+        self,
+        target_peer_id: str = "",
+        target_role: str = "",
+        target_lvl: Optional[int] = None,
+        routing_policy: Optional[str] = None,
+        origin_lvl: Optional[int] = None,
+        session_id: str = "",
+    ) -> RouteDecision:
+        pid = (target_peer_id or "").strip()
+        role = (target_role or "").strip()
+        policy = (
+            routing_policy.strip().upper()
+            if isinstance(routing_policy, str) and routing_policy.strip()
+            else (RULE_DIRECT if pid else RULE_HIERARCHICAL)
+        )
+        if policy not in (RULE_HIERARCHICAL, RULE_DIRECT):
+            policy = RULE_HIERARCHICAL
+
+        final_entry = self.discovery_service.resolve_entry(
+            peer_id=pid or None,
+            target_lvl=target_lvl,
+            role=role or None,
+        )
+        final_ep = final_entry.endpoint_url if final_entry is not None else None
+        final_lvl = final_entry.target_lvl if (final_entry is not None and final_entry.target_lvl is not None) else target_lvl
+
+        next_hop_ep = final_ep
+        next_hop_lvl = final_lvl
+        via_courier = False
+        rationale = ""
+
+        if policy == RULE_DIRECT or pid:
+            policy = RULE_DIRECT
+            rationale = f"RULE_DIRECT: direct route to '{pid or role or final_lvl}'."
+        elif origin_lvl != self.default_courier_lvl and final_lvl != self.default_courier_lvl:
+            courier_entry = self.discovery_service.resolve_entry(target_lvl=self.default_courier_lvl)
+            if courier_entry is not None:
+                next_hop_ep = courier_entry.endpoint_url
+                next_hop_lvl = self.default_courier_lvl
+                via_courier = True
+                rationale = (
+                    f"RULE_HIERARCHICAL: routing via L{self.default_courier_lvl} Courier "
+                    f"({next_hop_ep}) -> target ({final_ep or 'unresolved'})."
+                )
+            else:
+                rationale = (
+                    f"RULE_HIERARCHICAL: L{self.default_courier_lvl} Courier unavailable; "
+                    f"falling back to direct target ({final_ep or 'unresolved'})."
+                )
+        else:
+            rationale = f"RULE_HIERARCHICAL: already at/targeting L{self.default_courier_lvl} Courier."
+
+        decision = RouteDecision(
+            policy=policy,
+            next_hop_endpoint=next_hop_ep,
+            final_endpoint=final_ep,
+            next_hop_lvl=next_hop_lvl,
+            final_lvl=final_lvl,
+            target_peer_id=pid,
+            target_role=role,
+            via_courier=via_courier,
+            session_id=session_id,
+            rationale=rationale,
+        )
+
+        if session_id:
+            now = time.time()
+            with self._lock:
+                sess = self._sessions.get(session_id, {
+                    "session_id": session_id,
+                    "created_at": now,
+                    "hops": [],
+                    "metadata": {},
+                })
+                sess["updated_at"] = now
+                sess["status"] = "routed"
+                sess["policy"] = policy
+                sess["via_courier"] = via_courier
+                sess["hops"].append({
+                    "ts": now,
+                    "next_hop": next_hop_ep,
+                    "final_endpoint": final_ep,
+                    "target_role": role,
+                    "target_peer_id": pid,
+                })
+                self._sessions[session_id] = sess
+
+        return decision
+
+    def prepare_routed_envelope(
+        self,
+        envelope: Any,
+        origin_lvl: Optional[int] = None,
+        session_id: str = "",
+    ) -> Tuple[Any, RouteDecision]:
+        rec = dict(getattr(envelope, "recipient", None) or {})
+        decision = self.resolve_route(
+            target_peer_id=str(rec.get("peer_id") or ""),
+            target_role=str(rec.get("target_role") or ""),
+            target_lvl=rec.get("target_lvl"),
+            routing_policy=rec.get("routing_policy"),
+            origin_lvl=origin_lvl,
+            session_id=session_id or str(rec.get("session_id") or ""),
+        )
+        rec["routing_policy"] = decision.policy
+        rec["relay_via_lvl2"] = decision.via_courier
+        if decision.final_endpoint:
+            rec["final_endpoint"] = decision.final_endpoint
+        if decision.final_lvl is not None:
+            rec["target_lvl"] = decision.final_lvl
+        if decision.session_id:
+            rec["session_id"] = decision.session_id
+        envelope.recipient = rec
+        return envelope, decision
+
+    def get_session(self, session_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            sess = self._sessions.get(session_id)
+            return dict(sess) if sess is not None else None
+
+    def update_session_state(
+        self,
+        session_id: str,
+        status: str,
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            sess = self._sessions.get(session_id)
+            if sess is None:
+                return None
+            sess["status"] = status
+            sess["updated_at"] = time.time()
+            if metadata:
+                sess.setdefault("metadata", {}).update(metadata)
+            return dict(sess)
+
+    def close_session(self, session_id: str) -> bool:
+        with self._lock:
+            return self._sessions.pop(session_id, None) is not None

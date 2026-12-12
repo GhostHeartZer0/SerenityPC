@@ -392,7 +392,7 @@ def open_settings_window(app, is_generating=None):
         except Exception:
             UI_FONT_OPTIONS = [
                 "Segoe UI", "Segoe UI Variable", "Verdana", "Arial", "Calibri",
-                "Modern Antiqua", "Comfortaa", "Quicksand", "Gothic A1", "YU Gothic UI",
+                "Modern Antiqua", "Comfortaa", "Quicksand", "Gothic A1",
                 "Cambria", "Times New Roman", "Comic Sans MS", "UnifrakturMaguntia",
             ]
             MONO_FONT_OPTIONS = [
@@ -400,8 +400,13 @@ def open_settings_window(app, is_generating=None):
                 "Courier New", "Lucida Sans Console", "Inconsolata", "Noto Sans Mono",
                 "Doto", "Palatino Linotype", "Tajawal", "MV Boli", "Didact Gothic",
             ]
+        _YEN_FONTS = {"yu gothic ui", "yu gothic", "ms gothic", "ms mincho", "meiryo"}
         cur_ui_f = app.config.get("ui_font", "Segoe UI")
+        if cur_ui_f and str(cur_ui_f).strip().lower() in _YEN_FONTS:
+            cur_ui_f = "Segoe UI"
         cur_mono_f = app.config.get("mono_font", "Consolas")
+        if cur_mono_f and str(cur_mono_f).strip().lower() in _YEN_FONTS:
+            cur_mono_f = "Consolas"
         if cur_ui_f and cur_ui_f not in UI_FONT_OPTIONS:
             UI_FONT_OPTIONS.insert(0, cur_ui_f)
         if cur_mono_f and cur_mono_f not in MONO_FONT_OPTIONS:
@@ -454,6 +459,9 @@ def open_settings_window(app, is_generating=None):
             "deep_cook_format_var": tk.StringVar(value=str(app.config.get("deep_cook_formatting", "per_step"))),
             "normal_format_var": tk.StringVar(value=str(app.config.get("normal_generation_formatting", "inline"))),
             "offline_mode_var": tk.BooleanVar(value=app.config.get("offline_mode", False)),
+            "true_autonomy_var": tk.BooleanVar(
+                value=bool(app.config.get("true_autonomy_enabled", False)) and bool(app.config.get("offline_mode", False))
+            ),
             "kiwix_search_enabled_var": tk.BooleanVar(value=app.config.get("kiwix_search_enabled", True)),
             "kiwix_zim_dir_var": tk.StringVar(value=app.config.get("kiwix_zim_dir", "")),
             "extended_archive_dir_var": tk.StringVar(value=app.config.get("extended_archive_dir", "")),
@@ -936,9 +944,25 @@ def open_settings_window(app, is_generating=None):
             for t, e in freq_ents.items():
                 try: app.frequency_penalty_config[t] = float(e.get())
                 except: pass
+            if not hasattr(app, "presence_penalty_config") or not isinstance(app.presence_penalty_config, dict):
+                app.presence_penalty_config = {}
+            for t, e in pres_ents.items():
+                try: app.presence_penalty_config[t] = float(e.get())
+                except: pass
+            if not hasattr(app, "stop_strings_config") or not isinstance(app.stop_strings_config, dict):
+                app.stop_strings_config = {}
+            for t, e in stop_ents.items():
+                try: app.stop_strings_config[t] = str(e.get()).strip()
+                except: pass
 
             app.config["repeat_detection_mode"] = vars_dict["repeat_mode_var"].get()
-            app.config["offline_mode"] = vars_dict["offline_mode_var"].get()
+            offline_on = bool(vars_dict["offline_mode_var"].get())
+            app.config["offline_mode"] = offline_on
+            if not offline_on and "true_autonomy_var" in vars_dict:
+                vars_dict["true_autonomy_var"].set(False)
+            app.config["true_autonomy_enabled"] = (
+                bool(vars_dict["true_autonomy_var"].get()) if "true_autonomy_var" in vars_dict else False
+            ) and offline_on
             app.config["kiwix_search_enabled"] = vars_dict["kiwix_search_enabled_var"].get()
             app.config["kiwix_zim_dir"] = vars_dict["kiwix_zim_dir_var"].get().strip()
             old_ext_dir = app.config.get("extended_archive_dir", "")
@@ -952,6 +976,8 @@ def open_settings_window(app, is_generating=None):
             try:
                 from System.network_guard import set_offline_mode
                 set_offline_mode(vars_dict["offline_mode_var"].get())
+                if hasattr(app, "_update_hw_indicator"):
+                    app._update_hw_indicator()
             except Exception as e:
                 print(f"[SETTINGS] Failed to set offline guard: {e}")
 
@@ -1180,6 +1206,9 @@ def open_settings_window(app, is_generating=None):
                     app.config["max_token_ratio"] = vars_dict["ratio_var"].get()
                 if "expanded_file_access_var" in vars_dict:
                     app.config["expanded_file_access"] = bool(vars_dict["expanded_file_access_var"].get())
+                if "true_autonomy_var" in vars_dict:
+                    off_now = bool(vars_dict["offline_mode_var"].get()) if "offline_mode_var" in vars_dict else bool(app.config.get("offline_mode", False))
+                    app.config["true_autonomy_enabled"] = bool(vars_dict["true_autonomy_var"].get()) and off_now
                 if "show_terminal_drawer_var" in vars_dict:
                     app.config["show_terminal_drawer"] = bool(vars_dict["show_terminal_drawer_var"].get())
                     if hasattr(app, "apply_terminal_drawer_visibility"):
@@ -1365,21 +1394,38 @@ def open_text_scaling_center(app, parent_win=None):
         fonts_grid.grid_columnconfigure(1, weight=1)
         fonts_grid.grid_columnconfigure(3, weight=1)
         
-        UI_FONT_OPTIONS = [
-            "Segoe UI", "Verdana", "Tahoma", "Cambria",
-            "Comic Sans MS", "Gothic A1", "Modiableic",
-            "Comfortaa", "YU Gothic UI", "Segoe UI Variable",
-            "Modern Antiqua", "Quicksand", "UnifrakturMaguntia",
-        ]
-        MONO_FONT_OPTIONS = [
-            "Doto", "Inconsolata", "Noto Sans Mono", "Lucida Sans Console",
-            "Palatino Linotype", "Tajawal", "MV Boli", "Didact Gothic",
-        ]
+        try:
+            from serenity_resources import DEFAULT_UI_FONTS, DEFAULT_MONO_FONTS
+            UI_FONT_OPTIONS = list(DEFAULT_UI_FONTS)
+            MONO_FONT_OPTIONS = list(DEFAULT_MONO_FONTS)
+        except Exception:
+            UI_FONT_OPTIONS = [
+                "Segoe UI", "Verdana", "Tahoma", "Cambria",
+                "Comic Sans MS", "Gothic A1", "Modiableic",
+                "Comfortaa", "Segoe UI Variable",
+                "Modern Antiqua", "Quicksand", "UnifrakturMaguntia",
+            ]
+            MONO_FONT_OPTIONS = [
+                "Consolas", "Cascadia Mono", "Inconsolata", "Noto Sans Mono",
+                "Lucida Sans Console", "Doto", "Palatino Linotype", "Tajawal",
+                "MV Boli", "Didact Gothic",
+            ]
 
+        _YEN_FONTS = {"yu gothic ui", "yu gothic", "ms gothic", "ms mincho", "meiryo"}
         curr_ui_font = app.config.get("ui_font", "Segoe UI") if (hasattr(app, 'config') and app.config) else "Segoe UI"
+        if not curr_ui_font or str(curr_ui_font).strip().lower() in _YEN_FONTS:
+            curr_ui_font = "Segoe UI"
+        elif curr_ui_font not in UI_FONT_OPTIONS:
+            UI_FONT_OPTIONS.insert(0, curr_ui_font)
+
         curr_mono_font = app.config.get("mono_font", "Consolas") if (hasattr(app, 'config') and app.config) else "Consolas"
-        ui_font_var = tk.StringVar(value=curr_ui_font if curr_ui_font in UI_FONT_OPTIONS else "Segoe UI")
-        mono_font_var = tk.StringVar(value=curr_mono_font if curr_mono_font in MONO_FONT_OPTIONS else MONO_FONT_OPTIONS[0])
+        if not curr_mono_font or str(curr_mono_font).strip().lower() in _YEN_FONTS:
+            curr_mono_font = "Consolas"
+        elif curr_mono_font not in MONO_FONT_OPTIONS:
+            MONO_FONT_OPTIONS.insert(0, curr_mono_font)
+
+        ui_font_var = tk.StringVar(value=curr_ui_font)
+        mono_font_var = tk.StringVar(value=curr_mono_font)
 
         tk.Label(fonts_grid, text="UI Font:", bg=THEME["bg_color"], fg=THEME["fg_color"],
                  font=app.fonts["ui_label"]).grid(row=0, column=0, sticky="w", padx=(0, 4))
@@ -1549,13 +1595,18 @@ def open_text_scaling_center(app, parent_win=None):
             resp_var.set(True)
             for k in cat_vars:
                 cat_vars[k].set(0)
-            if hasattr(app, 'config') and app.config:
+            if hasattr(app, 'config') and app.config is not None:
                 app.config["font_size_offsets"] = {k: 0 for k in cat_vars}
                 app.config["responsive_font_scaling"] = True
+                app.config["ui_font"] = "Segoe UI"
+                app.config["mono_font"] = "Consolas"
+                app.config["text_scale"] = 100
             if hasattr(app, 'apply_font_family'):
-                app.apply_font_family("Segoe UI", "Consolas", persist=False)
+                app.apply_font_family("Segoe UI", "Consolas", persist=True)
             if hasattr(app, 'apply_text_scale'):
-                app.apply_text_scale(100, persist=False)
+                app.apply_text_scale(100, persist=True)
+            if hasattr(app, 'save_config'):
+                app.save_config()
             _on_cat_offset_change()
 
         tk.Button(btn_bar, text="Save & Close", command=_save_and_close,

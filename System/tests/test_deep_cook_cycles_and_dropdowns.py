@@ -387,7 +387,12 @@ class TestDeepCookCyclesAndDropdowns(unittest.TestCase):
         # Simulate _finalize_message with non-streamed think_log + normal tool call
         ChatbotApp._finalize_message(app, "read summary", "internal thought", "Here is the summary.", error=False)
         rendered = chat.get("1.0", tk.END)
-        self.assertIn('{"experts": 4, "status": "ok"}', rendered)
+        self.assertIn('{"experts": 4, "status": "ok"}', app._dropdown_store[info["block_id"]]["text"])
+        self.assertNotIn('{"experts": 4, "status": "ok"}', rendered)
+        btn.invoke()
+        self.assertIn('{"experts": 4, "status": "ok"}', chat.get("1.0", tk.END))
+        btn.invoke()
+        self.assertNotIn('{"experts": 4, "status": "ok"}', chat.get("1.0", tk.END))
         self.assertIn("Here is the summary.", rendered)
         self.assertTrue(btn.winfo_exists())
         self.assertFalse(app.state["tool_calls_rendered"])

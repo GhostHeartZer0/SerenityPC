@@ -1,0 +1,50 @@
+{
+  "1": {
+    "level": 1,
+    "enabled": true,
+    "model_tier": "fast",
+    "max_tokens": 2048,
+    "temperature": 0.2,
+    "context_budget_tokens": 8192
+  },
+  "2": {
+    "level": 2,
+    "enabled": true,
+    "model_tier": "search",
+    "max_tokens": 4096,
+    "temperature": 0.2,
+    "context_budget_tokens": 12288
+  },
+  "3": {
+    "level": 3,
+    "enabled": true,
+    "model_tier": "low",
+    "max_tokens": 4096,
+    "temperature": 0.3,
+    "context_budget_tokens": 16384
+  },
+  "4": {
+    "level": 4,
+    "enabled": true,
+    "model_tier": "med",
+    "max_tokens": 4096,
+    "temperature": 0.4,
+    "context_budget_tokens": 16384
+  },
+  "5": {
+    "level": 5,
+    "enabled": true,
+    "model_tier": "high",
+    "max_tokens": 32768,
+    "temperature": 1.0,
+    "context_budget_tokens": 65536
+  },
+  "6": {
+    "level": 6,
+    "enabled": true,
+    "model_tier": "transcendent",
+    "max_tokens": 16384,
+    "temperature": 0.8,
+    "context_budget_tokens": 32768
+  }
+}

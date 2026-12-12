@@ -1,0 +1,8 @@
+# CMake generation dependency list for this directory.
+C:/Users/ccrg6/Desktop/Serenities/Environment M/llama-cpp-python-src/llama-cpp-python-src/vendor/llama.cpp/tools/mtmd/CMakeLists.txt
+C:/w64devkit/share/cmake-4.4/Modules/CheckCSourceCompiles.cmake
+C:/w64devkit/share/cmake-4.4/Modules/CheckIncludeFile.cmake
+C:/w64devkit/share/cmake-4.4/Modules/CheckLibraryExists.cmake
+C:/w64devkit/share/cmake-4.4/Modules/FindPackageHandleStandardArgs.cmake
+C:/w64devkit/share/cmake-4.4/Modules/FindPackageMessage.cmake
+C:/w64devkit/share/cmake-4.4/Modules/FindThreads.cmake

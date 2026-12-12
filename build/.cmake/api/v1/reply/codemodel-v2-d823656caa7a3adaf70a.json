@@ -1,0 +1,2252 @@
+{
+	"configurations" : 
+	[
+		{
+			"abstractTargets" : 
+			[
+				{
+					"directoryIndex" : 1,
+					"id" : "Git::Git::@81b0c84777fd46238cf1",
+					"jsonFile" : "target-Git__Git-Debug-dd8232c5e820d3da5f11.json",
+					"name" : "Git::Git",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 3,
+					"id" : "OpenMP::OpenMP_C::@0330b3df5fef7ab8cd13",
+					"jsonFile" : "target-OpenMP__OpenMP_C-Debug-9f0e777b3878357f1b38.json",
+					"name" : "OpenMP::OpenMP_C",
+					"projectIndex" : 2
+				},
+				{
+					"directoryIndex" : 3,
+					"id" : "OpenMP::OpenMP_CXX::@0330b3df5fef7ab8cd13",
+					"jsonFile" : "target-OpenMP__OpenMP_CXX-Debug-5df7a1548ee2e2bdb39d.json",
+					"name" : "OpenMP::OpenMP_CXX",
+					"projectIndex" : 2
+				},
+				{
+					"directoryIndex" : 12,
+					"id" : "Threads::Threads::@00408ecea33f1cac77ef",
+					"jsonFile" : "target-Threads__Threads-Debug-1e1059a189d840961354.json",
+					"name" : "Threads::Threads",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 13,
+					"id" : "Threads::Threads::@d14b5fb263c3b1bdf3c0",
+					"jsonFile" : "target-Threads__Threads-Debug-f8f263d601c7edf57960.json",
+					"name" : "Threads::Threads",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 14,
+					"id" : "Threads::Threads::@492ed0349834f5db3f0f",
+					"jsonFile" : "target-Threads__Threads-Debug-1e0f4cc76df57883a773.json",
+					"name" : "Threads::Threads",
+					"projectIndex" : 0
+				},
+				{
+					"directoryIndex" : 5,
+					"id" : "Threads::Threads::@861f781b9061fea4400e",
+					"jsonFile" : "target-Threads__Threads-Debug-59f6cbfa80a2b61d3c4a.json",
+					"name" : "Threads::Threads",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 2,
+					"id" : "Threads::Threads::@72c1b9c3ecbaa5c3e176",
+					"jsonFile" : "target-Threads__Threads-Debug-b68356ea58b460070aa7.json",
+					"name" : "Threads::Threads",
+					"projectIndex" : 2
+				},
+				{
+					"directoryIndex" : 8,
+					"id" : "miniaudio::@3cc3db793516546e033b",
+					"jsonFile" : "target-miniaudio-Debug-f360a40eab712350b40f.json",
+					"name" : "miniaudio",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 9,
+					"id" : "nlohmann::@e8583ec9ff5413c9f3f5",
+					"jsonFile" : "target-nlohmann-Debug-383f1f3617baf6842583.json",
+					"name" : "nlohmann",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 10,
+					"id" : "sheredom::@277289b4b15ccc99b5d8",
+					"jsonFile" : "target-sheredom-Debug-280d644e18d5abca44e5.json",
+					"name" : "sheredom",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 11,
+					"id" : "stb::@230b3eea0e403bb66c49",
+					"jsonFile" : "target-stb-Debug-8446273ed789d6a54a53.json",
+					"name" : "stb",
+					"projectIndex" : 1
+				}
+			],
+			"directories" : 
+			[
+				{
+					"build" : ".",
+					"childIndexes" : 
+					[
+						1,
+						14
+					],
+					"hasInstallRule" : true,
+					"jsonFile" : "directory-.-Debug-b51bf9ce3397f4a17b25.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.21"
+					},
+					"projectIndex" : 0,
+					"source" : ".",
+					"targetIndexes" : 
+					[
+						0,
+						3
+					]
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						0
+					],
+					"build" : "vendor/llama.cpp",
+					"childIndexes" : 
+					[
+						2,
+						5,
+						6,
+						13
+					],
+					"hasInstallRule" : true,
+					"jsonFile" : "directory-vendor.llama.cpp-Debug-84b6966ee873f9b7df2f.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 0,
+					"projectIndex" : 1,
+					"source" : "vendor/llama.cpp",
+					"targetIndexes" : 
+					[
+						1
+					]
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						7
+					],
+					"build" : "vendor/llama.cpp/ggml",
+					"childIndexes" : 
+					[
+						3
+					],
+					"hasInstallRule" : true,
+					"jsonFile" : "directory-vendor.llama.cpp.ggml-Debug-85dcd4d6805a47b73857.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 1,
+					"projectIndex" : 2,
+					"source" : "vendor/llama.cpp/ggml",
+					"targetIndexes" : 
+					[
+						2
+					]
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						1,
+						2
+					],
+					"build" : "vendor/llama.cpp/ggml/src",
+					"childIndexes" : 
+					[
+						4
+					],
+					"hasInstallRule" : true,
+					"jsonFile" : "directory-vendor.llama.cpp.ggml.src-Debug-4372b280862d5c3fb32a.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 2,
+					"projectIndex" : 2,
+					"source" : "vendor/llama.cpp/ggml/src",
+					"targetIndexes" : 
+					[
+						5,
+						6,
+						7
+					]
+				},
+				{
+					"build" : "vendor/llama.cpp/ggml/src/ggml-cpu",
+					"jsonFile" : "directory-vendor.llama.cpp.ggml.src.ggml-cpu-Debug-cd76a74296e8e0993b70.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 3,
+					"projectIndex" : 2,
+					"source" : "vendor/llama.cpp/ggml/src/ggml-cpu"
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						6
+					],
+					"build" : "vendor/llama.cpp/src",
+					"jsonFile" : "directory-vendor.llama.cpp.src-Debug-118171fb9278b949b562.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 1,
+					"projectIndex" : 1,
+					"source" : "vendor/llama.cpp/src",
+					"targetIndexes" : 
+					[
+						8
+					]
+				},
+				{
+					"build" : "vendor/llama.cpp/vendor",
+					"childIndexes" : 
+					[
+						7,
+						8,
+						9,
+						10,
+						11,
+						12
+					],
+					"jsonFile" : "directory-vendor.llama.cpp.vendor-Debug-3e5822dbc9179d140229.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 1,
+					"projectIndex" : 1,
+					"source" : "vendor/llama.cpp/vendor"
+				},
+				{
+					"build" : "vendor/llama.cpp/vendor/hash",
+					"jsonFile" : "directory-vendor.llama.cpp.vendor.hash-Debug-44b7cc3e8c1b4b992e44.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 6,
+					"projectIndex" : 1,
+					"source" : "vendor/llama.cpp/vendor/hash",
+					"targetIndexes" : 
+					[
+						12
+					]
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						8
+					],
+					"build" : "vendor/llama.cpp/vendor/miniaudio",
+					"jsonFile" : "directory-vendor.llama.cpp.vendor.miniaudio-Debug-45cbbf0c73131381d1dc.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 6,
+					"projectIndex" : 1,
+					"source" : "vendor/llama.cpp/vendor/miniaudio"
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						9
+					],
+					"build" : "vendor/llama.cpp/vendor/nlohmann",
+					"jsonFile" : "directory-vendor.llama.cpp.vendor.nlohmann-Debug-43710d410677ff9de925.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 6,
+					"projectIndex" : 1,
+					"source" : "vendor/llama.cpp/vendor/nlohmann"
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						10
+					],
+					"build" : "vendor/llama.cpp/vendor/sheredom",
+					"jsonFile" : "directory-vendor.llama.cpp.vendor.sheredom-Debug-2e5cad45fab56c59ccc6.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 6,
+					"projectIndex" : 1,
+					"source" : "vendor/llama.cpp/vendor/sheredom"
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						11
+					],
+					"build" : "vendor/llama.cpp/vendor/stb",
+					"jsonFile" : "directory-vendor.llama.cpp.vendor.stb-Debug-1158c38857b9253ac6b2.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 6,
+					"projectIndex" : 1,
+					"source" : "vendor/llama.cpp/vendor/stb"
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						3
+					],
+					"build" : "vendor/llama.cpp/vendor/cpp-httplib",
+					"jsonFile" : "directory-vendor.llama.cpp.vendor.cpp-httplib-Debug-3a9c99360a36039b780a.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 6,
+					"projectIndex" : 1,
+					"source" : "vendor/llama.cpp/vendor/cpp-httplib",
+					"targetIndexes" : 
+					[
+						4
+					]
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						4
+					],
+					"build" : "vendor/llama.cpp/common",
+					"jsonFile" : "directory-vendor.llama.cpp.common-Debug-a20c0aaba3c3d674149e.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 1,
+					"projectIndex" : 1,
+					"source" : "vendor/llama.cpp/common",
+					"targetIndexes" : 
+					[
+						9,
+						10
+					]
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						5
+					],
+					"build" : "vendor/llama.cpp/tools/mtmd",
+					"hasInstallRule" : true,
+					"jsonFile" : "directory-vendor.llama.cpp.tools.mtmd-Debug-bda881b9bc1006639388.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.21"
+					},
+					"parentIndex" : 0,
+					"projectIndex" : 0,
+					"source" : "vendor/llama.cpp/tools/mtmd",
+					"targetIndexes" : 
+					[
+						11
+					]
+				}
+			],
+			"name" : "Debug",
+			"projects" : 
+			[
+				{
+					"abstractTargetIndexes" : 
+					[
+						5
+					],
+					"childIndexes" : 
+					[
+						1
+					],
+					"directoryIndexes" : 
+					[
+						0,
+						14
+					],
+					"name" : "llama_cpp",
+					"targetIndexes" : 
+					[
+						0,
+						3,
+						11
+					]
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						0,
+						3,
+						4,
+						6,
+						8,
+						9,
+						10,
+						11
+					],
+					"childIndexes" : 
+					[
+						2
+					],
+					"directoryIndexes" : 
+					[
+						1,
+						5,
+						6,
+						7,
+						8,
+						9,
+						10,
+						11,
+						12,
+						13
+					],
+					"name" : "llama.cpp",
+					"parentIndex" : 0,
+					"targetIndexes" : 
+					[
+						1,
+						4,
+						8,
+						9,
+						10,
+						12
+					]
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						1,
+						2,
+						7
+					],
+					"directoryIndexes" : 
+					[
+						2,
+						3,
+						4
+					],
+					"name" : "ggml",
+					"parentIndex" : 1,
+					"targetIndexes" : 
+					[
+						2,
+						5,
+						6,
+						7
+					]
+				}
+			],
+			"targets" : 
+			[
+				{
+					"directoryIndex" : 0,
+					"id" : "ALL_BUILD::@6890427a1f51a3e7e1df",
+					"jsonFile" : "target-ALL_BUILD-Debug-291dce8bed14b815900d.json",
+					"name" : "ALL_BUILD",
+					"projectIndex" : 0
+				},
+				{
+					"directoryIndex" : 1,
+					"id" : "ALL_BUILD::@81b0c84777fd46238cf1",
+					"jsonFile" : "target-ALL_BUILD-Debug-5bcb9dfa3cf9414ccb83.json",
+					"name" : "ALL_BUILD",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 2,
+					"id" : "ALL_BUILD::@72c1b9c3ecbaa5c3e176",
+					"jsonFile" : "target-ALL_BUILD-Debug-e2e93e5298a9e077d878.json",
+					"name" : "ALL_BUILD",
+					"projectIndex" : 2
+				},
+				{
+					"directoryIndex" : 0,
+					"id" : "ZERO_CHECK::@6890427a1f51a3e7e1df",
+					"jsonFile" : "target-ZERO_CHECK-Debug-3c737c5051dfe2a37e90.json",
+					"name" : "ZERO_CHECK",
+					"projectIndex" : 0
+				},
+				{
+					"directoryIndex" : 12,
+					"id" : "cpp-httplib::@00408ecea33f1cac77ef",
+					"jsonFile" : "target-cpp-httplib-Debug-212f432de20efad79248.json",
+					"name" : "cpp-httplib",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 3,
+					"id" : "ggml::@0330b3df5fef7ab8cd13",
+					"jsonFile" : "target-ggml-Debug-52d7c73da87dde12bae8.json",
+					"name" : "ggml",
+					"projectIndex" : 2
+				},
+				{
+					"directoryIndex" : 3,
+					"id" : "ggml-base::@0330b3df5fef7ab8cd13",
+					"jsonFile" : "target-ggml-base-Debug-84c721aa4a865ed27d87.json",
+					"name" : "ggml-base",
+					"projectIndex" : 2
+				},
+				{
+					"directoryIndex" : 3,
+					"id" : "ggml-cpu::@0330b3df5fef7ab8cd13",
+					"jsonFile" : "target-ggml-cpu-Debug-0e6fad396b3b48b641f6.json",
+					"name" : "ggml-cpu",
+					"projectIndex" : 2
+				},
+				{
+					"directoryIndex" : 5,
+					"id" : "llama::@861f781b9061fea4400e",
+					"jsonFile" : "target-llama-Debug-401005f644ecc148599e.json",
+					"name" : "llama",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 13,
+					"id" : "llama-common::@d14b5fb263c3b1bdf3c0",
+					"jsonFile" : "target-llama-common-Debug-536cd5b4b45fe4de068c.json",
+					"name" : "llama-common",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 13,
+					"id" : "llama-common-base::@d14b5fb263c3b1bdf3c0",
+					"jsonFile" : "target-llama-common-base-Debug-17af351726ac46f0389e.json",
+					"name" : "llama-common-base",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 14,
+					"id" : "mtmd::@492ed0349834f5db3f0f",
+					"jsonFile" : "target-mtmd-Debug-ff856a5edb27c9c8999c.json",
+					"name" : "mtmd",
+					"projectIndex" : 0
+				},
+				{
+					"directoryIndex" : 7,
+					"id" : "vendor-hash::@ac8bc20d8365a4d6f63a",
+					"jsonFile" : "target-vendor-hash-Debug-08248739e70df0145319.json",
+					"name" : "vendor-hash",
+					"projectIndex" : 1
+				}
+			]
+		},
+		{
+			"abstractTargets" : 
+			[
+				{
+					"directoryIndex" : 1,
+					"id" : "Git::Git::@81b0c84777fd46238cf1",
+					"jsonFile" : "target-Git__Git-Release-dd8232c5e820d3da5f11.json",
+					"name" : "Git::Git",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 3,
+					"id" : "OpenMP::OpenMP_C::@0330b3df5fef7ab8cd13",
+					"jsonFile" : "target-OpenMP__OpenMP_C-Release-9f0e777b3878357f1b38.json",
+					"name" : "OpenMP::OpenMP_C",
+					"projectIndex" : 2
+				},
+				{
+					"directoryIndex" : 3,
+					"id" : "OpenMP::OpenMP_CXX::@0330b3df5fef7ab8cd13",
+					"jsonFile" : "target-OpenMP__OpenMP_CXX-Release-5df7a1548ee2e2bdb39d.json",
+					"name" : "OpenMP::OpenMP_CXX",
+					"projectIndex" : 2
+				},
+				{
+					"directoryIndex" : 12,
+					"id" : "Threads::Threads::@00408ecea33f1cac77ef",
+					"jsonFile" : "target-Threads__Threads-Release-1e1059a189d840961354.json",
+					"name" : "Threads::Threads",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 13,
+					"id" : "Threads::Threads::@d14b5fb263c3b1bdf3c0",
+					"jsonFile" : "target-Threads__Threads-Release-f8f263d601c7edf57960.json",
+					"name" : "Threads::Threads",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 14,
+					"id" : "Threads::Threads::@492ed0349834f5db3f0f",
+					"jsonFile" : "target-Threads__Threads-Release-1e0f4cc76df57883a773.json",
+					"name" : "Threads::Threads",
+					"projectIndex" : 0
+				},
+				{
+					"directoryIndex" : 5,
+					"id" : "Threads::Threads::@861f781b9061fea4400e",
+					"jsonFile" : "target-Threads__Threads-Release-59f6cbfa80a2b61d3c4a.json",
+					"name" : "Threads::Threads",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 2,
+					"id" : "Threads::Threads::@72c1b9c3ecbaa5c3e176",
+					"jsonFile" : "target-Threads__Threads-Release-b68356ea58b460070aa7.json",
+					"name" : "Threads::Threads",
+					"projectIndex" : 2
+				},
+				{
+					"directoryIndex" : 8,
+					"id" : "miniaudio::@3cc3db793516546e033b",
+					"jsonFile" : "target-miniaudio-Release-f360a40eab712350b40f.json",
+					"name" : "miniaudio",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 9,
+					"id" : "nlohmann::@e8583ec9ff5413c9f3f5",
+					"jsonFile" : "target-nlohmann-Release-383f1f3617baf6842583.json",
+					"name" : "nlohmann",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 10,
+					"id" : "sheredom::@277289b4b15ccc99b5d8",
+					"jsonFile" : "target-sheredom-Release-280d644e18d5abca44e5.json",
+					"name" : "sheredom",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 11,
+					"id" : "stb::@230b3eea0e403bb66c49",
+					"jsonFile" : "target-stb-Release-8446273ed789d6a54a53.json",
+					"name" : "stb",
+					"projectIndex" : 1
+				}
+			],
+			"directories" : 
+			[
+				{
+					"build" : ".",
+					"childIndexes" : 
+					[
+						1,
+						14
+					],
+					"hasInstallRule" : true,
+					"jsonFile" : "directory-.-Release-91374103ab8995f89a03.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.21"
+					},
+					"projectIndex" : 0,
+					"source" : ".",
+					"targetIndexes" : 
+					[
+						0,
+						3
+					]
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						0
+					],
+					"build" : "vendor/llama.cpp",
+					"childIndexes" : 
+					[
+						2,
+						5,
+						6,
+						13
+					],
+					"hasInstallRule" : true,
+					"jsonFile" : "directory-vendor.llama.cpp-Release-0e309b74369ef80c2166.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 0,
+					"projectIndex" : 1,
+					"source" : "vendor/llama.cpp",
+					"targetIndexes" : 
+					[
+						1
+					]
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						7
+					],
+					"build" : "vendor/llama.cpp/ggml",
+					"childIndexes" : 
+					[
+						3
+					],
+					"hasInstallRule" : true,
+					"jsonFile" : "directory-vendor.llama.cpp.ggml-Release-362c5fd10215a637e780.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 1,
+					"projectIndex" : 2,
+					"source" : "vendor/llama.cpp/ggml",
+					"targetIndexes" : 
+					[
+						2
+					]
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						1,
+						2
+					],
+					"build" : "vendor/llama.cpp/ggml/src",
+					"childIndexes" : 
+					[
+						4
+					],
+					"hasInstallRule" : true,
+					"jsonFile" : "directory-vendor.llama.cpp.ggml.src-Release-c79f7bc552423f4b44e4.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 2,
+					"projectIndex" : 2,
+					"source" : "vendor/llama.cpp/ggml/src",
+					"targetIndexes" : 
+					[
+						5,
+						6,
+						7
+					]
+				},
+				{
+					"build" : "vendor/llama.cpp/ggml/src/ggml-cpu",
+					"jsonFile" : "directory-vendor.llama.cpp.ggml.src.ggml-cpu-Release-cd76a74296e8e0993b70.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 3,
+					"projectIndex" : 2,
+					"source" : "vendor/llama.cpp/ggml/src/ggml-cpu"
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						6
+					],
+					"build" : "vendor/llama.cpp/src",
+					"jsonFile" : "directory-vendor.llama.cpp.src-Release-118171fb9278b949b562.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 1,
+					"projectIndex" : 1,
+					"source" : "vendor/llama.cpp/src",
+					"targetIndexes" : 
+					[
+						8
+					]
+				},
+				{
+					"build" : "vendor/llama.cpp/vendor",
+					"childIndexes" : 
+					[
+						7,
+						8,
+						9,
+						10,
+						11,
+						12
+					],
+					"jsonFile" : "directory-vendor.llama.cpp.vendor-Release-3e5822dbc9179d140229.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 1,
+					"projectIndex" : 1,
+					"source" : "vendor/llama.cpp/vendor"
+				},
+				{
+					"build" : "vendor/llama.cpp/vendor/hash",
+					"jsonFile" : "directory-vendor.llama.cpp.vendor.hash-Release-44b7cc3e8c1b4b992e44.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 6,
+					"projectIndex" : 1,
+					"source" : "vendor/llama.cpp/vendor/hash",
+					"targetIndexes" : 
+					[
+						12
+					]
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						8
+					],
+					"build" : "vendor/llama.cpp/vendor/miniaudio",
+					"jsonFile" : "directory-vendor.llama.cpp.vendor.miniaudio-Release-45cbbf0c73131381d1dc.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 6,
+					"projectIndex" : 1,
+					"source" : "vendor/llama.cpp/vendor/miniaudio"
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						9
+					],
+					"build" : "vendor/llama.cpp/vendor/nlohmann",
+					"jsonFile" : "directory-vendor.llama.cpp.vendor.nlohmann-Release-43710d410677ff9de925.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 6,
+					"projectIndex" : 1,
+					"source" : "vendor/llama.cpp/vendor/nlohmann"
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						10
+					],
+					"build" : "vendor/llama.cpp/vendor/sheredom",
+					"jsonFile" : "directory-vendor.llama.cpp.vendor.sheredom-Release-2e5cad45fab56c59ccc6.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 6,
+					"projectIndex" : 1,
+					"source" : "vendor/llama.cpp/vendor/sheredom"
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						11
+					],
+					"build" : "vendor/llama.cpp/vendor/stb",
+					"jsonFile" : "directory-vendor.llama.cpp.vendor.stb-Release-1158c38857b9253ac6b2.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 6,
+					"projectIndex" : 1,
+					"source" : "vendor/llama.cpp/vendor/stb"
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						3
+					],
+					"build" : "vendor/llama.cpp/vendor/cpp-httplib",
+					"jsonFile" : "directory-vendor.llama.cpp.vendor.cpp-httplib-Release-3a9c99360a36039b780a.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 6,
+					"projectIndex" : 1,
+					"source" : "vendor/llama.cpp/vendor/cpp-httplib",
+					"targetIndexes" : 
+					[
+						4
+					]
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						4
+					],
+					"build" : "vendor/llama.cpp/common",
+					"jsonFile" : "directory-vendor.llama.cpp.common-Release-a20c0aaba3c3d674149e.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 1,
+					"projectIndex" : 1,
+					"source" : "vendor/llama.cpp/common",
+					"targetIndexes" : 
+					[
+						9,
+						10
+					]
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						5
+					],
+					"build" : "vendor/llama.cpp/tools/mtmd",
+					"hasInstallRule" : true,
+					"jsonFile" : "directory-vendor.llama.cpp.tools.mtmd-Release-914d32532fec78005839.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.21"
+					},
+					"parentIndex" : 0,
+					"projectIndex" : 0,
+					"source" : "vendor/llama.cpp/tools/mtmd",
+					"targetIndexes" : 
+					[
+						11
+					]
+				}
+			],
+			"name" : "Release",
+			"projects" : 
+			[
+				{
+					"abstractTargetIndexes" : 
+					[
+						5
+					],
+					"childIndexes" : 
+					[
+						1
+					],
+					"directoryIndexes" : 
+					[
+						0,
+						14
+					],
+					"name" : "llama_cpp",
+					"targetIndexes" : 
+					[
+						0,
+						3,
+						11
+					]
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						0,
+						3,
+						4,
+						6,
+						8,
+						9,
+						10,
+						11
+					],
+					"childIndexes" : 
+					[
+						2
+					],
+					"directoryIndexes" : 
+					[
+						1,
+						5,
+						6,
+						7,
+						8,
+						9,
+						10,
+						11,
+						12,
+						13
+					],
+					"name" : "llama.cpp",
+					"parentIndex" : 0,
+					"targetIndexes" : 
+					[
+						1,
+						4,
+						8,
+						9,
+						10,
+						12
+					]
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						1,
+						2,
+						7
+					],
+					"directoryIndexes" : 
+					[
+						2,
+						3,
+						4
+					],
+					"name" : "ggml",
+					"parentIndex" : 1,
+					"targetIndexes" : 
+					[
+						2,
+						5,
+						6,
+						7
+					]
+				}
+			],
+			"targets" : 
+			[
+				{
+					"directoryIndex" : 0,
+					"id" : "ALL_BUILD::@6890427a1f51a3e7e1df",
+					"jsonFile" : "target-ALL_BUILD-Release-291dce8bed14b815900d.json",
+					"name" : "ALL_BUILD",
+					"projectIndex" : 0
+				},
+				{
+					"directoryIndex" : 1,
+					"id" : "ALL_BUILD::@81b0c84777fd46238cf1",
+					"jsonFile" : "target-ALL_BUILD-Release-5bcb9dfa3cf9414ccb83.json",
+					"name" : "ALL_BUILD",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 2,
+					"id" : "ALL_BUILD::@72c1b9c3ecbaa5c3e176",
+					"jsonFile" : "target-ALL_BUILD-Release-e2e93e5298a9e077d878.json",
+					"name" : "ALL_BUILD",
+					"projectIndex" : 2
+				},
+				{
+					"directoryIndex" : 0,
+					"id" : "ZERO_CHECK::@6890427a1f51a3e7e1df",
+					"jsonFile" : "target-ZERO_CHECK-Release-3c737c5051dfe2a37e90.json",
+					"name" : "ZERO_CHECK",
+					"projectIndex" : 0
+				},
+				{
+					"directoryIndex" : 12,
+					"id" : "cpp-httplib::@00408ecea33f1cac77ef",
+					"jsonFile" : "target-cpp-httplib-Release-0e1cce31c6046a833997.json",
+					"name" : "cpp-httplib",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 3,
+					"id" : "ggml::@0330b3df5fef7ab8cd13",
+					"jsonFile" : "target-ggml-Release-f139216b6f4b68b7838f.json",
+					"name" : "ggml",
+					"projectIndex" : 2
+				},
+				{
+					"directoryIndex" : 3,
+					"id" : "ggml-base::@0330b3df5fef7ab8cd13",
+					"jsonFile" : "target-ggml-base-Release-2854bc48ac991a7e106a.json",
+					"name" : "ggml-base",
+					"projectIndex" : 2
+				},
+				{
+					"directoryIndex" : 3,
+					"id" : "ggml-cpu::@0330b3df5fef7ab8cd13",
+					"jsonFile" : "target-ggml-cpu-Release-ca7a1c43d0f6ce6487fb.json",
+					"name" : "ggml-cpu",
+					"projectIndex" : 2
+				},
+				{
+					"directoryIndex" : 5,
+					"id" : "llama::@861f781b9061fea4400e",
+					"jsonFile" : "target-llama-Release-0d7a6c6f6ef9331408af.json",
+					"name" : "llama",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 13,
+					"id" : "llama-common::@d14b5fb263c3b1bdf3c0",
+					"jsonFile" : "target-llama-common-Release-d21c9cf0e2537bdb605e.json",
+					"name" : "llama-common",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 13,
+					"id" : "llama-common-base::@d14b5fb263c3b1bdf3c0",
+					"jsonFile" : "target-llama-common-base-Release-8714678ad98466f6560d.json",
+					"name" : "llama-common-base",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 14,
+					"id" : "mtmd::@492ed0349834f5db3f0f",
+					"jsonFile" : "target-mtmd-Release-8112fddeca2efdc5b320.json",
+					"name" : "mtmd",
+					"projectIndex" : 0
+				},
+				{
+					"directoryIndex" : 7,
+					"id" : "vendor-hash::@ac8bc20d8365a4d6f63a",
+					"jsonFile" : "target-vendor-hash-Release-849d72cccc58a587bb78.json",
+					"name" : "vendor-hash",
+					"projectIndex" : 1
+				}
+			]
+		},
+		{
+			"abstractTargets" : 
+			[
+				{
+					"directoryIndex" : 1,
+					"id" : "Git::Git::@81b0c84777fd46238cf1",
+					"jsonFile" : "target-Git__Git-MinSizeRel-dd8232c5e820d3da5f11.json",
+					"name" : "Git::Git",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 3,
+					"id" : "OpenMP::OpenMP_C::@0330b3df5fef7ab8cd13",
+					"jsonFile" : "target-OpenMP__OpenMP_C-MinSizeRel-9f0e777b3878357f1b38.json",
+					"name" : "OpenMP::OpenMP_C",
+					"projectIndex" : 2
+				},
+				{
+					"directoryIndex" : 3,
+					"id" : "OpenMP::OpenMP_CXX::@0330b3df5fef7ab8cd13",
+					"jsonFile" : "target-OpenMP__OpenMP_CXX-MinSizeRel-5df7a1548ee2e2bdb39d.json",
+					"name" : "OpenMP::OpenMP_CXX",
+					"projectIndex" : 2
+				},
+				{
+					"directoryIndex" : 12,
+					"id" : "Threads::Threads::@00408ecea33f1cac77ef",
+					"jsonFile" : "target-Threads__Threads-MinSizeRel-1e1059a189d840961354.json",
+					"name" : "Threads::Threads",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 13,
+					"id" : "Threads::Threads::@d14b5fb263c3b1bdf3c0",
+					"jsonFile" : "target-Threads__Threads-MinSizeRel-f8f263d601c7edf57960.json",
+					"name" : "Threads::Threads",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 14,
+					"id" : "Threads::Threads::@492ed0349834f5db3f0f",
+					"jsonFile" : "target-Threads__Threads-MinSizeRel-1e0f4cc76df57883a773.json",
+					"name" : "Threads::Threads",
+					"projectIndex" : 0
+				},
+				{
+					"directoryIndex" : 5,
+					"id" : "Threads::Threads::@861f781b9061fea4400e",
+					"jsonFile" : "target-Threads__Threads-MinSizeRel-59f6cbfa80a2b61d3c4a.json",
+					"name" : "Threads::Threads",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 2,
+					"id" : "Threads::Threads::@72c1b9c3ecbaa5c3e176",
+					"jsonFile" : "target-Threads__Threads-MinSizeRel-b68356ea58b460070aa7.json",
+					"name" : "Threads::Threads",
+					"projectIndex" : 2
+				},
+				{
+					"directoryIndex" : 8,
+					"id" : "miniaudio::@3cc3db793516546e033b",
+					"jsonFile" : "target-miniaudio-MinSizeRel-f360a40eab712350b40f.json",
+					"name" : "miniaudio",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 9,
+					"id" : "nlohmann::@e8583ec9ff5413c9f3f5",
+					"jsonFile" : "target-nlohmann-MinSizeRel-383f1f3617baf6842583.json",
+					"name" : "nlohmann",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 10,
+					"id" : "sheredom::@277289b4b15ccc99b5d8",
+					"jsonFile" : "target-sheredom-MinSizeRel-280d644e18d5abca44e5.json",
+					"name" : "sheredom",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 11,
+					"id" : "stb::@230b3eea0e403bb66c49",
+					"jsonFile" : "target-stb-MinSizeRel-8446273ed789d6a54a53.json",
+					"name" : "stb",
+					"projectIndex" : 1
+				}
+			],
+			"directories" : 
+			[
+				{
+					"build" : ".",
+					"childIndexes" : 
+					[
+						1,
+						14
+					],
+					"hasInstallRule" : true,
+					"jsonFile" : "directory-.-MinSizeRel-2f53985df04ecf3217c8.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.21"
+					},
+					"projectIndex" : 0,
+					"source" : ".",
+					"targetIndexes" : 
+					[
+						0,
+						3
+					]
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						0
+					],
+					"build" : "vendor/llama.cpp",
+					"childIndexes" : 
+					[
+						2,
+						5,
+						6,
+						13
+					],
+					"hasInstallRule" : true,
+					"jsonFile" : "directory-vendor.llama.cpp-MinSizeRel-bfea9c42c5319679480a.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 0,
+					"projectIndex" : 1,
+					"source" : "vendor/llama.cpp",
+					"targetIndexes" : 
+					[
+						1
+					]
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						7
+					],
+					"build" : "vendor/llama.cpp/ggml",
+					"childIndexes" : 
+					[
+						3
+					],
+					"hasInstallRule" : true,
+					"jsonFile" : "directory-vendor.llama.cpp.ggml-MinSizeRel-bf331b8524ebdf935d71.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 1,
+					"projectIndex" : 2,
+					"source" : "vendor/llama.cpp/ggml",
+					"targetIndexes" : 
+					[
+						2
+					]
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						1,
+						2
+					],
+					"build" : "vendor/llama.cpp/ggml/src",
+					"childIndexes" : 
+					[
+						4
+					],
+					"hasInstallRule" : true,
+					"jsonFile" : "directory-vendor.llama.cpp.ggml.src-MinSizeRel-df9453940bb64e61aa75.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 2,
+					"projectIndex" : 2,
+					"source" : "vendor/llama.cpp/ggml/src",
+					"targetIndexes" : 
+					[
+						5,
+						6,
+						7
+					]
+				},
+				{
+					"build" : "vendor/llama.cpp/ggml/src/ggml-cpu",
+					"jsonFile" : "directory-vendor.llama.cpp.ggml.src.ggml-cpu-MinSizeRel-cd76a74296e8e0993b70.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 3,
+					"projectIndex" : 2,
+					"source" : "vendor/llama.cpp/ggml/src/ggml-cpu"
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						6
+					],
+					"build" : "vendor/llama.cpp/src",
+					"jsonFile" : "directory-vendor.llama.cpp.src-MinSizeRel-118171fb9278b949b562.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 1,
+					"projectIndex" : 1,
+					"source" : "vendor/llama.cpp/src",
+					"targetIndexes" : 
+					[
+						8
+					]
+				},
+				{
+					"build" : "vendor/llama.cpp/vendor",
+					"childIndexes" : 
+					[
+						7,
+						8,
+						9,
+						10,
+						11,
+						12
+					],
+					"jsonFile" : "directory-vendor.llama.cpp.vendor-MinSizeRel-3e5822dbc9179d140229.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 1,
+					"projectIndex" : 1,
+					"source" : "vendor/llama.cpp/vendor"
+				},
+				{
+					"build" : "vendor/llama.cpp/vendor/hash",
+					"jsonFile" : "directory-vendor.llama.cpp.vendor.hash-MinSizeRel-44b7cc3e8c1b4b992e44.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 6,
+					"projectIndex" : 1,
+					"source" : "vendor/llama.cpp/vendor/hash",
+					"targetIndexes" : 
+					[
+						12
+					]
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						8
+					],
+					"build" : "vendor/llama.cpp/vendor/miniaudio",
+					"jsonFile" : "directory-vendor.llama.cpp.vendor.miniaudio-MinSizeRel-45cbbf0c73131381d1dc.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 6,
+					"projectIndex" : 1,
+					"source" : "vendor/llama.cpp/vendor/miniaudio"
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						9
+					],
+					"build" : "vendor/llama.cpp/vendor/nlohmann",
+					"jsonFile" : "directory-vendor.llama.cpp.vendor.nlohmann-MinSizeRel-43710d410677ff9de925.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 6,
+					"projectIndex" : 1,
+					"source" : "vendor/llama.cpp/vendor/nlohmann"
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						10
+					],
+					"build" : "vendor/llama.cpp/vendor/sheredom",
+					"jsonFile" : "directory-vendor.llama.cpp.vendor.sheredom-MinSizeRel-2e5cad45fab56c59ccc6.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 6,
+					"projectIndex" : 1,
+					"source" : "vendor/llama.cpp/vendor/sheredom"
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						11
+					],
+					"build" : "vendor/llama.cpp/vendor/stb",
+					"jsonFile" : "directory-vendor.llama.cpp.vendor.stb-MinSizeRel-1158c38857b9253ac6b2.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 6,
+					"projectIndex" : 1,
+					"source" : "vendor/llama.cpp/vendor/stb"
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						3
+					],
+					"build" : "vendor/llama.cpp/vendor/cpp-httplib",
+					"jsonFile" : "directory-vendor.llama.cpp.vendor.cpp-httplib-MinSizeRel-3a9c99360a36039b780a.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 6,
+					"projectIndex" : 1,
+					"source" : "vendor/llama.cpp/vendor/cpp-httplib",
+					"targetIndexes" : 
+					[
+						4
+					]
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						4
+					],
+					"build" : "vendor/llama.cpp/common",
+					"jsonFile" : "directory-vendor.llama.cpp.common-MinSizeRel-a20c0aaba3c3d674149e.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 1,
+					"projectIndex" : 1,
+					"source" : "vendor/llama.cpp/common",
+					"targetIndexes" : 
+					[
+						9,
+						10
+					]
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						5
+					],
+					"build" : "vendor/llama.cpp/tools/mtmd",
+					"hasInstallRule" : true,
+					"jsonFile" : "directory-vendor.llama.cpp.tools.mtmd-MinSizeRel-7e0ec5ae8486f615faf8.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.21"
+					},
+					"parentIndex" : 0,
+					"projectIndex" : 0,
+					"source" : "vendor/llama.cpp/tools/mtmd",
+					"targetIndexes" : 
+					[
+						11
+					]
+				}
+			],
+			"name" : "MinSizeRel",
+			"projects" : 
+			[
+				{
+					"abstractTargetIndexes" : 
+					[
+						5
+					],
+					"childIndexes" : 
+					[
+						1
+					],
+					"directoryIndexes" : 
+					[
+						0,
+						14
+					],
+					"name" : "llama_cpp",
+					"targetIndexes" : 
+					[
+						0,
+						3,
+						11
+					]
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						0,
+						3,
+						4,
+						6,
+						8,
+						9,
+						10,
+						11
+					],
+					"childIndexes" : 
+					[
+						2
+					],
+					"directoryIndexes" : 
+					[
+						1,
+						5,
+						6,
+						7,
+						8,
+						9,
+						10,
+						11,
+						12,
+						13
+					],
+					"name" : "llama.cpp",
+					"parentIndex" : 0,
+					"targetIndexes" : 
+					[
+						1,
+						4,
+						8,
+						9,
+						10,
+						12
+					]
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						1,
+						2,
+						7
+					],
+					"directoryIndexes" : 
+					[
+						2,
+						3,
+						4
+					],
+					"name" : "ggml",
+					"parentIndex" : 1,
+					"targetIndexes" : 
+					[
+						2,
+						5,
+						6,
+						7
+					]
+				}
+			],
+			"targets" : 
+			[
+				{
+					"directoryIndex" : 0,
+					"id" : "ALL_BUILD::@6890427a1f51a3e7e1df",
+					"jsonFile" : "target-ALL_BUILD-MinSizeRel-291dce8bed14b815900d.json",
+					"name" : "ALL_BUILD",
+					"projectIndex" : 0
+				},
+				{
+					"directoryIndex" : 1,
+					"id" : "ALL_BUILD::@81b0c84777fd46238cf1",
+					"jsonFile" : "target-ALL_BUILD-MinSizeRel-5bcb9dfa3cf9414ccb83.json",
+					"name" : "ALL_BUILD",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 2,
+					"id" : "ALL_BUILD::@72c1b9c3ecbaa5c3e176",
+					"jsonFile" : "target-ALL_BUILD-MinSizeRel-e2e93e5298a9e077d878.json",
+					"name" : "ALL_BUILD",
+					"projectIndex" : 2
+				},
+				{
+					"directoryIndex" : 0,
+					"id" : "ZERO_CHECK::@6890427a1f51a3e7e1df",
+					"jsonFile" : "target-ZERO_CHECK-MinSizeRel-3c737c5051dfe2a37e90.json",
+					"name" : "ZERO_CHECK",
+					"projectIndex" : 0
+				},
+				{
+					"directoryIndex" : 12,
+					"id" : "cpp-httplib::@00408ecea33f1cac77ef",
+					"jsonFile" : "target-cpp-httplib-MinSizeRel-7ef2b05811a18615e5e0.json",
+					"name" : "cpp-httplib",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 3,
+					"id" : "ggml::@0330b3df5fef7ab8cd13",
+					"jsonFile" : "target-ggml-MinSizeRel-00e40008f5f511bdd0cb.json",
+					"name" : "ggml",
+					"projectIndex" : 2
+				},
+				{
+					"directoryIndex" : 3,
+					"id" : "ggml-base::@0330b3df5fef7ab8cd13",
+					"jsonFile" : "target-ggml-base-MinSizeRel-d0a6f7e1ebf1388d29f2.json",
+					"name" : "ggml-base",
+					"projectIndex" : 2
+				},
+				{
+					"directoryIndex" : 3,
+					"id" : "ggml-cpu::@0330b3df5fef7ab8cd13",
+					"jsonFile" : "target-ggml-cpu-MinSizeRel-ce2231e8f42d0057fdc7.json",
+					"name" : "ggml-cpu",
+					"projectIndex" : 2
+				},
+				{
+					"directoryIndex" : 5,
+					"id" : "llama::@861f781b9061fea4400e",
+					"jsonFile" : "target-llama-MinSizeRel-92780bd68e6cdc5a7f7d.json",
+					"name" : "llama",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 13,
+					"id" : "llama-common::@d14b5fb263c3b1bdf3c0",
+					"jsonFile" : "target-llama-common-MinSizeRel-48da20adfc624661c0ad.json",
+					"name" : "llama-common",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 13,
+					"id" : "llama-common-base::@d14b5fb263c3b1bdf3c0",
+					"jsonFile" : "target-llama-common-base-MinSizeRel-18082b58fd104e9764c4.json",
+					"name" : "llama-common-base",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 14,
+					"id" : "mtmd::@492ed0349834f5db3f0f",
+					"jsonFile" : "target-mtmd-MinSizeRel-1a597679562efcf07cdf.json",
+					"name" : "mtmd",
+					"projectIndex" : 0
+				},
+				{
+					"directoryIndex" : 7,
+					"id" : "vendor-hash::@ac8bc20d8365a4d6f63a",
+					"jsonFile" : "target-vendor-hash-MinSizeRel-0ec15ba8b2c39e391372.json",
+					"name" : "vendor-hash",
+					"projectIndex" : 1
+				}
+			]
+		},
+		{
+			"abstractTargets" : 
+			[
+				{
+					"directoryIndex" : 1,
+					"id" : "Git::Git::@81b0c84777fd46238cf1",
+					"jsonFile" : "target-Git__Git-RelWithDebInfo-dd8232c5e820d3da5f11.json",
+					"name" : "Git::Git",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 3,
+					"id" : "OpenMP::OpenMP_C::@0330b3df5fef7ab8cd13",
+					"jsonFile" : "target-OpenMP__OpenMP_C-RelWithDebInfo-9f0e777b3878357f1b38.json",
+					"name" : "OpenMP::OpenMP_C",
+					"projectIndex" : 2
+				},
+				{
+					"directoryIndex" : 3,
+					"id" : "OpenMP::OpenMP_CXX::@0330b3df5fef7ab8cd13",
+					"jsonFile" : "target-OpenMP__OpenMP_CXX-RelWithDebInfo-5df7a1548ee2e2bdb39d.json",
+					"name" : "OpenMP::OpenMP_CXX",
+					"projectIndex" : 2
+				},
+				{
+					"directoryIndex" : 12,
+					"id" : "Threads::Threads::@00408ecea33f1cac77ef",
+					"jsonFile" : "target-Threads__Threads-RelWithDebInfo-1e1059a189d840961354.json",
+					"name" : "Threads::Threads",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 13,
+					"id" : "Threads::Threads::@d14b5fb263c3b1bdf3c0",
+					"jsonFile" : "target-Threads__Threads-RelWithDebInfo-f8f263d601c7edf57960.json",
+					"name" : "Threads::Threads",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 14,
+					"id" : "Threads::Threads::@492ed0349834f5db3f0f",
+					"jsonFile" : "target-Threads__Threads-RelWithDebInfo-1e0f4cc76df57883a773.json",
+					"name" : "Threads::Threads",
+					"projectIndex" : 0
+				},
+				{
+					"directoryIndex" : 5,
+					"id" : "Threads::Threads::@861f781b9061fea4400e",
+					"jsonFile" : "target-Threads__Threads-RelWithDebInfo-59f6cbfa80a2b61d3c4a.json",
+					"name" : "Threads::Threads",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 2,
+					"id" : "Threads::Threads::@72c1b9c3ecbaa5c3e176",
+					"jsonFile" : "target-Threads__Threads-RelWithDebInfo-b68356ea58b460070aa7.json",
+					"name" : "Threads::Threads",
+					"projectIndex" : 2
+				},
+				{
+					"directoryIndex" : 8,
+					"id" : "miniaudio::@3cc3db793516546e033b",
+					"jsonFile" : "target-miniaudio-RelWithDebInfo-f360a40eab712350b40f.json",
+					"name" : "miniaudio",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 9,
+					"id" : "nlohmann::@e8583ec9ff5413c9f3f5",
+					"jsonFile" : "target-nlohmann-RelWithDebInfo-383f1f3617baf6842583.json",
+					"name" : "nlohmann",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 10,
+					"id" : "sheredom::@277289b4b15ccc99b5d8",
+					"jsonFile" : "target-sheredom-RelWithDebInfo-280d644e18d5abca44e5.json",
+					"name" : "sheredom",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 11,
+					"id" : "stb::@230b3eea0e403bb66c49",
+					"jsonFile" : "target-stb-RelWithDebInfo-8446273ed789d6a54a53.json",
+					"name" : "stb",
+					"projectIndex" : 1
+				}
+			],
+			"directories" : 
+			[
+				{
+					"build" : ".",
+					"childIndexes" : 
+					[
+						1,
+						14
+					],
+					"hasInstallRule" : true,
+					"jsonFile" : "directory-.-RelWithDebInfo-5b7787f5e85d5e3b1abd.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.21"
+					},
+					"projectIndex" : 0,
+					"source" : ".",
+					"targetIndexes" : 
+					[
+						0,
+						3
+					]
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						0
+					],
+					"build" : "vendor/llama.cpp",
+					"childIndexes" : 
+					[
+						2,
+						5,
+						6,
+						13
+					],
+					"hasInstallRule" : true,
+					"jsonFile" : "directory-vendor.llama.cpp-RelWithDebInfo-207ec0cfc73e1842b887.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 0,
+					"projectIndex" : 1,
+					"source" : "vendor/llama.cpp",
+					"targetIndexes" : 
+					[
+						1
+					]
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						7
+					],
+					"build" : "vendor/llama.cpp/ggml",
+					"childIndexes" : 
+					[
+						3
+					],
+					"hasInstallRule" : true,
+					"jsonFile" : "directory-vendor.llama.cpp.ggml-RelWithDebInfo-8980400b0964a664dbc4.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 1,
+					"projectIndex" : 2,
+					"source" : "vendor/llama.cpp/ggml",
+					"targetIndexes" : 
+					[
+						2
+					]
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						1,
+						2
+					],
+					"build" : "vendor/llama.cpp/ggml/src",
+					"childIndexes" : 
+					[
+						4
+					],
+					"hasInstallRule" : true,
+					"jsonFile" : "directory-vendor.llama.cpp.ggml.src-RelWithDebInfo-695d8ba2f64aef24aa07.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 2,
+					"projectIndex" : 2,
+					"source" : "vendor/llama.cpp/ggml/src",
+					"targetIndexes" : 
+					[
+						5,
+						6,
+						7
+					]
+				},
+				{
+					"build" : "vendor/llama.cpp/ggml/src/ggml-cpu",
+					"jsonFile" : "directory-vendor.llama.cpp.ggml.src.ggml-cpu-RelWithDebInfo-cd76a74296e8e0993b70.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 3,
+					"projectIndex" : 2,
+					"source" : "vendor/llama.cpp/ggml/src/ggml-cpu"
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						6
+					],
+					"build" : "vendor/llama.cpp/src",
+					"jsonFile" : "directory-vendor.llama.cpp.src-RelWithDebInfo-118171fb9278b949b562.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 1,
+					"projectIndex" : 1,
+					"source" : "vendor/llama.cpp/src",
+					"targetIndexes" : 
+					[
+						8
+					]
+				},
+				{
+					"build" : "vendor/llama.cpp/vendor",
+					"childIndexes" : 
+					[
+						7,
+						8,
+						9,
+						10,
+						11,
+						12
+					],
+					"jsonFile" : "directory-vendor.llama.cpp.vendor-RelWithDebInfo-3e5822dbc9179d140229.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 1,
+					"projectIndex" : 1,
+					"source" : "vendor/llama.cpp/vendor"
+				},
+				{
+					"build" : "vendor/llama.cpp/vendor/hash",
+					"jsonFile" : "directory-vendor.llama.cpp.vendor.hash-RelWithDebInfo-44b7cc3e8c1b4b992e44.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 6,
+					"projectIndex" : 1,
+					"source" : "vendor/llama.cpp/vendor/hash",
+					"targetIndexes" : 
+					[
+						12
+					]
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						8
+					],
+					"build" : "vendor/llama.cpp/vendor/miniaudio",
+					"jsonFile" : "directory-vendor.llama.cpp.vendor.miniaudio-RelWithDebInfo-45cbbf0c73131381d1dc.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 6,
+					"projectIndex" : 1,
+					"source" : "vendor/llama.cpp/vendor/miniaudio"
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						9
+					],
+					"build" : "vendor/llama.cpp/vendor/nlohmann",
+					"jsonFile" : "directory-vendor.llama.cpp.vendor.nlohmann-RelWithDebInfo-43710d410677ff9de925.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 6,
+					"projectIndex" : 1,
+					"source" : "vendor/llama.cpp/vendor/nlohmann"
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						10
+					],
+					"build" : "vendor/llama.cpp/vendor/sheredom",
+					"jsonFile" : "directory-vendor.llama.cpp.vendor.sheredom-RelWithDebInfo-2e5cad45fab56c59ccc6.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 6,
+					"projectIndex" : 1,
+					"source" : "vendor/llama.cpp/vendor/sheredom"
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						11
+					],
+					"build" : "vendor/llama.cpp/vendor/stb",
+					"jsonFile" : "directory-vendor.llama.cpp.vendor.stb-RelWithDebInfo-1158c38857b9253ac6b2.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 6,
+					"projectIndex" : 1,
+					"source" : "vendor/llama.cpp/vendor/stb"
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						3
+					],
+					"build" : "vendor/llama.cpp/vendor/cpp-httplib",
+					"jsonFile" : "directory-vendor.llama.cpp.vendor.cpp-httplib-RelWithDebInfo-3a9c99360a36039b780a.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 6,
+					"projectIndex" : 1,
+					"source" : "vendor/llama.cpp/vendor/cpp-httplib",
+					"targetIndexes" : 
+					[
+						4
+					]
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						4
+					],
+					"build" : "vendor/llama.cpp/common",
+					"jsonFile" : "directory-vendor.llama.cpp.common-RelWithDebInfo-a20c0aaba3c3d674149e.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 1,
+					"projectIndex" : 1,
+					"source" : "vendor/llama.cpp/common",
+					"targetIndexes" : 
+					[
+						9,
+						10
+					]
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						5
+					],
+					"build" : "vendor/llama.cpp/tools/mtmd",
+					"hasInstallRule" : true,
+					"jsonFile" : "directory-vendor.llama.cpp.tools.mtmd-RelWithDebInfo-1ae75e19d559114be0b1.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.21"
+					},
+					"parentIndex" : 0,
+					"projectIndex" : 0,
+					"source" : "vendor/llama.cpp/tools/mtmd",
+					"targetIndexes" : 
+					[
+						11
+					]
+				}
+			],
+			"name" : "RelWithDebInfo",
+			"projects" : 
+			[
+				{
+					"abstractTargetIndexes" : 
+					[
+						5
+					],
+					"childIndexes" : 
+					[
+						1
+					],
+					"directoryIndexes" : 
+					[
+						0,
+						14
+					],
+					"name" : "llama_cpp",
+					"targetIndexes" : 
+					[
+						0,
+						3,
+						11
+					]
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						0,
+						3,
+						4,
+						6,
+						8,
+						9,
+						10,
+						11
+					],
+					"childIndexes" : 
+					[
+						2
+					],
+					"directoryIndexes" : 
+					[
+						1,
+						5,
+						6,
+						7,
+						8,
+						9,
+						10,
+						11,
+						12,
+						13
+					],
+					"name" : "llama.cpp",
+					"parentIndex" : 0,
+					"targetIndexes" : 
+					[
+						1,
+						4,
+						8,
+						9,
+						10,
+						12
+					]
+				},
+				{
+					"abstractTargetIndexes" : 
+					[
+						1,
+						2,
+						7
+					],
+					"directoryIndexes" : 
+					[
+						2,
+						3,
+						4
+					],
+					"name" : "ggml",
+					"parentIndex" : 1,
+					"targetIndexes" : 
+					[
+						2,
+						5,
+						6,
+						7
+					]
+				}
+			],
+			"targets" : 
+			[
+				{
+					"directoryIndex" : 0,
+					"id" : "ALL_BUILD::@6890427a1f51a3e7e1df",
+					"jsonFile" : "target-ALL_BUILD-RelWithDebInfo-291dce8bed14b815900d.json",
+					"name" : "ALL_BUILD",
+					"projectIndex" : 0
+				},
+				{
+					"directoryIndex" : 1,
+					"id" : "ALL_BUILD::@81b0c84777fd46238cf1",
+					"jsonFile" : "target-ALL_BUILD-RelWithDebInfo-5bcb9dfa3cf9414ccb83.json",
+					"name" : "ALL_BUILD",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 2,
+					"id" : "ALL_BUILD::@72c1b9c3ecbaa5c3e176",
+					"jsonFile" : "target-ALL_BUILD-RelWithDebInfo-e2e93e5298a9e077d878.json",
+					"name" : "ALL_BUILD",
+					"projectIndex" : 2
+				},
+				{
+					"directoryIndex" : 0,
+					"id" : "ZERO_CHECK::@6890427a1f51a3e7e1df",
+					"jsonFile" : "target-ZERO_CHECK-RelWithDebInfo-3c737c5051dfe2a37e90.json",
+					"name" : "ZERO_CHECK",
+					"projectIndex" : 0
+				},
+				{
+					"directoryIndex" : 12,
+					"id" : "cpp-httplib::@00408ecea33f1cac77ef",
+					"jsonFile" : "target-cpp-httplib-RelWithDebInfo-2befaa1cec73cad41236.json",
+					"name" : "cpp-httplib",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 3,
+					"id" : "ggml::@0330b3df5fef7ab8cd13",
+					"jsonFile" : "target-ggml-RelWithDebInfo-abf6d5d2cb1e3e36f58f.json",
+					"name" : "ggml",
+					"projectIndex" : 2
+				},
+				{
+					"directoryIndex" : 3,
+					"id" : "ggml-base::@0330b3df5fef7ab8cd13",
+					"jsonFile" : "target-ggml-base-RelWithDebInfo-572d63120cbe12564154.json",
+					"name" : "ggml-base",
+					"projectIndex" : 2
+				},
+				{
+					"directoryIndex" : 3,
+					"id" : "ggml-cpu::@0330b3df5fef7ab8cd13",
+					"jsonFile" : "target-ggml-cpu-RelWithDebInfo-bbc44a6516b2afd447c2.json",
+					"name" : "ggml-cpu",
+					"projectIndex" : 2
+				},
+				{
+					"directoryIndex" : 5,
+					"id" : "llama::@861f781b9061fea4400e",
+					"jsonFile" : "target-llama-RelWithDebInfo-aabcfe5b09c09fbe1810.json",
+					"name" : "llama",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 13,
+					"id" : "llama-common::@d14b5fb263c3b1bdf3c0",
+					"jsonFile" : "target-llama-common-RelWithDebInfo-fdddfb1a8c38401c04de.json",
+					"name" : "llama-common",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 13,
+					"id" : "llama-common-base::@d14b5fb263c3b1bdf3c0",
+					"jsonFile" : "target-llama-common-base-RelWithDebInfo-39afab3f7913aa2cc0c4.json",
+					"name" : "llama-common-base",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 14,
+					"id" : "mtmd::@492ed0349834f5db3f0f",
+					"jsonFile" : "target-mtmd-RelWithDebInfo-46420420430a142f4c2b.json",
+					"name" : "mtmd",
+					"projectIndex" : 0
+				},
+				{
+					"directoryIndex" : 7,
+					"id" : "vendor-hash::@ac8bc20d8365a4d6f63a",
+					"jsonFile" : "target-vendor-hash-RelWithDebInfo-aa573540946873650408.json",
+					"name" : "vendor-hash",
+					"projectIndex" : 1
+				}
+			]
+		}
+	],
+	"kind" : "codemodel",
+	"paths" : 
+	{
+		"build" : "C:/Users/ccrg6/Desktop/Serenities/Environment M/build",
+		"source" : "C:/Users/ccrg6/Desktop/Serenities/Environment M/llama-cpp-python-src/llama-cpp-python-src"
+	},
+	"version" : 
+	{
+		"major" : 2,
+		"minor" : 11
+	}
+}
