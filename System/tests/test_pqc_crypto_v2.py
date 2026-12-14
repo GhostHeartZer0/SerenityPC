@@ -19,6 +19,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import zlib
 
 from cryptography.hazmat.primitives.asymmetric.mlkem import MLKEM768PrivateKey
@@ -371,6 +372,44 @@ class TestVaultAndCourierPQCMigration(unittest.TestCase):
             texts = [g["insight"] for g in grounding]
             self.assertIn("Distilled secret worldview anchor", texts)
             self.assertIn("Legacy plaintext insight row", texts)
+
+    def test_codeql_remediation_pbkdf2_cache_and_env_fail_closed(self):
+        # 1. PBKDF2 cache key without fast-hashing passphrase
+        salt_a = b"0123456789abcdef"
+        salt_b = b"fedcba9876543210"
+        k1 = SerenityMailCrypto.derive_passphrase_key("cache-pass-1", salt_a)
+        k2 = SerenityMailCrypto.derive_passphrase_key("cache-pass-1", salt_a)
+        k3 = SerenityMailCrypto.derive_passphrase_key("cache-pass-2", salt_a)
+        k4 = SerenityMailCrypto.derive_passphrase_key("cache-pass-1", salt_b)
+        self.assertEqual(len(k1), 32)
+        self.assertEqual(k1, k2)
+        self.assertNotEqual(k1, k3)
+        self.assertNotEqual(k1, k4)
+
+        # 2. VaultManager.sync_env_storage_key must fail closed when PQC v2 is unavailable or sealing raises
+        with tempfile.TemporaryDirectory() as tmp:
+            env_path = os.path.join(tmp, ".env")
+            sys_dir = os.path.join(tmp, "System")
+            os.makedirs(sys_dir, exist_ok=True)
+
+            with patch("System.vault_manager.PQC_V2_AVAILABLE", False):
+                self.assertFalse(VaultManager.sync_env_storage_key("raw-secret", env_path=env_path, state_dir=sys_dir))
+            self.assertFalse(os.path.exists(env_path))
+
+            with patch("System.vault_manager.secret_v2_encrypt", side_effect=RuntimeError("seal boom")):
+                self.assertFalse(VaultManager.sync_env_storage_key("raw-secret", env_path=env_path, state_dir=sys_dir))
+            self.assertFalse(os.path.exists(env_path))
+
+            # Already-sealed pqc_v2: value is validated and re-sealed cleanly
+            self.assertTrue(VaultManager.sync_env_storage_key("raw-secret", env_path=env_path, state_dir=sys_dir))
+            with open(env_path, "r", encoding="utf-8") as fp:
+                first_line = fp.read().strip()
+            sealed_token = first_line.split("=", 1)[1]
+            self.assertTrue(sealed_token.startswith(SECRET_V2_PREFIX))
+
+            self.assertTrue(VaultManager.sync_env_storage_key(sealed_token, env_path=env_path, state_dir=sys_dir))
+            vm = VaultManager(history_dir=os.path.join(tmp, "History"), state_dir=sys_dir)
+            self.assertEqual(vm.get_env_storage_key(env_path=env_path), "raw-secret")
 
 
 if __name__ == "__main__":
