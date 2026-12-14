@@ -71,6 +71,7 @@ System/subagents.json
 System/.pyre_configuration
 *.p2p.bak
 *.bak
+*.dpapi
 backups/
 trim_pending_queue*
 trim_oversight_state.json
@@ -128,5 +129,17 @@ test files/
 Tools/purge_desktop_ini.py
 Tools/pre_commit_secret_check.py
 !TODO.txt
-
-*.dpapi
+#=============
+# Plans, ledgers & provenance documents (non-critical, locally-authored)
+# Added 2026-12-08 — see signal_ledger.md §D9 / cleanup F6
+#=============
+System/signal_ledger.md
+System/shared_signal_register.md
+System/shared_signal_register.md.archived
+System/shared_signal_register - Copy.md
+System/_register_watch.log
+System/_watch_register.ps1
+System/_apply_harness_landing.py
+System/_apply_harness_landing_rest.py
+System/_apply_main_edits.py
+System/_apply_swarm_contract.py

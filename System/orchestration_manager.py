@@ -108,10 +108,10 @@ class _SubagentThoughtDemux:
         re.IGNORECASE,
     )
 
-    def __init__(self, emit_fn):
+    def __init__(self, emit_fn, start_in_thought: bool = False):
         self._emit = emit_fn
         self._buf = ""
-        self._in_thought = False
+        self._in_thought = bool(start_in_thought)
         self._thought_emitted_notice = False
         self._visible_emitted = 0
         self.emitted_any = False
@@ -803,7 +803,13 @@ class OrchestrationManager:
             {"role": "user", "content": user_content},
         ]
 
-        demux = _SubagentThoughtDemux(lambda chunk: emit_dropdown(sub_id, "stream", subagent_level, chunk=chunk))
+        _q4_think = bool(
+            self.app
+            and hasattr(self.app, "_is_qwen4_model")
+            and self.app._is_qwen4_model(getattr(self.app, "model", None), getattr(self.app, "model_path", ""))
+            and bool((sub_params.get("chat_template_kwargs") or {}).get("enable_thinking", True))
+        )
+        demux = _SubagentThoughtDemux(lambda chunk: emit_dropdown(sub_id, "stream", subagent_level, chunk=chunk), start_in_thought=_q4_think)
         raw_out = ""
 
         if self.app and hasattr(self.app, "_run_blocking_inference"):
