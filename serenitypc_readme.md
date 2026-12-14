@@ -124,7 +124,7 @@ SerenityPC/
 ### Step 1: Automated Installation
 Run the self-correcting installer from your SerenityPC root directory. It automatically creates an isolated `.venv`, isolates your latest CUDA + MSVC `vcvarsall.bat x64` environment, strips conflicting MinGW paths, and compiles `llama-cpp-python` across 4 fallback passes (Portable Multi-Arch → Native `sm_XX` → Generic CUDA → Pre-compiled Wheel):
 ```bash
-python SETUPfile.py
+python setup.py --yes   (or simply run run.bat)
 ```
 *(Advanced developers can run `python setup.py` for interactive 6-option menu control over local `llama-cpp-python-src` C++ kernel builds and DLL synchronization).*
 
