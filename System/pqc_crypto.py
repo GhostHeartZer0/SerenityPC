@@ -18,9 +18,11 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import struct
 import sys
+import threading
 import time
 import zlib
 from dataclasses import dataclass
@@ -74,6 +76,25 @@ CTX_ARTIFACT = "SERENITY-SIG-V2-ARTIFACT"
 
 KEM_DOMAIN_ENVELOPE = b"SERENITY-PQC-V2-KEM-ENVELOPE"
 
+CHANNEL_S2S = "s2s"
+CHANNEL_U2U = "u2u"
+CTX_ENVELOPE_S2S = "SERENITY-SIG-V2-ENVELOPE-S2S"
+CTX_ENVELOPE_U2U = "SERENITY-SIG-V2-ENVELOPE-U2U"
+KEM_DOMAIN_S2S = b"SERENITY-PQC-V2-KEM-S2S"
+KEM_DOMAIN_U2U = b"SERENITY-PQC-V2-KEM-U2U"
+CTX_AUTH_S2S = "SERENITY-SIG-V2-AUTH-S2S"
+CTX_AUTH_U2U = "SERENITY-SIG-V2-AUTH-U2U"
+
+
+def channel_crypto_domains(channel: str) -> Tuple[str, bytes, str]:
+    """Returns (sig_envelope_ctx, kem_domain, sig_auth_ctx) for 's2s' or 'u2u'."""
+    ch = str(channel or "").strip().lower()
+    if ch == CHANNEL_S2S:
+        return (CTX_ENVELOPE_S2S, KEM_DOMAIN_S2S, CTX_AUTH_S2S)
+    if ch == CHANNEL_U2U:
+        return (CTX_ENVELOPE_U2U, KEM_DOMAIN_U2U, CTX_AUTH_U2U)
+    raise ValueError(f"Unknown P2P channel: {channel!r}")
+
 ARGON2ID_DESKTOP: Tuple[int, int, int] = (65536, 3, 4)
 ARGON2ID_MOBILE: Tuple[int, int, int] = (32768, 3, 2)
 ARGON2ID_MIN_M_KIB = 19456
@@ -106,9 +127,14 @@ def b64u_encode(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).decode("ascii").rstrip("=")
 
 
+_B64U_RE = re.compile(r"^[A-Za-z0-9_-]*={0,2}$")
+
+
 def b64u_decode(text: str) -> bytes:
-    """RFC 4648 URL-safe base64 decode accepting optional '=' padding."""
+    """RFC 4648 URL-safe base64 decode accepting optional '=' padding and rejecting invalid chars."""
     clean = str(text).strip()
+    if not _B64U_RE.fullmatch(clean):
+        raise ValueError("Invalid URL-safe base64 characters.")
     pad = (-len(clean)) % 4
     return base64.urlsafe_b64decode(clean + ("=" * pad))
 
@@ -269,6 +295,26 @@ class IdentityPrivateV2:
             sig_mldsa65_seed=raw[off3:],
         )
 
+    @classmethod
+    def derive_from_master_seed(cls, master_seed: bytes, channel: str) -> "IdentityPrivateV2":
+        """Deterministically derives a channel-scoped IdentityPrivateV2 from a >=32-byte master seed."""
+        if not isinstance(master_seed, (bytes, bytearray)) or len(master_seed) < 32:
+            raise ValueError("master_seed must be at least 32 bytes.")
+        ch = str(channel or "").strip().lower()
+        channel_crypto_domains(ch)
+        okm = HKDF(
+            algorithm=hashes.SHA256(),
+            length=IDENTITY_PRIV_V2_LEN,
+            salt=None,
+            info=b"SERENITY-DUAL-ID-V2\x00" + ch.encode("ascii"),
+        ).derive(bytes(master_seed))
+        return cls(
+            kem_x25519_sk=okm[0:32],
+            kem_mlkem768_seed=okm[32:96],
+            sig_ed25519_sk=okm[96:128],
+            sig_mldsa65_seed=okm[128:160],
+        )
+
     def public_identity(self) -> IdentityPublicV2:
         x_pk = X25519PrivateKey.from_private_bytes(self.kem_x25519_sk).public_key().public_bytes(
             encoding=serialization.Encoding.Raw,
@@ -286,6 +332,38 @@ class IdentityPrivateV2:
             sig_ed25519_pk=ed_pk,
             sig_mldsa65_pk=mldsa_pk,
         )
+
+
+@dataclass(frozen=True)
+class DualIdentityV2:
+    """Master-seed-derived dual PQC identities for S2S (agent-to-agent) and U2U (user-to-user)."""
+
+    master_seed: bytes
+    s2s: IdentityPrivateV2
+    u2u: IdentityPrivateV2
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.master_seed, (bytes, bytearray)) or len(self.master_seed) < 32:
+            raise ValueError("DualIdentityV2 master_seed must be at least 32 bytes.")
+
+    @classmethod
+    def generate(cls) -> "DualIdentityV2":
+        return cls.from_master_seed(secrets.token_bytes(32))
+
+    @classmethod
+    def from_master_seed(cls, master_seed: bytes) -> "DualIdentityV2":
+        seed = bytes(master_seed)
+        return cls(
+            master_seed=seed,
+            s2s=IdentityPrivateV2.derive_from_master_seed(seed, CHANNEL_S2S),
+            u2u=IdentityPrivateV2.derive_from_master_seed(seed, CHANNEL_U2U),
+        )
+
+    def s2s_public(self) -> IdentityPublicV2:
+        return self.s2s.public_identity()
+
+    def u2u_public(self) -> IdentityPublicV2:
+        return self.u2u.public_identity()
 
 
 # ==============================================================================
@@ -584,11 +662,12 @@ def smp_v2_encrypt_kem(
     rcpt_pub: IdentityPublicV2,
     salt: Optional[bytes] = None,
     nonce: Optional[bytes] = None,
+    kem_domain: bytes = KEM_DOMAIN_ENVELOPE,
 ) -> str:
     """Encrypts payload into SERENITY_SMP_V2 mode 0x12 (Hybrid X25519+ML-KEM-768)."""
     s = salt if salt is not None else os.urandom(SALT_SIZE)
     iv = nonce if nonce is not None else os.urandom(NONCE_SIZE)
-    kem_ct, aead_key = hybrid_kem_encapsulate(rcpt_pub, s, domain_label=KEM_DOMAIN_ENVELOPE)
+    kem_ct, aead_key = hybrid_kem_encapsulate(rcpt_pub, s, domain_label=kem_domain)
     header = SMP_V2_MAGIC + bytes([SMP_V2_MODE_HYBRID_KEM]) + kem_ct + s
     compressed = _serialize_smp_payload(payload_obj)
     ct = AESGCM(aead_key).encrypt(iv, compressed, header)
@@ -599,6 +678,7 @@ def smp_v2_decrypt(
     encoded_b64u: str,
     passphrase: Optional[str] = None,
     own_priv: Optional[IdentityPrivateV2] = None,
+    kem_domain: bytes = KEM_DOMAIN_ENVELOPE,
 ) -> Dict[str, Any]:
     """Decrypts a SERENITY_SMP_V2 (0x11 or 0x12) packet and returns the parsed JSON dict."""
     raw = b64u_decode(encoded_b64u)
@@ -627,13 +707,17 @@ def smp_v2_decrypt(
         aad = raw[:hdr_len]
         iv = raw[hdr_len : hdr_len + NONCE_SIZE]
         ct = raw[hdr_len + NONCE_SIZE :]
-        key = hybrid_kem_decapsulate(kem_ct, own_priv, salt, domain_label=KEM_DOMAIN_ENVELOPE)
+        key = hybrid_kem_decapsulate(kem_ct, own_priv, salt, domain_label=kem_domain)
     else:
         raise ValueError(f"Unsupported SERENITY_SMP_V2 mode: 0x{mode:02x}")
 
     compressed = AESGCM(key).decrypt(iv, ct, aad)
     json_bytes = _safe_zlib_decompress(compressed)
     return json.loads(json_bytes.decode("utf-8"))
+
+
+smp_v2_seal_hybrid = smp_v2_encrypt_kem
+smp_v2_open_hybrid = smp_v2_decrypt
 
 
 # ==============================================================================
@@ -693,6 +777,7 @@ def json_v2_open(
     envelope: Dict[str, Any],
     own_priv: IdentityPrivateV2,
     sender_pub: IdentityPublicV2,
+    expected_ctx: Optional[str] = None,
 ) -> bytes:
     if envelope.get("v") != 2:
         raise ValueError("Unsupported SERENITY_JSON_V2 version.")
@@ -709,6 +794,8 @@ def json_v2_open(
     if sig.get("kid") != sender_pub.fingerprint():
         raise PermissionError("SERENITY_JSON_V2 sender kid mismatch.")
     sig_ctx = str(sig.get("ctx", ""))
+    if not sig_ctx or (expected_ctx is not None and sig_ctx != expected_ctx):
+        raise ValueError("SERENITY_JSON_V2 signature context mismatch.")
     sig_val = b64u_decode(sig["val"])
     env_no_sig = {k: v for k, v in envelope.items() if k != "sig"}
     if not hybrid_verify(sender_pub, sig_ctx, canonical_json(env_no_sig), sig_val):
@@ -1024,17 +1111,23 @@ def sign_http_request_v2(
     body: bytes = b"",
     timestamp: Optional[int] = None,
     nonce: Optional[str] = None,
+    ctx: str = CTX_AUTH,
 ) -> Dict[str, str]:
     ts = int(time.time()) if timestamp is None else int(timestamp)
     nc = nonce if nonce is not None else secrets.token_hex(16)
     payload = build_auth_v2_signing_payload(method, path, ts, nc, body)
-    sig_v2 = hybrid_sign(priv, CTX_AUTH, payload)
+    sig_v2 = hybrid_sign(priv, ctx, payload)
     return {
         "X-PQC-Sig-V2": b64u_encode(sig_v2),
         "X-PQC-Key-ID": priv.public_identity().fingerprint(),
         "X-PQC-Timestamp": str(ts),
         "X-PQC-Nonce": nc,
     }
+
+
+_HTTP_NONCE_LOCK = threading.Lock()
+_HTTP_NONCE_CACHE: Dict[Tuple[str, str], float] = {}
+_HTTP_NONCE_MAX = 4096
 
 
 def verify_http_request_v2(
@@ -1045,6 +1138,8 @@ def verify_http_request_v2(
     body: bytes = b"",
     max_skew_sec: int = 30,
     now_ts: Optional[int] = None,
+    check_replay: bool = True,
+    ctx: str = CTX_AUTH,
 ) -> bool:
     norm = {str(k).lower(): str(v) for k, v in headers.items()}
     sig_b64 = norm.get("x-pqc-sig-v2", "")
@@ -1062,6 +1157,20 @@ def verify_http_request_v2(
             return False
         payload = build_auth_v2_signing_payload(method, path, ts, nonce, body)
         sig_v2 = b64u_decode(sig_b64)
-        return hybrid_verify(pub, CTX_AUTH, payload, sig_v2)
+        if not hybrid_verify(pub, ctx, payload, sig_v2):
+            return False
+        if check_replay:
+            cache_key = (key_id, nonce)
+            with _HTTP_NONCE_LOCK:
+                expired = [k for k, exp in _HTTP_NONCE_CACHE.items() if exp <= cur]
+                for k in expired:
+                    _HTTP_NONCE_CACHE.pop(k, None)
+                if cache_key in _HTTP_NONCE_CACHE:
+                    return False
+                if len(_HTTP_NONCE_CACHE) >= _HTTP_NONCE_MAX:
+                    oldest_key = min(_HTTP_NONCE_CACHE, key=_HTTP_NONCE_CACHE.get)
+                    _HTTP_NONCE_CACHE.pop(oldest_key, None)
+                _HTTP_NONCE_CACHE[cache_key] = float(cur + max(1, max_skew_sec))
+        return True
     except Exception:
         return False

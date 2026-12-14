@@ -5,12 +5,14 @@ __pycache__/
 *.py[cod]
 *$py.class
 .cache/
+.pytest_cache/
 .tmp/
 tmp/
 .venv/
 env/
 venv/
 ENV/
+MagicMock/
 
 # ==============================================================================
 # PyInstaller & Build Outputs
@@ -40,15 +42,19 @@ ehthumbs.db
 .DS_Store
 
 # ==============================================================================
-# App Runtime Logs, History, & User Artifacts
+# App Runtime Logs, History, Board, & User Artifacts
 # ==============================================================================
 Logs/
 System/Logs/
 Live/Logs/
 History/
 Users/
+Board/
 crash_*.txt
 *.log
+*.history.encz
+*.history.jsonz
+*.smp
 .cuda_cache/
 unsloth_compiled_cache/
 Media/Generated/
@@ -56,8 +62,13 @@ Media/Generated/
 # ==============================================================================
 # Local Configs, Secrets & State
 # ==============================================================================
+.env
 *.env
 *.env.example
+*.pem
+*.key
+*.pfx
+*.p12
 *.db
 *.sqlite
 *.sqlite3
@@ -69,8 +80,10 @@ System/rlhf_logs.json
 System/dmn_backbone.json
 System/subagents.json
 System/.pyre_configuration
+*.encz
 *.p2p.bak
 *.bak
+*.bak_*
 *.dpapi
 backups/
 trim_pending_queue*
@@ -80,7 +93,8 @@ level_customizations*
 # ==============================================================================
 # Heavy Model Weights & External Binaries
 # ==============================================================================
-Models/
+Models/*
+!Models/For More Models....txt
 *.gguf
 *.safetensors
 *.bin
@@ -96,11 +110,15 @@ Models/
 *.tgz
 *.rar
 
+# ==============================================================================
 # Source / External Repos
+# ==============================================================================
 /llama.cpp
 /llama-diffusion-src
 /llama-b9592
 /llama-cpp-python-src
+/SerenityDev
+/Training Station
 /Mystic_light_SDK_1.0.0.08
 /Live/t5gemma-2-4b-4b
 /Live/t5gemma-2-1b-1b
@@ -112,7 +130,7 @@ Models/
 benchmark_reports/
 debate_reports/
 benchmarks/wringer/old/
-wringer_highscores.json
+wringer_highscores*.json
 *.gguf_report.md
 gemma4_param_notes.md
 test01rough.md
@@ -121,18 +139,19 @@ scratch/
 /Deep Cook Latest.txt
 /Notepad.txt
 /removedcode.txt
-/TODO.txt
 /.agents
 Misc/
 test files/
 /temp_zip
 Tools/purge_desktop_ini.py
-Tools/pre_commit_secret_check.py
-!TODO.txt
-#=============
-# Plans, ledgers & provenance documents (non-critical, locally-authored)
-# Added 2026-12-08 — see signal_ledger.md §D9 / cleanup F6
-#=============
+System/tests/test_stop_out.txt
+System/tests/test_history_out.txt
+
+# ==============================================================================
+# Plans, Ledgers, Handoffs & Provenance Documents (non-critical, locally-authored)
+# ==============================================================================
+System/PATCH_MANIFEST.json
+System/prime_handoff*.md
 System/signal_ledger.md
 System/shared_signal_register.md
 System/shared_signal_register.md.archived

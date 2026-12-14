@@ -419,6 +419,61 @@ Line 2: Subagent dropdowns streaming cleanly."""
                 sys._MEIPASS = orig_meipass
             sys.executable = orig_exe
 
+    def test_7_security_tofu_auth_bypass_replay_and_delete(self):
+        """Verifies TOFU overwrite protection, sender auth bypass prevention, replay rejection, and delete helpers."""
+        node_a_dir = os.path.join(self.tmp_dir, "node_a")
+        node_b_dir = os.path.join(self.tmp_dir, "node_b")
+        os.makedirs(node_a_dir, exist_ok=True)
+        os.makedirs(node_b_dir, exist_ok=True)
+        app_a = MockSerenityApp(node_a_dir, MockVaultManager(age_hours=100.0))
+        app_b = MockSerenityApp(node_b_dir, MockVaultManager(age_hours=100.0))
+        reg_a = GemmaToolRegistry(app_a)
+        reg_b = GemmaToolRegistry(app_b)
+
+        inv_a = json.loads(reg_a.execute("pair_serenity_peer", {"action": "generate_invite"}))["invite_code"]
+        peer_a = reg_b.courier.mailbox.register_peer_from_invite(inv_a)
+
+        # 1. TOFU: another key claiming same peer_id must be rejected
+        with self.assertRaises(ValueError):
+            reg_b.courier.mailbox.register_peer(
+                peer_id=peer_a["peer_id"],
+                display_name="Impostor",
+                fp_v2="0" * 64,
+                ed25519_public_hex="1" * 64,
+            )
+
+        # 2. Sender auth bypass: trusted peer row lacking PQC keys cannot fall back to envelope.sender keys
+        attacker_keys = SerenityMailCrypto.generate_identity_keypair()
+        reg_b.courier.mailbox.register_peer(
+            peer_id="legacy_no_pqc",
+            display_name="LegacyPeer",
+            shared_passphrase="shared-pass-xyz",
+        )
+        spoof_env = InterSerenityEnvelope(
+            type=PacketType.PEER_MAIL.value,
+            sender={
+                "peer_id": "legacy_no_pqc",
+                "name": "LegacyPeer",
+                "x25519_pub": attacker_keys["x25519_public_hex"],
+                "ed25519_pub": attacker_keys["ed25519_public_hex"],
+                "kem_mlkem768_public_b64u": attacker_keys["kem_mlkem768_public_b64u"],
+                "sig_mldsa65_public_b64u": attacker_keys["sig_mldsa65_public_b64u"],
+            },
+            recipient={"peer_id": reg_b.courier.mailbox.identity["peer_id"], "target_lvl": 2},
+            payload={"subject": "Spoof", "body": "Normal message"},
+        )
+        SerenityMailCrypto.sign_envelope(spoof_env, attacker_keys)
+        spoof_smp = SerenityMailCrypto.encrypt_smp(spoof_env, passphrase="shared-pass-xyz")
+        res_spoof = reg_b.courier.receive_smp_packet(spoof_smp, sender_hint="legacy_no_pqc")
+        self.assertEqual(res_spoof["status"], "quarantined")
+        self.assertIn("unverified_sender_signature", res_spoof["hold_reason"])
+
+        # 3. Replay & delete helpers
+        res_dup = reg_b.courier.receive_smp_packet(spoof_smp, sender_hint="legacy_no_pqc")
+        self.assertEqual(res_dup["status"], "duplicate")
+        self.assertTrue(reg_b.courier.mailbox.delete_quarantine_item(res_spoof["quarantine_id"]))
+        self.assertTrue(reg_b.courier.mailbox.delete_peer("legacy_no_pqc"))
+
 
 if __name__ == "__main__":
     unittest.main()
