@@ -33,6 +33,9 @@ from System.pqc_crypto import (
     ENCZ_V2_MAGIC,
     IdentityPrivateV2,
     IdentityPublicV2,
+    PQC_V2_KDF_ARGON2ID,
+    PQC_V2_KDF_OS_HKDF,
+    PQC_V2_PREFIX,
     SECRET_V2_PREFIX,
     SMP_V2_MAGIC,
     b64u_decode,
@@ -401,11 +404,15 @@ class TestVaultAndCourierPQCMigration(unittest.TestCase):
             self.assertFalse(os.path.exists(env_path))
 
             # Already-sealed pqc_v2: value is validated and re-sealed cleanly
+            self.assertEqual(PQC_V2_PREFIX, "pqc_v2:")
+            self.assertEqual(SECRET_V2_PREFIX, PQC_V2_PREFIX)
+            self.assertEqual(PQC_V2_KDF_ARGON2ID, 0x01)
+            self.assertEqual(PQC_V2_KDF_OS_HKDF, 0x02)
             self.assertTrue(VaultManager.sync_env_storage_key("raw-secret", env_path=env_path, state_dir=sys_dir))
             with open(env_path, "r", encoding="utf-8") as fp:
                 first_line = fp.read().strip()
             sealed_token = first_line.split("=", 1)[1]
-            self.assertTrue(sealed_token.startswith(SECRET_V2_PREFIX))
+            self.assertTrue(sealed_token.startswith(PQC_V2_PREFIX))
 
             self.assertTrue(VaultManager.sync_env_storage_key(sealed_token, env_path=env_path, state_dir=sys_dir))
             vm = VaultManager(history_dir=os.path.join(tmp, "History"), state_dir=sys_dir)
