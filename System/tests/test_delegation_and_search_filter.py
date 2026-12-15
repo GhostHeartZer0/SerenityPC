@@ -87,7 +87,7 @@ class TestDelegationAndSearchFilter(unittest.TestCase):
             messages.append(self.app.process_queue.get())
 
         statuses = [m.get("status") for m in messages]
-        self.assertIn("tool_log_update", statuses)
+        self.assertIn("subagent_log_update", statuses)
         self.assertIn("agentic_stream", statuses)
 
         # Ensure no direct streaming to chat output occurred from subagent chain

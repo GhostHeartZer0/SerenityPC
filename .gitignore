@@ -45,6 +45,7 @@ ehthumbs.db
 # App Runtime Logs, History, Board, & User Artifacts
 # ==============================================================================
 Logs/
+EDITLOG/
 System/Logs/
 Live/Logs/
 History/

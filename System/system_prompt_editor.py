@@ -472,7 +472,7 @@ def inject_system_prompt_editor(
         }
         if cat_k == "subagents":
             try:
-                entry["max_tokens"] = max(128, min(16384, int(sa_max_tok_var.get())))
+                entry["max_tokens"] = max(128, min(65536, int(sa_max_tok_var.get())))
             except Exception:
                 entry["max_tokens"] = 1024
             try:

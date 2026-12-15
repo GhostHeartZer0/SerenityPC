@@ -5,9 +5,7 @@
     "<|end_of_turn|>",
     "<eos>",
     "<|im_end|>",
-    "<|eot_id|>",
-    "You:",
-    "Serenity:"
+    "<|eot_id|>"
   ],
   "temperature": 0.8,
   "min_p": 0.05,

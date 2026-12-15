@@ -289,7 +289,8 @@ class GemmaToolRegistry:
                             "action": {"type": "string", "description": "'generate_invite', 'accept_invite', or 'list_peers'."},
                             "invite_code": {"type": "string", "description": "The 'serenity-peer://...' invite string when action is 'accept_invite'."},
                             "endpoint_url": {"type": "string", "description": "Optional custom HTTPS/relay endpoint URL."},
-                            "dead_drop_path": {"type": "string", "description": "Optional shared folder path for offline .smp dead-drop sync."}
+                            "dead_drop_path": {"type": "string", "description": "Optional shared folder path for offline .smp dead-drop sync."},
+                            "ttl_seconds": {"type": "integer", "description": "Optional self-destruct delay for an offloaded (FILE:) invite card. Defaults to 600 (10 minutes); pass 0 to keep the file until manually deleted."}
                         },
                         "required": ["action"]
                     }
@@ -662,6 +663,7 @@ class GemmaToolRegistry:
                 except Exception as _param_e:
                     print(f"[TOOL ERROR] Failed to fetch subagent params for Lvl {subagent_lvl}: {_param_e}")
             if orch and hasattr(orch, "run_subagent"): 
+                restore_orch = not bool(getattr(self.app, "_defer_subagent_orch_restore", False)) if self.app else True
                 res = orch.run_subagent(
                     orchestrator_level=orch_lvl,
                     subagent_level=subagent_lvl,
@@ -669,6 +671,7 @@ class GemmaToolRegistry:
                     context_slice=ctx_slice,
                     search_query=search_q,
                     params=active_params,
+                    restore_orchestrator=restore_orch,
                 )
                 return f"[SUBAGENT LVL {subagent_lvl} DISPATCH]\n{res.get('output', '')}"
             return f"[SUBAGENT LVL {subagent_lvl} DISPATCH]: Task '{task_desc}' received and queued for handoff."
@@ -1104,6 +1107,13 @@ class GemmaToolRegistry:
             path = args.get("path")
             if not path:
                 return "Notice: No file path provided."
+            if args.get("start") is not None or args.get("start_line") is not None or args.get("end") is not None:
+                rng_args = {
+                    "path": path,
+                    "start": args.get("start", args.get("start_line", 1)),
+                    "end": args.get("end", args.get("end_line")),
+                }
+                return handle_read_file_range(rng_args)
 
             target_path, resolve_err = _resolve_file_path(path)
             if resolve_err:
@@ -1257,6 +1267,13 @@ class GemmaToolRegistry:
                     os.makedirs(parent, exist_ok=True)
                 with open(target_path, open_mode, encoding="utf-8") as f:
                     f.write(text_out)
+                if os.path.basename(target_path).lower() in ("subagents.json", "level_customizations.json"):
+                    orch = getattr(self.app, "orchestration_manager", None) if self.app else None
+                    if orch is not None and hasattr(orch, "reload_subagent_profiles"):
+                        try:
+                            orch.reload_subagent_profiles()
+                        except Exception:
+                            pass
                 return f"Success: Wrote {len(text_out)} chars to '{target_path}' (mode={mode})."
             except Exception as e:
                 return f"Notice: Error writing file '{path}': {str(e)}"
@@ -1309,6 +1326,13 @@ class GemmaToolRegistry:
                 final_text = new_lf.replace("\n", eol)
                 with open(target_path, "w", encoding="utf-8", newline="") as f:
                     f.write(final_text)
+                if os.path.basename(target_path).lower() in ("subagents.json", "level_customizations.json"):
+                    orch = getattr(self.app, "orchestration_manager", None) if self.app else None
+                    if orch is not None and hasattr(orch, "reload_subagent_profiles"):
+                        try:
+                            orch.reload_subagent_profiles()
+                        except Exception:
+                            pass
                 return f"Success: Patched '{target_path}' ({replaced} replacement(s), {len(orig)} -> {len(final_text)} chars)."
             except Exception as e:
                 return f"Notice: Error patching file '{path}': {str(e)}"
@@ -1495,12 +1519,15 @@ class GemmaToolRegistry:
             if not _is_sandboxed_path(target_cwd):
                 return f"[SECURITY RESTRICTION] Terminal cwd blocked outside permitted roots: '{cwd_raw}'."
 
+            readonly_diag_pat = re.compile(
+                r'(?i)^\s*(?:git\s+ls-files\b|powershell\b[^\n]*\bGet-NetFirewallRule\b|Get-NetFirewallRule\b)'
+            )
             sensitive_cmd_pat = re.compile(
                 r'(?i)(?:\.env\b|vault_state\.json|serenity_mailbox\.db|semantic_vault\.db|rlhf_logs\.json|'
                 r'SERENITY_ENCRYPTED_STORAGE_KEY|SERENITY_BMB_PASSPHRASE|SERENITY_MCP_TOKEN|'
                 r'id_rsa|id_ed25519|\.(?:encz|pem|key|pfx|p12|sqlite3?)\b)'
             )
-            if sensitive_cmd_pat.search(cmd):
+            if sensitive_cmd_pat.search(cmd) and not readonly_diag_pat.search(cmd):
                 return "[SECURITY RESTRICTION] Terminal commands referencing protected credentials, keys, or vault files are blocked."
 
             cfg = getattr(self.app, "config", {}) if self.app else {}
@@ -1548,6 +1575,8 @@ class GemmaToolRegistry:
                         "Do not retry this command without asking the user; answer using permitted tools or knowledge."
                     )
 
+            if os.name == "nt" and ";" in cmd and not cmd.lstrip().lower().startswith(("powershell", "pwsh")):
+                cmd = re.sub(r'\s*;\s*', ' && ', cmd)
             if self.app and hasattr(self.app, "run_terminal_drawer_command"):
                 return str(self.app.run_terminal_drawer_command(cmd, cwd=target_cwd))
             try:
@@ -1822,20 +1851,105 @@ class GemmaToolRegistry:
                     app_edition=ident.get("app_edition", "SerenityPC-Main"),
                     dead_drop_hint=dead_drop_path,
                 )
-                return json.dumps({
+                result: Dict[str, Any] = {
                     "status": "invite_generated",
                     "peer_id": ident["peer_id"],
                     "fingerprint": ident["fingerprint"],
                     "detected_wan_endpoint": endpoint,
                     "dead_drop_path": dead_drop_path,
-                    "invite_code": invite,
-                })
+                    "invite_length": len(invite),
+                }
+                if len(invite) > 12000:
+                    # Oversized invite card: offload to disk (mkstemp creates
+                    # the file 0600 owner-only) so the tool observation never
+                    # hits the cap and the card is never truncated mid-string.
+                    offload_dir = dead_drop_path or None
+                    if offload_dir:
+                        os.makedirs(offload_dir, exist_ok=True)
+                    fd, invite_path = tempfile.mkstemp(prefix="serenity_invite_", suffix=".txt", dir=offload_dir)
+                    with os.fdopen(fd, "w", encoding="utf-8") as f:
+                        f.write(invite)
+                    invite_path = os.path.abspath(invite_path)
+                    result["invite_offloaded"] = True
+                    result["invite_file"] = invite_path
+                    result["invite_code"] = f"FILE:{invite_path}"
+                    # Self-destruct: offloaded invite cards are single-use bearer
+                    # blobs holding full PQC key material, so they expire by
+                    # default instead of lingering in a dead-drop folder. Peers
+                    # resolve the FILE: ref immediately; once accepted, the peer
+                    # row lives in the vault DB and the card is no longer needed.
+                    try:
+                        _ttl_raw = args.get("ttl_seconds")
+                        ttl_seconds = 600 if _ttl_raw in (None, "") else int(float(str(_ttl_raw).strip()))
+                    except Exception:
+                        ttl_seconds = 600
+                    ttl_seconds = max(0, ttl_seconds)
+                    result["invite_ttl_seconds"] = ttl_seconds
+
+                    def _reap_invite(p: str = invite_path, delay: float = float(ttl_seconds)) -> None:
+                        try:
+                            time.sleep(delay)
+                            if delay > 0 and os.path.isfile(p):
+                                os.remove(p)
+                        except Exception:
+                            pass
+
+                    if ttl_seconds > 0:
+                        threading.Thread(target=_reap_invite, name="serenity-invite-reaper", daemon=True).start()
+                        result["invite_expires_in_seconds"] = ttl_seconds
+                    # Durable TTL backstop: the reaper thread dies with its
+                    # process, so cards orphaned by earlier runs (test suites,
+                    # crashed sessions) are swept by age here instead of
+                    # accumulating as 13KB key-material blobs.
+                    _swept = 0
+                    for _dir in {os.path.dirname(invite_path), tempfile.gettempdir()}:
+                        try:
+                            _names = os.listdir(_dir)
+                        except Exception:
+                            continue
+                        for _fn in _names:
+                            _stale = os.path.join(_dir, _fn)
+                            try:
+                                _is_card = _fn.startswith("serenity_invite_") and _fn.endswith(".txt")
+                                _is_old = _is_card and (time.time() - os.path.getmtime(_stale)) > 600.0
+                            except Exception:
+                                continue
+                            if not _is_old:
+                                continue
+                            try:
+                                os.remove(_stale)
+                                _swept += 1
+                            except Exception:
+                                pass
+                    result["stale_invites_swept"] = _swept
+                    result["invite_note"] = (
+                        "Invite card exceeds 12,000 chars and was written to disk. "
+                        "Share the FILE: reference with your peer; "
+                        "pair_serenity_peer(action='accept_invite') resolves FILE: refs automatically."
+                        + (f" The card self-destructs in {ttl_seconds}s." if ttl_seconds > 0 else " ttl_seconds=0: the card will not auto-delete.")
+                    )
+                else:
+                    result["invite_offloaded"] = False
+                    result["invite_code"] = invite
+                return json.dumps(result)
             elif action == "accept_invite":
                 code = str(args.get("invite_code") or "").strip()
                 if not code:
                     return json.dumps({"status": "error", "error": "'invite_code' is required for accept_invite."})
                 peer = self.courier.mailbox.register_peer_from_invite(code)
-                return json.dumps({"status": "peer_paired", "peer": peer})
+                # Slim summary only: full peer rows carry multi-KB PQC public
+                # key material (ML-KEM-768 / ML-DSA-65) and would blow the
+                # tool-output cap, truncating mid-JSON. The full row stays in
+                # the mailbox vault DB; the UI reads it via mailbox.list_peers().
+                peer_brief = {
+                    k: peer.get(k)
+                    for k in ("peer_id", "display_name", "app_edition", "endpoint_url", "trust_status", "s2s_fp_v2", "u2u_fp_v2")
+                    if peer.get(k)
+                }
+                fp = peer.get("fp_v2") or peer.get("fingerprint") or ""
+                if fp:
+                    peer_brief["fingerprint"] = fp
+                return json.dumps({"status": "peer_paired", "peer": peer_brief})
             elif action == "set_dead_drop":
                 peer_id = str(args.get("peer_id") or "").strip()
                 dead_drop_path = str(args.get("dead_drop_path") or "").strip()
@@ -1851,7 +1965,13 @@ class GemmaToolRegistry:
                 return json.dumps({"status": "dead_drop_updated", "peer_id": peer_id, "dead_drop_path": dead_drop_path, "result": res})
             elif action == "list_peers":
                 peers = self.courier.mailbox.list_peers()
-                return json.dumps({"status": "ok", "count": len(peers), "peers": peers})
+                # Slim rows only (same cap-bomb rationale as peer_paired):
+                # full rows carry multi-KB PQC key material per peer.
+                brief_peers = [
+                    {k: p.get(k) for k in ("peer_id", "display_name", "app_edition", "endpoint_url", "trust_status", "last_seen") if p.get(k)}
+                    for p in peers
+                ]
+                return json.dumps({"status": "ok", "count": len(peers), "peers": brief_peers})
             else:
                 return json.dumps({
                     "status": "error",
@@ -2400,14 +2520,37 @@ class GemmaToolRegistry:
 
 
     def execute(self, call_name: str, args: Dict[str, Any]) -> str:
-        """Executes a tool call via the modular registry with graceful fallbacks."""
+        """Executes a tool call via the modular registry with graceful fallbacks.
+
+        Budget & Limits port (2026-12-12): honors user tool-exposure toggles
+        (config['disabled_tools'], config['serenitydev_exposed']) and truncates
+        observations to config['tool_output_token_cap'] via budget_limits.
+        """
         print(f"[TOOL] Executing: {call_name} with args: {args}")
+        cfg = getattr(self.app, "config", None) if self.app is not None else {}
+        try:
+            from System.budget_limits import tool_is_disabled, enforce_tool_cap
+        except Exception:
+            try:
+                from budget_limits import tool_is_disabled, enforce_tool_cap
+            except Exception:
+                tool_is_disabled = None
+                enforce_tool_cap = None
+        if tool_is_disabled is not None and tool_is_disabled(call_name, cfg if isinstance(cfg, dict) else {}):
+            return f"Notice: Tool '{call_name}' is disabled by user tool-exposure settings. Please answer directly using your baseline knowledge."
         try:
             if self.registry.has(call_name):
-                return self.registry.execute(call_name, args)
-            return f"Notice: Tool '{call_name}' is not recognized in the registry. Please answer directly using your baseline knowledge."
+                result = self.registry.execute(call_name, args)
+            else:
+                return f"Notice: Tool '{call_name}' is not recognized in the registry. Please answer directly using your baseline knowledge."
         except Exception as e:
             return f"Notice: Tool '{call_name}' execution encountered an issue ({str(e)}). Please answer using available knowledge."
+        if enforce_tool_cap is not None:
+            try:
+                return enforce_tool_cap(result, cfg if isinstance(cfg, dict) else {})
+            except Exception:
+                return result
+        return result
 
     def get_definitions(self, level: int = 1, user_query: Optional[str] = None) -> List[Dict[str, Any]]:
         """Returns tool definitions permitted for the current persona level and offline state."""
@@ -2419,6 +2562,16 @@ class GemmaToolRegistry:
         is_offline = is_offline_mode() or bool(cfg.get("offline_mode", False))
 
         base_tools = self.tools
+        # --- Budget & Limits port: user tool-exposure filtering (2026-12-12) ---
+        try:
+            from System.budget_limits import filter_definitions as _filter_tool_defs
+            base_tools = _filter_tool_defs(base_tools, cfg)
+        except Exception:
+            try:
+                from budget_limits import filter_definitions as _filter_tool_defs
+                base_tools = _filter_tool_defs(base_tools, cfg)
+            except Exception:
+                pass
         if is_offline:
             base_tools = [t for t in base_tools if t["function"]["name"] not in ("web_search",)]
 

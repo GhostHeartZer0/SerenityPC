@@ -125,7 +125,7 @@ class TestDynamicDispatch(unittest.TestCase):
         statuses = [e.get("status") for e in events]
         self.assertIn("diag_log_update", statuses, "Decision trace must be logged to diagnostics log")
         self.assertIn("agentic_stream", statuses, "Intermediate progression must be logged to agentic stream")
-        self.assertIn("tool_log_update", statuses, "Subagent taskings must be logged to tool log")
+        self.assertIn("subagent_log_update", statuses, "Subagent taskings must be logged to the dedicated subagent log stream")
         self.assertNotIn("streaming", statuses, "Subagent communications must NOT leak into chat response buffer")
 
     def test_subagent_density_modes(self):

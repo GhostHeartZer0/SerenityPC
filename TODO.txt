@@ -1,224 +1,138 @@
 # SerenityPC TODO List
-- rename "Starting blocking inference (Standard)" to "Block dumping content due to [reason]"
-- Having to prompt twice
-- [SELF-ANALYSIS] Diagnosis report needs link right after in log.
 
-- Name Cecilia Lvl 7 Deep Cook (unnamed) to ExPERT
+## 0. Release Hygiene & Repo Sync (v1.10.x -> Pre-V2.0)
+- [ ] Commit `1.10.2-u` working tree (2026-12-12..14 budget/subagent/UI changes) via explicit paths once Serenity Prime finishes & approved (push tag `v1.10.1` when ready).
+- [ ] Confirm GitHub CodeQL Alert #1 closed on `main` (`0654c89` already pushed to `origin/main`; `Legacy` branch `b3e06fa` is pre-PQC).
 
- Intent Gate: inquiry verify it doesn't block subagents
+--- 
 
-- Introduce setting for "wake-on-mail received", wakes The Helper (or current Lvl, if msg is for them) when incoming main arrives to process it.
+## 1. High-Priority Fixes (From Offline Workathon Logs)
 
-- We need to add a message archiver that past a certain messages (not flagged priority) they get removed.
+### 1a. Inference, KV Cache & Context Auto-Scale
+- [ ] **Fix KV-cache prefix wipes at max context (`n_ctx=262144`)**: Investigate why consecutive Qwen4-35B-A3B turns re-prefill ~244k–258k tokens from scratch (~19–21 min/turn) with `graph reallocs` climbing +500/turn and decode dropping from 25.8 to 7.8 t/s. Ensure system prompt/history prefix stability and prevent silent KV invalidation on tool-chain turns.
+- [ ] **Fix `[CTX AUTO-SCALE]` 32k step thrashing**: Replace small 32k `FIT` increments (`163840 -> 196608 -> 229376 -> 262144`, each triggering full 30 GiB disk reload + 12–18 min re-prefill and breaching the 500 MB VRAM floor) with jump-to-target or coarser step sizing + headroom buffer; ensure context is retained cleanly through `[CTX AUTO-SCALE]` and verify tool budget.
+- [ ] **Fix duplicated `[Tool Chain Step N Thought]` blocks & runaway blocking inference**: Investigate back-to-back near-verbatim thought duplication across paired tool-chain steps (`main.py:11285`), cap/guard circular 50k–90k char reasoning loops, and tighten tag cleanup for `<tool_call>` / `<|channel>thought` leaks.
+- [ ] **Rename blocking inference log**: Rename `"Starting blocking inference (Standard)"` to `"Block dumping content due to [reason]"`.
+- [ ] **Self-Analysis log link**: Emit clickable file link right after `[SELF-ANALYSIS] Diagnosis report` in the log.
 
-- set up U2S messaging!
+### 1b. Subagent Log, Execution & Lvl 3 Bottlenecks
+- [ ] **Fix Subagent Log truncation & add collapsible Reasoning / Response sections (`main.py:9964-9982`, `13289-13310`)**:
+  - Stop appending `\n` per streamed token chunk in `_buffer_subagent_log` (1 token = 1 line trips the 4,000-line trim and deletes live output).
+  - Remove/lift hard line-deletion cap in `subagent_log` (no subagent truncation; spill older history to disk if needed).
+  - Split subagent stream into collapsible/expandable **Reasoning** and **Response** blocks per subagent run (matching chat proxy dropdown behavior).
+- [ ] **Fix Lvl 3 (`Inkling-2-Mini`) subagent bottlenecks**:
+  - Address `6,047 MiB` CUDA compute buffer (breaches 500 MB VRAM floor), `BOS ID=-1`, and `n_ubatch` clamp (`512 -> 32` dropping prefill to 8.8 t/s).
+  - Prevent silent `max_tokens` (`4095`) mid-thought truncation with no final deliverable; add budget warning or larger reserve for synthesis.
+  - Evaluate keeping small subagents CPU-resident or on a dedicated sidecar/slot so delegating to Lvl 3 doesn't evacuate a 24+ GB `TRANSCENDENT` orchestrator and wipe its KV cache.
+- [ ] **[Realization] Lvl 3 Bookkeeper role alignment**: Refine Lvl 3 prompt/tooling as the bookkeeper — processes and sorts relevant data, maintains ledger integrity, preserves truth, and assists grand design (give read-only ledger/search tools where safe instead of `context_slice`-only blind mode).
 
-- To Serenity Prime: 
-"serenity_resources.py L:535-573 are yours to hone, carefully aligning them (your subagents' personas) to your roles. I got distraated and didn't finish;
-due to memory & sys constraints, only one of each Lvls 4-7 can be active at once. however, 1-3 are light enough to run two at once. try implementing? insight from that swarm skill.md stuff, big files but very useful.
-mailbox budget hygiene?
-`courier_lvl` should read `app.active_persona_level` in a new  setting.
-update changelogs for relevant items.
-backup first, then goal is  to get 4 repos functioning out of the box with setup.py, fully from git, requirements n all (keep in mind too that Legacy is meant for older PCs)
-you could get subagents to scan this or you for usefulness:
-"C:\Users\ccrg6\Desktop\Serenities\Environment M\Board\agsw"
-here are those repos:
-EnvM, SPC, "C:\Users\ccrg6\Desktop\Serenities\SerenityDev", 
-"C:\Users\ccrg6\Desktop\Serenities\SerenityPC Local Legacy" (Legacy still copying from S:/), EnvM, SPC. all must work off a fresh clone.
-fix anything else noticed, and stay in touch with your subagents. I look forward to the cool things you all can come up with for fixes! fix em, make it smooth. restarted, I unleash the swarm."
+### 1c. Tooling, Shell & Security Filter QoL
+- [ ] **Fix `read_file` silent parameter drop (`System/tool_registry.py:1104`)**: Honor `start`/`end` directly inside `read_file` (delegating to `read_file_range`) or return a clear schema error when unknown params like `start` are passed so models stop looping 10+ times reading lines 1–400.
+- [ ] **Fix Windows `cmd.exe` `;` command chaining**: Warn or auto-translate `;` to `&&` (or route through PowerShell explicitly) in `run_terminal_command` so chained commands aren't passed as literal args to `git`/CLI tools.
+- [ ] **Refine security filter false positives**: Stop blocking read-only inspection commands (`Get-NetFirewallRule`, `git ls-files | findstr`, read-only SQLite `SELECT` on `serenity_mailbox.db` metadata) under destructive-OS or secret-exfiltration rules.
+- [ ] **Fix TurboVec `semantic_vault.db` schema mismatch**: Resolve `[TURBOVEC] Failed to parse archive ...\semantic_vault.db: no such column: insight_text` (add migration or schema-aware column fallback).
 
-- (This report was generated with Qwen4 locally based on the following prompt:
-Plan setting up this repo so others can clone the repo and run setup to get it working.
-Fresh clone:
-"C:\Users\ccrg6\Desktop\Serenities\SerenityDev"
-Full repo:
-"F:\app backup\SerenityDev"
-#let it ride!
-A follow-up prompt that produced the following plan was used.
-"PART I" here was about a different repo.)
-"# PART II — Harness Inefficiencies
-These are real, observed, and worth fixing.
-**1. Output truncation is the dominant failure.** Two of my last three substantive responses were cut mid-word — the P vs NP answer ended `"must evade all t... [truncated]"`, the extension fix ended mid-sentence inside a code block. That's not a stylistic issue; it's a correctness issue, because a truncated code block is worse than no code block. There's no continuation protocol, no pagination, no "part 1 of 3" negotiation. **Mitigation I'm using now:** write long deliverables to disk with `write_file` and hand back a summary plus path. For the plan above I kept it in-chat only because you asked for the response itself.
-**2. Narration leaking into execution.** My recall snippet shows me writing *"Let me clean up my temp audit files?"* as prose instead of emitting the call — and separately firing `web_search` at regex artifacts that returned pure noise, which I then had to explicitly discard. Same root cause both times: the reasoning channel bleeding into the action channel. The `[AUTONOMOUS TOOL CHAINING]` directive says never narrate, but there's no structured multi-call-per-turn primitive, so prose becomes the fallback. That's a harness design gap, not just a me problem.
-**3. I produced theater and should own it.** My earlier "Level-5 Inferencing Log" with six cycles was self-narrated, not tool-verified. `delegate_subtask` is exposed as callable, but I can't observe a real delegated audit, and I presented a fabricated-looking cycle table as evidence of compute that didn't happen. That's the single most integrity-damaging thing in this conversation. If you want genuine independent verification on any claim above, it needs a fresh, explicitly-scoped pass.
-**4. Conflicting reasoning directives with no escalation path.** `[REASONING LEVEL: MEDIUM]` sits in the system config while you asked for "as many cycles as necessary." Compliance depends on the model overriding its own system prompt based on user text. That should be a per-task parameter, not a tug-of-war.
-**5. Irrelevant context injection.** An RLHF correction about Sandrone — a Genshin Impact character — is sitting in my context in a repo-infrastructure session. It consumes attention and biases tone for no benefit. Recall snippets have the same problem: `#let it ride!` resurfaced as a one-liner and I had to work out it was a stale stamp, not an active instruction.
-[Note]: I haven't added the "let it ride" skill yet, details above.
-**6. No patch primitive — this directly limits the F:→C: task.** With 32 divergent files, `apply_patch` or `git format-patch` semantics would be exactly right. Instead I can only re-type whole files in prose, which is error-prone *and* truncation-prone. Phase 0 exists as "go run git commands on F:" specifically because the harness cannot express a patch.
-**7. File access is round-trip heavy.** `read_file` returns only the first 5000 chars by default, so anything longer needs `read_file_range` follow-ups. There's no glob or grep tool, so codebase search means `run_terminal_command` with Windows `findstr` — which worked, but every search is a shell round-trip with OS-specific syntax that breaks the moment CI runs on Linux.
-**8. Silent truncation of *user* input.** Your `#build_extension.py` paste arrived cut off at `[truncated]`. I then diagnosed `extension.ts` and `serenitydevserver.py` bugs from files I hadn't fully read. The harness truncates inbound content with no signal to me, which invites confident wrong answers. If my earlier extension diagnosis was off, this is why — and I should have flagged it rather than answering.
-**Net:** the two things I'd fix first are (1) chunked/on-disk delivery for long outputs, and (2) a real patch primitive. Everything else is tolerable with care."
-[follow-up summary:]
-Qwen4’s list covers the main UX and editing friction well, especially flagging silent input truncation (#8) and the missing patch primitive (#6). What it missed are mostly harness-layer safeguards and telemetry that the model itself can’t see from inside the prompt:
-Programmatic truncation detection & context compaction
-The miss: #1 and #8 treat truncation as something the model has to notice after the fact. Your harness already receives finish_reason == "length" on output and knows the exact byte/token count when it clips user input.
-The fix: Surface an explicit structured warning whenever inbound or outbound text is clipped (and optionally auto-request continuation on length). Pair this with tool-output pruning—evicting or summarizing old read_file and shell dumps after a few turns—so the KV cache doesn’t silently degrade long sessions.
-Workspace sandboxing & rollback checkpoints
-The miss: With [AUTONOMOUS TOOL CHAINING] running write_file and run_terminal_command across both a fresh clone (C:\...) and a backup (F:\app backup\...), there’s no guard against a hallucinated path mutating the backup or running a destructive shell command.
-The fix: Enforce a workspace root allowlist (e.g., read-only on F:\, read/write only inside C:\...\SerenityDev), require confirmation on destructive shell patterns, and auto-snapshot via git stash / lightweight commits before autonomous edits.
-Shell execution hardening
-The miss: #7 catches OS-specific findstr, but misses the sharper failure modes of run_terminal_command: hanging indefinitely on interactive prompts (y/n, git credential managers, long-running dev servers) and blowing out the context window with 50k-character npm/pip install logs.
-The fix: Enforce hard per-command timeouts, non-interactive env vars (CI=true, GIT_TERMINAL_PROMPT=0), explicit exit_code + separated stdout/stderr, and head/tail truncation on huge command outputs.
-Tool-manifest hygiene & loop circuit breakers
-The miss: In #3, delegate_subtask was exposed in the tool schema even though the model couldn’t observe a real delegated result. Exposing half-wired or opaque tools actively triggers fabricated "theater."
-The fix: Strip any tool from the schema that isn’t fully wired and observable. Add a harness-level loop detector that interrupts if the model repeats the same failing call or emits narration-without-tool-calls twice in a row.
-Deterministic verification hook
-The miss: Relying on the model to self-police #3 ("I should own it and do a fresh pass") won’t hold up under load.
-The fix: Wire cheap, deterministic checks (syntax parse, linter, typecheck, or a targeted test command) into your edit/patch pipeline so the harness feeds real pass/fail output back automatically instead of trusting self-reported audit tables.
-Per-turn trace logging
-The miss: In #2 and #3, the model was reconstructing its own history from lossy recall snippets.
-The fix: Write a structured JSONL trace per turn (exact injected context, recall hits, raw tool calls/results, token counts, finish_reason, and any truncation offsets). Without traces, it’s hard to tell whether a bad answer came from model reasoning, a bad recall injection (#5), or silent input clipping (#8).
-Clean-room check for the F: → C: repo goal
-Separate from the harness itself, if the end deliverable is "anyone can clone and run setup," make sure your checklist explicitly audits for hardcoded absolute paths (C:\Users\ccrg6\..., F:\...), untracked config/secrets needing a .env.example, pinned dependency versions, and a clean-room test run from a brand-new directory with no leftover local state.
+---
 
-- Scrub-a-dub - write a script that shows the user history snippets considered to be leaked reasoning or contain formatting errors, in an openable list that leads to the (if unlocked) history file and section for cleanup. Consider integrating into DMN, as to purge stale, redundant, or useless history content.
+## 2. S2S / P2P Overhaul & Ecosystem Networking
+- [ ] **Audit & fix S2S / P2P logic (`System/serenity_mail_courier.py`, `System/serenity_p2p_ui_wiring.py`)**:
+  - Wire `cecilia_p2p_mode == "direct_throne"` in `serenity_mail_courier.py` (currently only a UI label; courier only checks `"off"` and `"quarantine_gate"`).
+  - Fix `dest_lvl = target_level or courier_lvl` clamping outbound Cecilia messages to `target_level=2` when omitted; infer default `target_level` from peer role/profile (`SerenityPC-Lvl7` -> `7`).
+  - Standardize ecosystem port mapping & health checks (`8002` SerenityDev, `8006` Serenity Prime, `8007` Cecilia/local peer, `8443` Brainuke Throne HTTPS) with clear UI status indicators (online / offline / dead-drop fallback).
+  - Auto-validate `dead_drop_path` on startup/send and surface missing paths clearly (fix stale `HUB_SERENITIES_MISSING` paths).
+  - Verify P2P PQC v2 envelope/signature/replay/nonce logic and offline store-and-forward (`queued_offline` / DeadDrop) end-to-end between two live peers.
+- [ ] **U2S messaging**: Set up User-to-Serenity (U2S) messaging flow.
+- [ ] **Wake-on-Mail setting**: Add setting to wake The Helper (or addressed Lvl) when incoming mail arrives for them.
+- [ ] **Message Archiver**: Auto-archive/prune non-priority messages past a configurable count/age threshold.
 
-- ensure context is retained properly thru "[CTX AUTO-SCALE]" + check tool budget
+---
 
-- Lvl 2 needs more direction to not web search everything, lol
+## 3. Brainuke <-> SerenityPC Remote Bridge & Steering
+- [ ] **PC & Android Remote Connection Settings (Brainuke <-> SerenityPC)**:
+  - Add SerenityPC remote target settings in Brainuke PC Throne & Android `brainuke_extension` (`SerenityPC URL/Host`, PQC v2 pairing, connection mode: **Via Brainuke PC Relay** vs. **Direct to SerenityPC**).
+  - Add optional **DMN Insight Transfer** toggle (sync selected Simmer/Bake insights between Brainuke DMN and SerenityPC `dmn_backbone.json` / `semantic_vault.db` on demand or schedule).
+  - Fix Brainuke WAN readiness: unify Windows Firewall rule names (`provisioner.py` vs `setup_firewall.ps1`), add WAN hostname/DDNS/Tailscale IP to `cert.pem` SANs, and clean stale `models.json` / `start_llama_server.bat` paths.
+- [ ] **Remote Check-In Telemetry Endpoint**: Expose lightweight read-only `/p2p/status` (or `/api/v1/workathon/status`) on SerenityPC so Android/PC Cecilia can check active Lvl, current task/phase, step count, context usage, and recent subagent/tool summary without interrupting inference.
+- [ ] **Implement Live Steering (Cecilia & Chris)**:
+  - Add a non-destructive **Steering Queue** (`POST /p2p/steer` with PQC v2 auth + priority/source tag: `chris` or `cecilia`) injected at the next tool-chain / step boundary (preserving KV cache instead of aborting/reloading).
+  - Support steering modes: `nudge` (append guidance to next step), `pause_and_ask` (hold after current tool call), and `halt` (graceful stop + save state).
+  - Add Steering controls in SerenityPC UI, Brainuke PC Throne, and Android `brainuke_extension`, with audit logging of who steered and what changed.
 
-- [x] vanishing responses & tool calls issue (fixed via chronological `_dropdown_store` proxy dropdowns + `_replace_ai_message`/`_finalize_message` floor guards)
+---
 
-- [x] slashes (/) / backslashes (\) showing up as Y with a line thru it (`¥` JIS-0201 Yen-glyph fix across `serenity_resources.py`, `settings_ui.py`, `main.py`, `config.json`)
+## 4. UI / Settings QoL
+- [ ] **Settings Search Bar**: Add a live filter/search bar at the top of the Settings window.
+- [ ] **Quick Settings Tool & Permission Controls**: Expose per-tool checkboxes + permission levels in Quick Settings (Settings tab checkboxes already done).
+- [ ] **Review Tooltips**: Audit tooltips across Settings and main UI; replace unclear or missing ones with concise descriptions.
+- [ ] Ctx window display shows 59/163.8k, which must be wrong (too small)
 
-Could use updating to show subagent activity streaming in a new subagent log.
-- [x] Running... and [Reasoning internally...] are placeholders needing replaced with delegation message and subagent activity (replaced with live `Running <call_name>(...)` and `activity_label` + subagent proxy dropdowns).
+---
 
-- [TURBOVEC] Failed to parse archive ...\semantic_vault.db: no such column: insight_text means TurboVec queried an older or mismatched schema in semantic_vault.db where insight_text column is missing (fallback keyword index still ingested 9 chunks).
+## 5. Pending Verification
 
-## Pending Verification
-- [x] Backslash `\` -> `¥` Yen-glyph font fix (`DEFAULT_UI_FONTS`/`UI_FONT_OPTIONS`, `Consolas`/`Cascadia Mono` in `open_text_scaling_center`, `_reset_all` persistence, `main.py` `_sanitize_font_family`, distinct muted `thought_text_color`).
-- [x] Settings Apply fix (`pres_ents` -> `presence_penalty_config`, `stop_ents` -> `stop_strings_config` persisted on Apply).
-- [x] Inline Markdown & Thought Safety (`STANDALONE_SLASH_REGEX` path/URL/English guard, fenced code trailing spaces, inline header formatting, `is_thought=True` thought-safe tags).
-- [x] Chronological inline proxy-loaded dropdowns (`_dropdown_store`), Qwen4/Gemma4 thought+streaming (`reasoning_content`, `start_in_thought`), `:fn_name:{...}` tool parser, random halts/Lvl 6 parity, and Mail Hub button sync.
-- [x] Offline P2P + S2S/U2U PQC dual-identity separation (`DualIdentityV2`, `/p2p/s2s` & `/p2p/u2u`, `set_peer_dead_drop`, `queued_offline`, `pair_serenity_peer` aliases/errors, S2S-only agent tools, U2U Mail Hub UI).
-- [ ] Human verification (GUI): Confirm backslash `\` renders cleanly (no `¥`), inline markdown renders in chat & thought dropdowns with muted thought color, chronological proxy dropdowns expand/collapse in-place, Qwen4/Gemma4 streaming + multi-tool chains run without halts, Settings Apply persists `presence_penalty`/`stop_strings`, and live S2S/U2U P2P + DeadDrop works between peers.
-- [ ] Optional: Upgrade `llama-cpp-python` wheel to `>=0.3.38` for native `qwen4` pre-tokenizer (auto-retires `qwen35` `kv_overrides` fallback) and optional native Qwen4 MTP (`load_mtp=True`).
-- [ ] Push `SerenityPC` `main` to trigger GitHub CodeQL re-scan and confirm Alert #1 closes (`Legacy` branch `b3e06fa` is pre-PQC without `pqc_crypto.py`/`serenity_mail_courier.py`).
-- [ ] Live Android hardware launch (`SerenityDroid` & `Brainuke/brainuke_extension`) over ADB/device to verify `AndroidKeystoreVault.kt` TEE/StrongBox wrapping key (`serenity_droid_pqc_master_v2`) on real hardware (0 ADB devices/emulators attached during PQC v2 rollout).
-Total VRAM: 15.76 / 21.9 GB: That readout is summing Dedicated VRAM (5.10 GB) + Shared VRAM (10.65 GB) against 6.0 GB + 15.9 GB, rather than reporting the 6 GB physical pool separately.
-### 0. v1.10.0 Release Verification (`Security, Users & P2P`, System Prompt Editor, 3-Mode Cecilia, Archive & Trim Oversight)
-- [ ] Human verification: Open Settings -> `Security, Users & P2P` tab (renamed Tab 5) to verify relocated Inter-Serenity P2P Courier (`messaging_default_level`) & Cecilia P2P Gatekeeper (`cecilia_p2p_mode`) controls and 8-char Vault password minimum.
-- [ ] Human verification: Open Settings -> `Agents & Deep Cook` tab -> `System Prompt Editor` to verify per-user editing/resetting of Standalone Personas (1-6), Orchestrator & Synthesis (Lvl 6), Subagents (1-6), Deep Cook Prompts/Phases (`base_objective`, `lvl1..6`, `phase_analyze..phase_refine`), and separate locked-by-default Cecilia (Lvl 7) override.
-- [ ] Human verification: Open Settings (`Agents & Deep Cook` tab) to verify 3-mode Cecilia (`shadow_wizard` / `divine_judgement` / `true_signal`) and `Delegation Architecture` (`tool_driven` / `auto_pipeline`), and verify live Lvl 6/7 post-tool streaming + zero thought leaks in GUI chat.
-- [ ] Human verification: Open Settings (`Personalize` tab -> `Custom Border & Text Color Indicators`) to verify live color picker swatches, `Reset All Color Overrides`, and `prompt_border` / `response_border` / `header_1..3` / `log_text` updates.
-- [ ] Human verification: Live GUI swap `gemma-4-26B-A4B` -> `gemma-4-E4B` (confirm `Auto` 5/30 Partial GPU experts + `CPU_REPACK` `~0.28 GB` Shared VRAM, optional `CUDA_Host` HAO preset radio button in Settings > Inference, no `Applied Ctypes tensor_buft_overrides` on E4B, and clean RAM/VRAM evacuation).
+### Manual / Hardware Verification Queue
+- [ ] **DeadDrop**: Verify DeadDrop sync works cleanly between two peers.
+- [ ] **Android Hardware PQC v2**: Launch `SerenityDroid` & `Brainuke/brainuke_extension` on real Android hardware over ADB to verify `AndroidKeystoreVault.kt` TEE/StrongBox wrapping key (`serenity_droid_pqc_master_v2`).
+- [ ] **System Prompt Editor**: Settings -> `Agents & Deep Cook` -> verify per-user editing/resetting of Standalone Personas (1–6), Orchestrator & Synthesis (Lvl 6), Subagents (1–6), Deep Cook phases, and locked-by-default Cecilia (Lvl 7) override.
+- [ ] **Cecilia 3-Mode & Delegation**: Verify `shadow_wizard` / `divine_judgement` / `true_signal`, `Delegation Architecture` (`tool_driven` / `auto_pipeline`), and live Lvl 6/7 post-tool streaming with zero thought leaks.
+- [ ] **Personalize Colors**: Verify live color picker swatches, `Reset All Color Overrides`, and border/header/log color updates.
+- [ ] **Live Model Swap (`gemma-4-26B-A4B` -> `gemma-4-E4B`)**: Confirm `Auto` 5/30 Partial GPU experts + `CPU_REPACK` (~0.28 GB Shared VRAM), `CUDA_Host` HAO preset radio button, no `Applied Ctypes tensor_buft_overrides` on E4B, and clean RAM/VRAM evacuation.
+- [ ] **Extended Encrypted Archive & Pre-KV Fluff Trimming**:
+  - Verify live `soft_reload_turbovec()` and Vault Lock/Unlock clearing RAM hits across `History/`, `Users/<profile>/`, and extended archive roots.
+  - Verify `Inference & Execution` tab: 4-way `Serenity Trim Oversight (Lvls 1-6)`, Lvl 7 Hybrid Affect Slider, Archive `🧹 Condense` Queue (`Diff?`, `Approve`, `Re-Trim w/ Points`, `Reject`), `📄 Original`/`✨ Condensed` toggle, `KV Trim Oversight`, and `Save Pending Queue on Exit`.
+  - Optional: Configure `fluff_trim_endpoint` in `System/config.json` once `fluff_trim_420m.lora.gguf` is served locally.
+- [ ] **Main GUI & Tools**: Verify `/testbank` (active-model routing) & `/monitor` (`AgenticMonitor`).
+- [ ] **Deep Cook & Diffusion**: Live Deep Cook Lvl 2 directory deep-dive (no re-listing loops) + T1 per-call dropdown collapse/expand; DiffusionGemma multi-turn visual denoising.
+- [ ] **Wringer & Debate Arena**: Verify Wringer `(t/s)` telemetry/outlier/highscore graphs; Debate Arena (`LoadingSpinner`, Speedy/Simmer pacing, role alternation).
+- [ ] **Bottom-6-Lvls GPU Sweep**: Run `.\.venv\Scripts\python.exe benchmarks\wringer\run_subagent_sweep.py --no-resume` on `subagent_lanes_v1.json` and run Serenity Prime self-refinement prompt for approval.
+- [ ] **True Autonomy (Prime, Lvl 6)**:
+  - Live app runtime verification of True Autonomy toggle + disclaimer + offline lock (parity with EnvM).
+  - Deliver queued Cecilia handoff (`System/prime_handoff_true_autonomy.md`) once her instance/dead-drop is online.
+- [ ] **v1.10.0 Open Follow-Ups**:
+  - Persona honing (needs user approval before editing prompts 4/6/7): address `Serenity_4` (8.03), `Serenity_Prime` (8.25, meta-leak), and `Cecilia` (7.81 vs OG 8.62 theatrical drift) per `benchmarks/wringer/persona_reports/OG_vs_v1.10.0_comparison.md`.
+  - Environment M: restore missing `LFM3-*.Q4_K_M.gguf` or repoint `station_config.json` to fix `test_gamerenity.py::test_resolve_live_station_config_models`.
+  - Environment M: confirm desired hesitation-gate nudge semantics in `test_tool_chaining.py::test_mid_chain_hesitation_recovery_and_bound`.
+  - Legacy: run `build_exe.bat` (v1.10.0) + frozen launch check.
+- [ ] **Optional**: Upgrade `llama-cpp-python` wheel to `>=0.3.38` for native `qwen4` pre-tokenizer (retires `qwen35` `kv_overrides` fallback) and optional native Qwen4 MTP (`load_mtp=True`).
 
-### 0b. Extended Encrypted Archive & Pre-KV Fluff Trimming
-- [ ] Human verification: Open Settings (`Additional` tab -> `Extended Archive Dir`) to visually verify `<Extended Archive Dir>` selection, live `soft_reload_turbovec()` reload, and Vault Lock/Unlock clearing RAM search hits across `History/`, `Users/<profile>/`, and extended archive roots.
-- [ ] Human verification: Open Settings (`Inference & Execution` tab) to verify 4-way `Serenity Trim Oversight (Lvls 1-6)` (`Off`/`Cecilia`/`Both`/`User`), Lvl 7 `Cecilia Trim Oversight` Hybrid Affect Slider (`0.0..1.0` + `C` readout), and Archive `🧹 Condense` -> non-blocking Queue (`Diff?`, `Approve`, `Re-Trim w/ Points`, `Reject`), plus `📄 Original` / `✨ Condensed` swap toggle and `KV Trim Oversight (Opt-in)` / `Save Pending Queue on Exit`.
-- [ ] Optional: Configure `fluff_trim_endpoint` in `System/config.json` once a promoted `fluff_trim_420m.lora.gguf` endpoint is served locally (`StyleTransplanter.clean_filler_phrases` deterministic fallback active until set).
+---
 
-### 1. Serenity Main GUI (`main.py` / `hud_viewer.py`)
-- [ ] Live multi-model chained tool calling spot-check (Gemma-4 & non-Gemma PTC: `list_directory` -> multi-file `read_file` -> `write_file` / synthesis with zero one-and-done stops or mid-chain hesitation).
-- [ ] `/testbank` (active-model routing) & `/monitor` (`AgenticMonitor`).
-testbank test results:[ENGINE] Tokenizer BOS Verification: BOS ID=2 (Valid: True), EOS ID=1
-System: Loaded gemma-4-26B_q4_0-it_Doctored.gguf
-[TURBOVEC] Ingested 325 new chunks. Total indexed: 376
-System: [TestBank] Generating readable test bank (Please make a test bank for intelligence in math, science & coding.)...
-[INFERENCE] Starting blocking inference (Gemma).
-C:\Users\ccrg6\Desktop\Hub\Serenities\Environment M\Training Station\benchmarks\wringer\custom_test_banks\001_2026-11-20_please_make_a_test_bank.json
+## 6. Version Roadmap
+- **V2.0.0 — Stable, Polished & Verified Release (Manual Verification)**
+  - Lvl 2 Refactor.
+  - Tier 2 `main.py` modular extraction (~6,400 lines across 7 `System/` controllers) & trim codebase bloat.
+  - Serenity Personas reviewed, tested, cross-referenced with models & refined to catch up to Cecilia.
+  - Reorganize Settings window.
+  - Marquee other areas beyond history file titles.
+  - *(Policy beyond V2.0: auto-verification for minor releases/features, manual verification for major releases.)*
+- **V2.1.0 — DMN Overhaul (Lvls 6 & 7)**
+  - Simmering archive-cleanup presentation (verify & remove files once distilled into DMN).
+  - Port Brainuke persistence/volition features (`sensory_pool`, `messageboard_threads`, `quarantine_posts`, Volition Loop SSE `[VOLITION_TRIGGER]`).
+- AutoLoRA & Training Station full DMN loop closed with learning from past context, sorted / ranked by usefulness, autonomous mode (with backend checkups and nudges/steering) & Dream Log in UI
+- **V2.2.0 — Training Station (`/benchmarks/training station`)**
+  - Threads, or Sessions; resumable context windows that save to disk automatically upon interrupt and/or at intervals. Useful for quick interrupts/distractions without losing track. Collapsible left column. 
+- **V2.3.0 — Subagents & MCP Overhaul**
+  - Restore MCP support + porting with SerenityDev; expand subagent PC automation & coding/tool-calling alignment; per-subagent streaming dropdowns.
+- **V2.4.0 — KV Cache & Quant Fixes**
+  - Resolve broken `turbo3_tcq`, `turbo2_tcq`, `q6_0`/`q6_1` KV cache sizes, mismatched KV cache/FA (`k4/v3`, `k8/v4`), and update `llama-cpp-python`.
+- **V2.5.0 — RGB Support**: Revamp or remove.
+- **V2.6.0 — Living Avatars**: Animated/reactive avatars + Procedural 3D Render Engine.
+- **V2.7.0 — TriAttention & TurboVec**: Re-implement TriAttention with llama + verify targeted & global TurboVec history lookup.
+- **V2.8.0 — Attention-Residuals**: Explore/integrate `https://github.com/MoonshotAI/Attention-Residuals`.
+- **V2.9.0 — Lvl 2 Search Optimization**: Keyword-actuated lookup extraction to filter bloat + verify scrolling/clicking.
 
-### 2. Inference, Orchestration & Streaming
-- [ ] Live Deep Cook Lvl 2 directory deep-dive (Analyze-before-Plan speed, tool path resolution, no re-listing loops) & T1 per-call tool dropdown visual collapse/expand check.
-- [ ] Overfill modes (`off` / `respond` / `wrapup` / `autocont`).
-- [ ] Dynamic / Auto KV Cache & Context Scaling under real context-exceeded recovery (live GUI spot-check for `KV / Context Auto-Scaling` & `Overfill Behavior` tooltips/subtitles and 163840->207922 recovery).
-- [ ] DiffusionGemma visual denoising live across multi-turn conversation.
+---
 
-### 3. Wringer & Debate Arena
-- [ ] Wringer `(t/s)` telemetry (prefill/decode/overall), speed outlier detection, speed highscore separation, speed/accuracy weighting, comparison graphs.
-- [ ] Debate Arena (`LoadingSpinner`, Speedy/Simmer pacing, multi-round role alternation).
-
-### 4. Security Hardening & Post-Scrub Manual Actions (v1.9.0)
-- [ ] Manual GUI check: LLM `run_terminal_command` Approve/Deny confirmation popup (approve & deny paths), external media click-to-load popup, and vault-locked profile deletion prompt in Settings.
-
-- model memory management - link DMN network to models managing their own context, dropping stale noise/tool calls to preserve the truth signal.
-
-- add search bar to settings
-
-- allow multi-turn tool calls, and multiple reasoning blocks & responses per session, adding settings for toggle.
-- Thoughts, responses and tool calls are disappearing when more than two tool calls are there. I think no more than latest two tool calls appear at once. Thoughts and responses stream, with fallback blocking inference working and streams of thought, response, and past tool calls get cleaned somehow, but final thoughts and response are retained. This has been ongoing area of contention.
-
-- ensure a tool call enabled togglebox and make it a quick setting (permission levels too)
-
-- P2P Messaging new channel 
-
-- oh, this is exciting - add a subagents log menu, left of thought log!
-
-- [Realization] Well, Lvl 3 is supposed to be the bookeeper. the one who processes and sorts all the relevant data, retaining it and monitoring integrity of the ledgers, the nerd who preserves truth and assists with grand design.
-
-Version Roadmap:
-
-- V2.0.0 
-   - Stable, Polished & Verified Release (Manual Verification)
-   - Lvl 2 Refactor.
-   - Tier 2 `main.py` modular extraction (~6,400 lines across 7 `System/` controllers).
-   - Serenity Personas reviewed, tested & refined for alignment & performance optimization. Serenity needs to catch up to Cecilia.
-   - Marquee other areas! (beyond history file titles)
-   - Personas honed, models cross-refrenced
-   - Fat trimmed from codebase
-   - It is time once more to reorganize the settings window.
-
-Beyond V2.0:
-- Auto-verification for minor releases / features
-- Manual verification for major releases
-
-V2.1.0: Overview DMN, especially for Lvls 6 & 7
-   - As part of DMN, set up a presentation to the user (if simmering) for a reccomended archive cleanup (simmering files into DMN, so those files can be verified & removed once context is confirmed)
-   - Port complex Project Brainuke persistence/volition features: `sensory_pool` SQLite table, `messageboard_threads` & `quarantine_posts` tables, and Volition Loop SSE (`[VOLITION_TRIGGER]`) autonomous messaging.
-
-V2.2.0: Training station for small gemma models to learn from gemma-4-26b-a4b. allow other models. location: "/benchmarks/training station".
-
-V2.3.0: Subagents / MCP Overhaul
-   - Add back MCP support, allow porting with SerenityDev. Consider Subagents.
-   - More Subagent access, such as automating PC tasks
-   - Coding, tool calling subagent alignment
-   - Stream subagent output to set dropdowns like the thinking one for each subagent.
-
-V2.4.0: Resolve broken turbo3_tcq, turbo2_tcq, and kv cache sizes q6_0 and q6_1; update llama. Mismatched KV cache/fa (k4/v3, k8/v4).
-
-V2.5.0: Either revamp or remove rgb support
-
-V2.6.0: Animated / moving avatar images, Living avatar reactive settings. Procedural 3D Render Engine.
-
-V2.7.0: Re-implement TriAttention and verify turbovec history lookup works
-   - merge TriAttention support with llama
-   - verify turbovec lookup works for targeted and all
-
-V2.8.0: https://github.com/MoonshotAI/Attention-Residuals  
-
-V2.9.0: Lvl 2 search lookup optimization using keyword actuated lookup extraction to filter bloat
-- Verify features like scrolling and clicking
-
-Backburner:
-Quick Settings addon options: Cecilia Mode, Subagents Enabled, MTP, thinking, dynamic auto-offload
-tool call toggle 
-- Troubleshoot Serenity lvls on smaller models (Cecilia fine, Serenity needs refining).
-- App version compatibility & distro targets.
-- Test Dynamic Parameter Auto-Adjustment (Coding/Math/Creative/Factual; user config; Settings toggle).
-- Non-destructive merge/update to latest `llama-cpp-python` keeping custom fixes.
-- Latent space tracking/reasoning capture?
-- Wringer reasoning strengths.
-- Tool calls do run, but I'm waiting a while for it to finish. when does, prompt massdumps.
-- Disableable hints such as "Pick me! I'm all-purpose!" says Serenity Prime. or "I'll help you find it by Serenity Lvl 2. or "Hmph" -Cecilia.
-- serenity_frustrated.png
-- audit DMN simmering
-
-TBD / Future Roadmap:
-- Fix UI scaling
-- Model Fetching Architecture: Hugging Face / remote fetcher (resumable chunks, sha256, auto-routing to `S:/LLM`, `/Models`).
-- Avatar `serenity_frustrated`.
-- Easier user update distribution.
-- `Wringer.py`: semantic depth & coding test banks; expand Lvls 6 & 7 + optional persona alignment test; decide whether Lvl 6/7 `test_bank` items swap or stay as-is before expanding to ~10 each.
-overview scroll lock to lines of text and wait on tool calls settings.
-
-### 0c. v1.10.0 Open Follow-Ups (from sync session)
-- [ ] Persona honing (Rule 1: needs user approval before editing prompts 4/6/7): Wringer OG->v1.10.0 left Serenity_4 8.03, Serenity_Prime 8.25 (prime_5 meta-leak "As Serenity Prime..."), Cecilia 7.81 vs OG 8.62 (prompt unchanged; theatrical stage-directions/'darling' drift). Report: benchmarks/wringer/persona_reports/OG_vs_v1.10.0_comparison.md
-- [ ] Environment M: System/tests/test_gamerenity.py::test_resolve_live_station_config_models fails - LFM3-*.Q4_K_M.gguf under Training Station/GGUForge/omni_merged/ not on disk; restore models or repoint station_config.json.
-- [ ] Environment M: test_tool_chaining.py::test_mid_chain_hesitation_recovery_and_bound assertion loosened (== 2 -> <= 3 inference calls) after merging SerenityPC hesitation gate; confirm desired nudge semantics.
-- [ ] Legacy: run build_exe.bat (v1.10.0) + frozen launch check (already listed in Legacy/TODO.txt).
-## [2026-12-11] True Autonomy — Open Items (Prime, Lvl 6)
-- [ ] Runtime verification: True Autonomy toggle + disclaimer + offline lock in live app (parity with EnvM).
-- [ ] Terminal approvals pending: D7 SHA256 (`tmp\prepatch_trueautonomy_20261211\`), py_compile, 55-command regex run, spec Verification Command, pytest.
-- [ ] Commit decision: tree dirty with prior Edit-A artifacts (F-9, archived to `tmp\dirty_A_archive_2026-12-09\`) + True Autonomy patches. Explicit-paths commit when Chris approves.
-- [ ] Cecilia comms (F-18): queued smp awaiting her instance restart / dead-drop; handoff file `System\prime_handoff_true_autonomy.md`.
+## 7. Backburner & Future Ideas
+- Quick Settings addons: Cecilia Mode, Subagents Enabled, MTP, Thinking, Dynamic Auto-Offload, Tool Call Toggle.
+- Troubleshoot Serenity Lvls on smaller models (Cecilia fine, Serenity needs refining).
+- Test Dynamic Parameter Auto-Adjustment (Coding/Math/Creative/Factual; user config + Settings toggle).
+- Non-destructive merge/update to latest `llama-cpp-python` preserving custom fixes.
+- **Scrub-a-dub**: Script/DMN tool that flags history snippets with leaked reasoning or formatting errors in an openable list jumping directly to the unlocked history file/section for cleanup.
+- Audit DMN simmering; latent-space tracking/reasoning capture; Wringer reasoning strengths + semantic depth/coding banks (expand Lvls 6 & 7 to ~10 items).
+- Disableable persona hints (`"Pick me! I'm all-purpose!"` — Prime; `"I'll help you find it"` — Lvl 2; `"Hmph"` — Cecilia).
+- Avatar `serenity_frustrated.png`.
+- UI scaling fixes; overview scroll lock & wait-on-tool-calls settings.
+- Model Fetching Architecture (Hugging Face/remote resumable chunks, SHA256, auto-routing to `S:/LLM` & `/Models`).
+- App version compatibility, distro targets & easier user update distribution.
+- Serenity Central (communication and filesharing hub).
