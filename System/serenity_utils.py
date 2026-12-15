@@ -982,21 +982,33 @@ class SystemMonitor:
                         except Exception: pass
             except Exception: pass
 
-        # 4. MSAcpi_ThermalZoneTemperature (root\\wmi, admin fallback)
+        # 4. MSAcpi_ThermalZoneTemperature (root\\wmi, admin fallback; re-probe if cache missed)
         try:
-            if wmi_cache is not None:
-                w_wmi = wmi_cache.get("wmi")
-                if w_wmi is None:
-                    return "N/A"
-            else:
+            w_wmi = wmi_cache.get("wmi") if wmi_cache is not None else None
+            if w_wmi is None:
                 import win32com.client
                 w_wmi = win32com.client.GetObject("winmgmts:\\\\.\\root\\wmi")
+                if wmi_cache is not None:
+                    wmi_cache["wmi"] = w_wmi
             temp_info = w_wmi.ExecQuery("SELECT CurrentTemperature FROM MSAcpi_ThermalZoneTemperature")
             for t in temp_info:
                 c = (float(t.CurrentTemperature) / 10.0) - 273.15
                 if 0 < c < 125:
                     return f"{c:.0f}°C"
-        except Exception: pass
+        except Exception:
+            pass
+
+        # 5. Win32_TemperatureProbe (non-admin CIMV2 probe fallback)
+        if wmi_cimv2:
+            try:
+                for p in wmi_cimv2.ExecQuery("SELECT CurrentReading FROM Win32_TemperatureProbe"):
+                    val = getattr(p, "CurrentReading", None)
+                    if val is not None:
+                        c = float(val) / 10.0 if float(val) > 150 else float(val)
+                        if 0 < c < 125:
+                            return f"{c:.0f}°C"
+            except Exception:
+                pass
 
         return "N/A"
 

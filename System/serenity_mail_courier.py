@@ -1714,11 +1714,37 @@ class CrossStateP2PTransport:
         return f"serenity-peer://v2/{encoded}"
 
     @classmethod
+    def resolve_invite_ref(cls, code: str) -> str:
+        """Resolves a 'FILE:<path>' invite reference back to the raw 'serenity-peer://v2/...' card.
+
+        Oversized invite cards (>12,000 chars) are offloaded to disk by
+        pair_serenity_peer(generate_invite) so tool observations never hit the
+        tool-output cap; the tool returns 'FILE:<abs_path>' instead of the blob.
+        Plain invite strings pass through unchanged.
+        """
+        raw = str(code or "").strip()
+        if raw[:5].upper() != "FILE:":
+            return raw
+        path = raw[5:].strip().strip('"').strip("'")
+        if not path:
+            raise ValueError("'FILE:' invite reference is empty.")
+        if not os.path.isfile(path):
+            raise FileNotFoundError(f"Invite file not found for 'FILE:' reference: {path}")
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                content = f.read().strip()
+        except OSError as e:
+            raise ValueError(f"Cannot read 'FILE:' invite reference '{path}': {e}") from e
+        if not content:
+            raise ValueError(f"'FILE:' invite reference is empty: {path}")
+        return content
+
+    @classmethod
     def parse_invite_code(cls, invite_code: str) -> Dict[str, Any]:
         """Parses and cryptographically verifies a 'serenity-peer://v2/...' invite card (rejects v1)."""
         if not PQC_V2_AVAILABLE:
             raise RuntimeError("System.pqc_crypto is required to verify v2 invite cards.")
-        raw = invite_code.strip()
+        raw = cls.resolve_invite_ref(invite_code)
         if not raw.startswith("serenity-peer://v2/"):
             raise ValueError("Rejected legacy or malformed invite URI: 'serenity-peer://v2/' required.")
         raw = raw[len("serenity-peer://v2/") :]
@@ -3042,7 +3068,13 @@ class Level2CourierAgent:
             ch_ident = ident.get("u2u_keys") if ch == CHANNEL_U2U else ident.get("s2s_keys")
             if not ch_ident or not ch_ident.get("kem_mlkem768_seed_hex"):
                 ch_ident = ident
-            dest_lvl = target_level or courier_lvl
+            inferred_lvl = courier_lvl
+            peer_ed = str(peer.get("app_edition") or peer.get("display_name") or "").lower()
+            if "lvl7" in peer_ed or "cecilia" in peer_ed:
+                inferred_lvl = 7
+            elif "lvl6" in peer_ed or "prime" in peer_ed:
+                inferred_lvl = 6
+            dest_lvl = target_level or inferred_lvl
 
             envelope = InterSerenityEnvelope(
                 type=packet_type.value,
@@ -3674,9 +3706,10 @@ class Level2CourierAgent:
             else "quarantine_gate"
         )
         hold_reasons = []
-        if risk_score >= 0.4:
+        direct_throne_trusted = (cecilia_p2p_mode == "direct_throne" and is_known_trusted and target_lvl == 7)
+        if risk_score >= 0.4 and not direct_throne_trusted:
             hold_reasons.append(f"risk_score={risk_score} ({intent_label})")
-        if not trust["veteran_unlocked"]:
+        if not trust["veteran_unlocked"] and not direct_throne_trusted:
             hold_reasons.append(f"profile_not_veteran ({trust['label']})")
         if not is_known_trusted:
             hold_reasons.append("unverified_sender_signature")
@@ -4125,6 +4158,19 @@ class LocalP2PHttpServer:
                     if courier is not None and getattr(courier, "mailbox", None) is not None:
                         pid = str(courier.mailbox.identity.get("peer_id", ""))
                     self._send_json(200, {"status": "ok", "peer_id": pid})
+                elif path == "/p2p/status":
+                    app = getattr(parent._get_courier(), "app", None)
+                    tracker = getattr(app, "budget_tracker", None) if app else None
+                    used, size = tracker.context_snapshot(app) if tracker else (0, 0)
+                    self._send_json(200, {
+                        "status": "ok",
+                        "active_level": getattr(app, "active_persona_level", None) if app else None,
+                        "model_tier": getattr(app, "current_model_tier", "") if app else "",
+                        "session_tokens": getattr(tracker, "session_tokens", 0) if tracker else 0,
+                        "ctx_used": used,
+                        "ctx_max": size,
+                        "steering_pending": len(getattr(app, "steering_queue", []) or []) if app else 0,
+                    })
                 else:
                     self._send_json(404, {"error": "Not found"})
 
@@ -4137,7 +4183,7 @@ class LocalP2PHttpServer:
                     self._send_json(415, {"error": "Content-Type must be application/json"})
                     return
                 path = self.path.split("?", 1)[0].rstrip("/") or "/"
-                if path not in ("/mcp", "/p2p", "/p2p/s2s", "/p2p/u2u", "/"):
+                if path not in ("/mcp", "/p2p", "/p2p/s2s", "/p2p/u2u", "/p2p/steer", "/"):
                     self._send_json(404, {"error": "Not found"})
                     return
                 try:
@@ -4169,6 +4215,30 @@ class LocalP2PHttpServer:
                 auth_ok, auth_err = self._check_auth(path, raw_body, sender_hint=sender_id)
                 if not auth_ok:
                     self._send_json(401, {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32001, "message": auth_err}})
+                    return
+
+                if path == "/p2p/steer":
+                    courier = parent._get_courier()
+                    app = getattr(courier, "app", None) if courier is not None else None
+                    if app is None:
+                        self._send_json(503, {"error": "App unavailable"})
+                        return
+                    cfg = getattr(app, "config", None)
+                    cfg = cfg if isinstance(cfg, dict) else {}
+                    if str(cfg.get("cecilia_p2p_mode", "quarantine_gate")) == "off":
+                        self._send_json(403, {"error": "Cecilia P2P access disabled"})
+                        return
+                    q = getattr(app, "steering_queue", None)
+                    if not isinstance(q, list):
+                        q = []
+                        app.steering_queue = q
+                    q.append({
+                        "source": str(data.get("source") or params.get("source") or sender_id or "peer")[:64],
+                        "mode": str(data.get("mode") or params.get("mode") or "nudge")[:32],
+                        "message": str(data.get("message") or params.get("message") or "")[:2000],
+                        "ts": time.time(),
+                    })
+                    self._send_json(200, {"status": "queued", "queue_len": len(q)})
                     return
 
                 if method == "serenity/ping":

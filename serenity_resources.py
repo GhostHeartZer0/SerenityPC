@@ -806,7 +806,7 @@ try:
     from System.expert_workflow import CORE_OUTPUT_CONTRACT as _CORE_CONTRACT
 except ImportError:  # frozen-bundle / path edge
     try:
-        from expert_workflow import CORE_OUTPUT_CONTRACT as _CORE_CONTRACT
+        from System.expert_workflow import CORE_OUTPUT_CONTRACT as _CORE_CONTRACT
     except ImportError:
         _CORE_CONTRACT = (
             "Output contract: no decorative emojis, no preamble or sign-off, no raw thought-channel tags, "
