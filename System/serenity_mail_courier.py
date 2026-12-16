@@ -810,7 +810,14 @@ class SerenityMailCrypto:
         legacy SERENITY_SMP_V1\x00 / Brainuke .bmb packets.
         """
         clean_b64 = encoded_packet.strip()
-        if re.fullmatch(r"[A-Za-z0-9_-]+={0,2}", clean_b64):
+        # Base64url (RFC 4648 section 5) validation, ReDoS-safe: peel the
+        # optional 0-2 trailing '=' padding first, then match the remaining body
+        # against the urlsafe alphabet with a single non-ambiguous repetition
+        # ([A-Za-z0-9_-]+). Only single-character classes are repeated, so
+        # matching is strictly linear - no catastrophic backtracking.
+        trailing_pad = len(clean_b64) - len(clean_b64.rstrip("="))
+        body = clean_b64[: len(clean_b64) - trailing_pad]
+        if trailing_pad <= 2 and body and re.fullmatch(r"[A-Za-z0-9_-]+", body):
             pad = (-len(clean_b64)) % 4
             raw_bytes = base64.urlsafe_b64decode(clean_b64 + ("=" * pad))
         else:

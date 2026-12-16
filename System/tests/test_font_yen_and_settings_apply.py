@@ -27,6 +27,8 @@ def test_no_yen_fonts_in_resources_and_configs():
 
     for rel in ("System/config.json", "Users/GhostHeartZer0/config.json"):
         cfg_path = os.path.join(ROOT_DIR, rel)
+        if not os.path.exists(cfg_path):
+            continue  # fresh-clone: untracked per-user config may not exist yet
         with open(cfg_path, "r", encoding="utf-8") as fh:
             cfg = json.load(fh)
         assert cfg.get("ui_font", "").strip().lower() not in YEN_FONTS

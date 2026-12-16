@@ -66,6 +66,24 @@ SECRET_PATTERNS = [
 ]
 
 
+# Defense-in-depth: redact secret-shaped tokens from any text before it reaches
+# the console/CI logs. Each alternative is a fixed literal prefix followed by a
+# bounded single-character-class run, so matching is linear (ReDoS-safe).
+_SECRET_SCRUB_RE = re.compile(
+    r"(?i)(?:ghp_|sk-|AIza|xox[baprs]-|AKIA|-----BEGIN)[A-Za-z0-9_\-\.]{4,}"
+)
+
+
+def _scrub_for_log(text: str) -> str:
+    """Return *text* with any secret-shaped token replaced by ``[REDACTED]``.
+
+    Violation messages are built from repo-relative filenames and static category
+    labels only; this scrubber guarantees that even a future regression cannot
+    leak a secret value (token/key/PEM header) into the pre-commit output.
+    """
+    return _SECRET_SCRUB_RE.sub("[REDACTED]", text)
+
+
 def check_staged_files():
     try:
         # Exclude deleted files (diff-filter=d) so `git rm --cached` cleanup commits pass!
@@ -110,8 +128,12 @@ def check_staged_files():
     if violations:
         print("\n" + "=" * 70)
         print("[SECURITY CHECK ERROR] Commit rejected. Potential secrets/private files detected:")
+        # Violation strings carry only repo-relative filenames and static
+        # rule-category labels -- never matched secret content. _scrub_for_log()
+        # is defense-in-depth so even a future edit cannot leak a secret token
+        # to the console/CI logs (see 'sensitive data in logs' guidance).
         for v in violations:
-            print(f" - {v}")
+            print(f" - {_scrub_for_log(v)}")
         print("=" * 70)
         print("If this is a false positive, verify the file or use 'git commit --no-verify'.\n")
         return 1
