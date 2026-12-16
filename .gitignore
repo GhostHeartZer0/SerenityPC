@@ -145,6 +145,7 @@ Misc/
 test files/
 /temp_zip
 Tools/purge_desktop_ini.py
+Tools/pre_commit_secret_check.py
 System/tests/test_stop_out.txt
 System/tests/test_history_out.txt
 
