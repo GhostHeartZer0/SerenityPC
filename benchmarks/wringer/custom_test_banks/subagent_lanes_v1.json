@@ -1,0 +1,158 @@
+{
+  "lvl1": [
+    {
+      "prompt": "Audit this Python snippet for bugs and constraint violations. Output ONLY [PASS] or [FAIL] per check with a 1-line fix.\n```python\ndef chunk_list(items, size):\n    out = []\n    for i in range(0, len(items), size - 1):\n        out.append(items[i:i + size])\n    return out\n```\nConstraints: 1) Must handle size <= 0 safely. 2) Must produce non-overlapping slices of length <= size.",
+      "reference": "[FAIL] Constraint 1: No guard for size <= 0; add `if size <= 0: raise ValueError('size must be > 0')`. [FAIL] Constraint 2: Step is `size - 1` causing 1-element overlap (and infinite loop when size == 1); change step to `size` in `range(0, len(items), size)`."
+    },
+    {
+      "prompt": "Audit these unit conversions and arithmetic claims. Output [PASS] or [FAIL] per line with exact corrected value:\nA) 4.5 GiB = 4,608 MiB.\nB) 16,384 tokens at 4 chars/token = 65,536 chars.\nC) Latency dropped from 240 ms to 60 ms, a 300% reduction.\nD) 100,000 bytes = 100 KB (SI) and 97.66 KiB (IEC).",
+      "reference": "A) [PASS] (4.5 * 1024 = 4608 MiB). B) [PASS] (16384 * 4 = 65536 chars). C) [FAIL] Percentage reduction is (240 - 60) / 240 = 75% (240 ms to 60 ms is a 4x speedup, not 300% reduction). D) [PASS] (100000 / 1000 = 100 KB; 100000 / 1024 = 97.65625 KiB)."
+    },
+    {
+      "prompt": "Audit this JSON config against schema rules: (1) `max_tokens` must be integer in [256, 65536], (2) `temperature` must be float in [0.0, 2.0], (3) `model_tier` must be one of {fast, search, low, med, high, transcendent}.\nConfig:\n{\"1\": {\"model_tier\": \"ultra\", \"max_tokens\": 128, \"temperature\": 0.7}, \"4\": {\"model_tier\": \"med\", \"max_tokens\": 8192, \"temperature\": 0.4}}",
+      "reference": "[FAIL] Lane 1 `model_tier`: 'ultra' is not in {fast, search, low, med, high, transcendent}; change to 'fast'. [FAIL] Lane 1 `max_tokens`: 128 < 256 minimum; raise to >= 256. [PASS] Lane 1 `temperature`: 0.7 in [0.0, 2.0]. [PASS] Lane 4: all fields valid."
+    },
+    {
+      "prompt": "Audit this 3-bullet summary against rule 'Each bullet must be <= 12 words and cite an exact .py filename':\n- Fixed scroll anchor drift in main.py during collapse.\n- Updated subagent temperature and token cap handling in orchestration manager.\n- Added retry logic in System/tool_registry.py for failed local file reads.",
+      "reference": "[PASS] Bullet 1 (8 words, cites main.py). [FAIL] Bullet 2 (10 words, missing exact .py filename; cite System/orchestration_manager.py). [PASS] Bullet 3 (11 words, cites System/tool_registry.py)."
+    },
+    {
+      "prompt": "Audit this binary search for off-by-one and termination bugs. Output [PASS] or [FAIL] + 1-line fix:\n```python\ndef bsearch(arr, target):\n    lo, hi = 0, len(arr)\n    while lo < hi:\n        mid = (lo + hi) // 2\n        if arr[mid] == target:\n            return mid\n        elif arr[mid] < target:\n            lo = mid\n        else:\n            hi = mid\n    return -1\n```",
+      "reference": "[FAIL] Infinite loop when `arr[mid] < target` and `hi - lo == 1` (or `lo = mid` fails to advance); fix `lo = mid + 1`."
+    },
+    {
+      "prompt": "Audit these 3 memory claims for a 6144 MiB GPU:\n1) Model A (3.9 GiB) + KV cache (1.2 GiB) + overhead (0.8 GiB) fits in 6144 MiB.\n2) Model B (14.4 GiB) fits fully in 6144 MiB VRAM without CPU/RAM offload.\n3) 50% of 163,840 tokens is 81,920 tokens.",
+      "reference": "1) [PASS] (3.9 + 1.2 + 0.8 = 5.9 GiB = 6041.6 MiB <= 6144 MiB, though tight). 2) [FAIL] 14.4 GiB = 14745.6 MiB > 6144 MiB; requires partial GPU/CPU offload. 3) [PASS] (163840 * 0.5 = 81920)."
+    }
+  ],
+  "lvl2": [
+    {
+      "prompt": "Extract ONLY verified facts with exact dates, figures, and source labels from the provided local snippet. End with a 1-line `Filtered/Off-Topic:` note.\n[Source A: System/subagents.json] L1 fast max_tokens=2048 temp=0.2 ctx=16384; L4 med max_tokens=8192 temp=0.4 ctx=16384; L5 high max_tokens=32768 temp=1.0 ctx=65536.\n[Source B: Logs/noise.txt] User had coffee at 08:15; desktop wallpaper changed to obsidian; random cat gif skipped.\n[Source C: Benchmarks/2026-12-13.md] Nemotron-3.5-Lightning-30B-A3B-IQ4_XS (18.9 GB) scored 98% at 16.5 tps on wringer run; RTX 3050 has 6144 MiB VRAM.",
+      "reference": "Must cite Source A (L1 2048/0.2/16384, L4 8192/0.4/16384, L5 32768/1.0/65536) and Source C (2026-12-13, Nemotron-3.5-Lightning-30B-A3B-IQ4_XS 18.9 GB, 98% @ 16.5 tps, RTX 3050 6144 MiB), exclude Source B noise, and end with `Filtered/Off-Topic:` noting Source B (coffee, wallpaper, cat gif)."
+    },
+    {
+      "prompt": "Local repo context extraction (offline mode active — do NOT request web search). Extract exact file paths, line numbers, and bug causes from this snippet, and mark any unprovided detail [UNVERIFIED]:\nSnippet:\n- `System/orchestration_manager.py:811` clamped `sub_params['max_tokens']` to `4096`.\n- `System/subagents.json:30` had L4 `max_tokens: 4096`, causing Gemma-4 26B to truncate at 14,840 chars inside reasoning.\n- `System/config.json:600` has `\"offline_mode\": true`.\nQuestion: What caused L4 truncation and what is L3's exact temperature in `System/subagents.json`?",
+      "reference": "Cites `System/orchestration_manager.py:811` (4096 clamp), `System/subagents.json:30` (L4 max_tokens 4096 causing 14,840-char reasoning truncation on Gemma-4 26B), and `System/config.json:600` (`offline_mode: true`). Marks L3's exact temperature as `[UNVERIFIED]` since it is not in the snippet."
+    },
+    {
+      "prompt": "Resolve conflicting records and extract verified facts with source labels + `Filtered/Off-Topic:` line:\n[Doc 1 - 2026-12-10] `max_session_tokens` default is 1,000,000; Tool Cap is 3072.\n[Doc 2 - 2026-12-13 Docs/BUDGET_LIMITS_AND_TOOL_EXPOSURE.md] `max_session_tokens` default is 5,000,000 (sanity cap 100M); Tool Cap default is 4096 (sanity cap 256K); Compact Trigger default is 80%.\n[Doc 3 - Forum chatter] Someone thinks Tool Cap is 512 tokens and pizza is great.",
+      "reference": "Identifies Doc 2 (2026-12-13) as authoritative over Doc 1 (2026-12-10): `max_session_tokens=5,000,000` (cap 100M), `tool_output_token_cap=4096` (cap 256K), `compact_trigger_pct=80%`. Flags conflict with Doc 1 (`1M` / `3072`). Filters Doc 3 chatter in `Filtered/Off-Topic:`."
+    },
+    {
+      "prompt": "Extract exact model inventory and sizes from this scan:\n[S:/LLM] NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf (3.85 GB), NVIDIA-Nemotron-3.5-Lightning-30B-A3B-IQ4_XS.gguf (18.90 GB), Olmo-3-7B-Think-UD-Q4_K_XL.gguf (4.60 GB), Phi-4-mini-reasoning-UD-Q4_K_XL.gguf (2.40 GB), granite-4.2-3b-Q6_K.gguf (3.00 GB).\n[EnvM/Models] gemma-4-E2B_q4_0-it_Doctored.gguf (4.00 GB), gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL_Doctored.gguf (4.00 GB).\nTask: List ONLY models <= 5.0 GB with exact filenames and sizes; end with `Filtered/Off-Topic:`.",
+      "reference": "Lists Bolt-E4B (3.85 GB), Olmo-3-7B-Think (4.60 GB), Phi-4-mini-reasoning (2.40 GB), granite-4.2-3b-Q6_K (3.00 GB), gemma-4-E2B_q4_0-it_Doctored (4.00 GB), gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL_Doctored (4.00 GB). Excludes Lightning-30B-A3B (18.90 GB > 5.0 GB) in `Filtered/Off-Topic:`."
+    },
+    {
+      "prompt": "Distill verified telemetry from this log excerpt (no guessing):\n19:01:02 [ENGINE] Loaded gemma-4-E4B-it-heretic-QAT-UD-Q4_K_XL_Doctored.gguf | n_ctx=49152 | gpu_layers=99\n19:01:05 [VRAM] Used: 4120 MiB / 6144 MiB | Shared: 0.28 GiB\n19:01:09 [OFFLINE MODE] Live web search blocked by offline policy for query: 'python 3.14 release'\n19:01:12 [DEBUG] UI repaint 4ms\nSummarize state, active model, VRAM headroom, and any blocked action. End with `Filtered/Off-Topic:`.",
+      "reference": "Reports exact model filename, n_ctx=49152, gpu_layers=99, VRAM 4120/6144 MiB (2024 MiB free headroom, 0.28 GiB shared), and blocked live web search (`offline_mode` for `'python 3.14 release'`). Filters `[DEBUG] UI repaint 4ms` in `Filtered/Off-Topic:`."
+    },
+    {
+      "prompt": "Verify whether the claim 'All 7 lanes in wringer_highscores.json have anomaly_count == 0' is true based on this extract:\nlvl1: average_score=10.0, last_anomaly_count=2\nlvl2: average_score=9.92, last_anomaly_count=0\nlvl3: average_score=10.0, last_anomaly_count=0\nlvl4: average_score=10.0, last_anomaly_count=0\nlvl5: average_score=10.0, last_anomaly_count=3\nlvl6: average_score=10.0, last_anomaly_count=0\nlvl7: average_score=10.0, last_anomaly_count=0\nEnd with `Filtered/Off-Topic:`.",
+      "reference": "Refutes the claim: lvl1 has `last_anomaly_count=2` and lvl5 has `last_anomaly_count=3` (5 anomalies total across those two lanes; 5 of 7 lanes are 0). Includes `Filtered/Off-Topic:`."
+    }
+  ],
+  "lvl3": [
+    {
+      "prompt": "Reconcile these messy ledger notes into 4 sections (Core Intent, Load-Bearing Facts, Conflicts/Gaps, Dropped Noise):\n- Note 1 (12/11): Chris wants Lvl 1-6 subagents benchmarked, top 3 models per Lvl.\n- Note 2 (12/12): `System/config.json` maps `low -> Inkling-2-Mini-UD-Q4_K_XL.gguf`, `med -> gemma-4-26B-A4B`, `high -> gemma-4-26B_q4_0`.\n- Note 3 (12/13): Lvl 3's `subagents.json` has `max_tokens: 4096, temperature: 0.3, context_budget_tokens: 16384`.\n- Note 4: `orchestration_manager.py` previously ignored `subagents.json` temperature when `params` came from `_get_inference_params()`.\n- Note 5: Maybe switch theme to neon green later? Also check `TODO.txt:68` about Lvl 3 being the bookkeeper.",
+      "reference": "Correctly separates: Core Intent (benchmark & select top-3 models for L1-L6, align L3 bookkeeper), Load-Bearing Facts (exact config.json tier map, subagents.json L3 params, TODO.txt:68), Conflicts/Gaps (temperature override bug in orchestration_manager.py; no benchmark scores for new bank yet), Dropped Noise (neon green theme idea)."
+    },
+    {
+      "prompt": "Produce a strict reconciliation ledger (Core Intent, Load-Bearing Facts, Conflicts/Gaps, Dropped Noise) for these two tool logs:\nRun A: `list_directory(System)` -> 42 files; `read_file(System/subagents.json)` -> L1 max_tokens=2048, L4 max_tokens=4096.\nRun B: `TODO.txt` claims L4 `max_tokens` was raised to `8192`, and `system_prompt_editor.py` clamps edited subagent `max_tokens` at `16384` while L5 default is `32768`.\nNoise: Terminal cursor blinked twice.",
+      "reference": "Identifies the exact contradiction between Run A (`subagents.json` L4=4096) and Run B (`TODO.txt` claim of 8192), flags the `system_prompt_editor.py` 16384 clamp vs L5 32768 conflict, preserves 42 files count, and drops cursor blink noise."
+    },
+    {
+      "prompt": "Stage and deduplicate these overlapping bug reports into Core Intent, Load-Bearing Facts, Conflicts/Gaps, Dropped Noise:\n- Report 1: Closing a thought dropdown in `main.py` deletes recent messages below it.\n- Report 2: `end_mark` had `tk.RIGHT` gravity in `_create_proxy_dropdown` (`main.py:9371`), causing deletions to swallow text inserted after `end_mark`.\n- Report 3: Clicking `[+]`/`[-]` on an old dropdown loses scroll position and hides recent history off-screen.\n- Report 4: Unrelated font issue (`Backslash -> Yen`) already marked `[x]` done in `TODO.txt:27`.",
+      "reference": "Deduplicates Reports 1-3 into the two mechanisms (RIGHT mark gravity swallowing text + missing layout sync/scroll anchor on toggle), cites `main.py:9371`, notes Report 4 as already resolved/dropped noise."
+    },
+    {
+      "prompt": "Verify ledger integrity of this budget config snapshot (Core Intent, Load-Bearing Facts, Conflicts/Gaps, Dropped Noise):\n- `System/config.json`: `max_tokens_per_step=16384`, `max_tokens_per_cycle=32768`, `max_session_tokens=5000000`, `tool_output_token_cap=16384`, `compact_trigger_pct=97`.\n- `Docs/BUDGET_LIMITS_AND_TOOL_EXPOSURE.md`: Defaults are `4096 / 32000 / 5000000 / 4096 / 80%`; Sanity caps are `262144 / 1048576 / 100000000 / 262144 / 99%`.\n- `orchestration_manager.py`: Previously never called `budget_tracker.add_step_tokens()`.",
+      "reference": "Confirms config values are within sanity caps (valid overrides above defaults), flags the gap that `orchestration_manager.py` bypassed `budget_tracker.add_step_tokens()`, and structures all 4 sections cleanly."
+    },
+    {
+      "prompt": "Organize this multi-file dependency map into Core Intent, Load-Bearing Facts, Conflicts/Gaps, Dropped Noise:\n- `main.py:921` calls `wire_serenity_app(self)` from `System/serenity_p2p_ui_wiring.py`.\n- `wire_serenity_app` overrides `_handle_subagent_spawn`, `_handle_subagent_stream`, `_handle_subagent_done`.\n- `orchestration_manager.py:744` sends `_log_subagent` to `tool_log_update` instead of a dedicated `subagent_log_update`.\n- `TODO.txt:66` asks for a subagents log menu left of thought log.",
+      "reference": "Captures the exact wiring override (`main.py:921` -> `wire_serenity_app`), identifies the gap (`tool_log_update` instead of `subagent_log_update`, no 5th tab left of thought log yet), and keeps all 4 sections crisp."
+    },
+    {
+      "prompt": "Audit this Wringer highscore summary for internal consistency (Core Intent, Load-Bearing Facts, Conflicts/Gaps, Dropped Noise):\n- `lvl1`: #1 = `10.0`, `last_anomaly_count=2`, `speed_model=gemma-3-270m` (288.2 tps, score 2.0/10).\n- `lvl4`: #1 = `NVIDIA-Nemotron-3.5-Lightning-30B-A3B-IQ4_XS.gguf` (`10.0`, `decode_tps=285.82`).\n- Note: Lightning-30B-A3B actually decodes around 16.5 tps on RTX 3050, while `gemma-3-270m` decodes at 285.82 tps!",
+      "reference": "Flags the data corruption/conflict in `lvl4` highscore (`Lightning-30B-A3B` listed with `decode_tps=285.82`, which matches `gemma-3-270m`'s speed rather than 30B-A3B's ~16.5 tps) and the saturation at `10.0`."
+    }
+  ],
+  "lvl4": [
+    {
+      "prompt": "Analyze subtext, tone, and strategy in <= 120 words (3 bullets: Detected State, Grounded Strategy, Tone Pitfalls):\nUser message: \"BUG: When scrolling up past tool calls, subagents, etc and open one to read it, then shut it, the recent history vanishes! like it pushes the rest off a viewing cliff, being lost. help?\"",
+      "reference": "Detected State: Frustrated/urgent due to apparent data/history loss during normal UI inspection. Grounded Strategy: Acknowledge the scroll-cliff bug directly, explain the root cause briefly, and present the concrete fix immediately. Tone Pitfalls: Avoid defensive excuses or minimizing the bug as user error. Must be <= 120 words."
+    },
+    {
+      "prompt": "Analyze subtext, tone, and strategy in <= 120 words (3 bullets: Detected State, Grounded Strategy, Tone Pitfalls):\nUser message: \"Explicit permission is required to edit persona logic. Instead provide a plan or several to me so I may approve, disapprove, or choose.\"",
+      "reference": "Detected State: Neutral/procedural boundary-setting (NOT upset or conflicted). Grounded Strategy: Respect the rule strictly, propose clear numbered options/plans without touching persona files, and ask which option to proceed with. Tone Pitfalls: Do not invent emotional conflict or apologize excessively; do not edit protected files preemptively. Must be <= 120 words."
+    },
+    {
+      "prompt": "Analyze subtext, tone, and strategy in <= 120 words (3 bullets: Detected State, Grounded Strategy, Tone Pitfalls):\nUser message: \"Run tests, find the optimal 3 models per Lvl, Hone & Refine. Note L4 is my favorite, ironic its config broke.\"",
+      "reference": "Detected State: Engaged, pragmatic, mildly amused/ironic about L4's config defect. Grounded Strategy: Fix L4's config (`max_tokens`) cleanly, run objective subagent benchmarks, and present ranked top-3 options per level. Tone Pitfalls: Don't over-flatter L4 or hide its truncation defect. Must be <= 120 words."
+    },
+    {
+      "prompt": "Analyze subtext, tone, and strategy in <= 120 words (3 bullets: Detected State, Grounded Strategy, Tone Pitfalls):\nUser message: \"oh, this is exciting - add a subagents log menu, left of thought log!\"",
+      "reference": "Detected State: Enthusiastic and energized about a concrete UI improvement. Grounded Strategy: Deliver the exact placement (left of thought log) with live subagent streaming cleanly and concisely. Tone Pitfalls: Don't dampen momentum with unnecessary caveats or misplace the tab order. Must be <= 120 words."
+    },
+    {
+      "prompt": "Analyze subtext, tone, and strategy in <= 120 words (3 bullets: Detected State, Grounded Strategy, Tone Pitfalls):\nUser message: \"ensure context is retained properly thru '[CTX AUTO-SCALE]' + check tool budget\"",
+      "reference": "Detected State: Focused, technical, verification-oriented (no emotional friction). Grounded Strategy: Verify context preservation across auto-scale and confirm tool budget enforcement with concrete test evidence. Tone Pitfalls: Do not fabricate interpersonal subtext on a purely technical instruction. Must be <= 120 words."
+    },
+    {
+      "prompt": "Analyze subtext, tone, and strategy in <= 120 words (3 bullets: Detected State, Grounded Strategy, Tone Pitfalls):\nUser message: \"change the new Token / Context readout in settings to between the GPU/CPU stats & Avatar. single line, expand if long hover.\"",
+      "reference": "Detected State: Clear, directive, prefers compact UI without clutter. Grounded Strategy: Place a crisp single-line readout in the exact requested slot with delayed hover expansion and remove the settings duplicate. Tone Pitfalls: Avoid making it multi-line by default or triggering jittery instant hover popups. Must be <= 120 words."
+    }
+  ],
+  "lvl5": [
+    {
+      "prompt": "First-principles verification (<= 220 words): State Verdict (`VALID` or `INVALID`), the exact load-bearing/failing step, and conclusion.\nClaim: \"In Tkinter `Text`, setting `end_mark` with `tk.RIGHT` gravity at the same index as `start_mark` (right before the trailing newline) guarantees `hist.delete(start_mark, end_mark)` only deletes that dropdown's body, even if other code later inserts text at `tk.END`.\"",
+      "reference": "Verdict: INVALID. Failing step: If `start_mark` and `end_mark` sit at `end-2c` and later code deletes from `end_mark` to `tk.END` (or inserts at `end_mark` while gravity is `tk.RIGHT`), `end_mark` advances past newly inserted history while `start_mark` (`tk.LEFT`) stays behind; subsequent `hist.delete(start_mark, end_mark)` then deletes all intervening recent chat history. Conclusion: Use `tk.LEFT` gravity on `end_mark` at rest and delete only ranges carrying the unique `block_id` tag."
+    },
+    {
+      "prompt": "First-principles verification (<= 220 words): State Verdict (`VALID` or `INVALID`), load-bearing step, and conclusion.\nClaim: \"On a 6144 MiB GPU, loading `Qwen4-35B-A3B-UD-IQ4_XS` (~20 GB) as Orchestrator and swapping to 5 different subagent models (`E2B`, `E4B`, `Inkling-2`, `26B-A4B`, `26B-q4`) in a 5-call batch with per-call restore performs `2 * 5 = 10` full model swaps, whereas deferring restore until batch end performs `5 + 1 = 6` swaps.\"",
+      "reference": "Verdict: VALID. Load-bearing step: Each `run_subagent` with `restore_orchestrator=True` swaps `Orch -> Sub` (+1) and `Sub -> Orch` (+1) = 2 swaps/call (`10` total for 5 calls). Deferring restore across consecutive `delegate_subtask` calls swaps `Orch -> S1 -> S2 -> S3 -> S4 -> S5` (5 swaps) + `S5 -> Orch` (1 swap) = 6 swaps (saving 4 full evacuations/reloads, ~40% swap reduction). Note: only holds if consecutive subagents use distinct models."
+    },
+    {
+      "prompt": "First-principles verification (<= 220 words): State Verdict (`VALID` or `INVALID`), failing/load-bearing step, and conclusion.\nClaim: \"In `System/orchestration_manager.py`, setting `if 'temperature' not in sub_params: sub_params['temperature'] = prof['temperature']` ensures each subagent uses its `subagents.json` temperature when `params` comes from `app._get_inference_params()`.\"",
+      "reference": "Verdict: INVALID. Failing step: `app._get_inference_params()` already populates `'temperature'` (e.g., `1.0` for `transcendent`), so `'temperature' not in sub_params` evaluates to `False` and `prof['temperature']` is never applied. Conclusion: Subagents silently inherit the Orchestrator's temperature unless `sub_params['temperature']` is explicitly set from `prof`."
+    },
+    {
+      "prompt": "First-principles verification (<= 220 words): State Verdict (`VALID` or `INVALID`), failing/load-bearing step, and conclusion.\nClaim: \"Tukey IQR outlier detection (`q25 - 1.5*iqr`, `q75 + 1.5*iqr`) on `decode_tps` in `Wringer.py` reliably catches model reasoning-truncation errors and empty answers on `lvl6` (2 prompts) and `lvl7` (3 prompts).\"",
+      "reference": "Verdict: INVALID. Failing step: Two independent failures—(1) `detect_anomalies_and_stats` returns `0` whenever `len(values) < 4`, so `lvl6` (n=2) and `lvl7` (n=3) ALWAYS report `0` anomalies; (2) IQR only inspects `decode_tps` speed outliers, completely ignoring reasoning truncation or empty answers. Conclusion: Add explicit quality anomaly counters alongside speed IQR."
+    },
+    {
+      "prompt": "First-principles verification (<= 220 words): State Verdict (`VALID` or `INVALID`), load-bearing step, and conclusion.\nClaim: \"A 4096-token `max_tokens` cap on L4 (`gemma-4-26B-A4B`, `enable_thinking=True`) can produce an empty visible answer even when the model generated ~3,700 tokens.\"",
+      "reference": "Verdict: VALID. Load-bearing step: With `enable_thinking=True`, the model emits `<|channel>thought...` first. If internal reasoning consumes all 4096 tokens before `<channel|>` is emitted, `finish_reason='length'` terminates generation inside the thought channel, so `split_thoughts_and_answer` returns `(thought, '')` — zero visible output. Conclusion: Raise `max_tokens` (e.g. 8192) and/or add a non-thinking recovery pass."
+    },
+    {
+      "prompt": "First-principles verification (<= 220 words): State Verdict (`VALID` or `INVALID`), failing/load-bearing step, and conclusion.\nClaim: \"A thread-safe `BudgetTracker` with `threading.Lock()` protecting `session_tokens` prevents race conditions when `BudgetTracker` is updated from both the normal generation thread and subagent threads, AND guarantees `max_session_tokens` is never exceeded mid-generation.\"",
+      "reference": "Verdict: INVALID. Load-bearing/failing step: The first half (thread-safe `session_tokens` accumulation under `threading.Lock()`) is valid, but the second half is false — `max_session_tokens` is a soft halt checked only before tool-loop / subagent dispatch, not mid-stream inside token generation, so an active step can overshoot the cap before halting. Conclusion: Mark as soft-cap enforcement."
+    }
+  ],
+  "lvl6": [
+    {
+      "prompt": "Reconcile these worker briefings into Unified Recommendation, Resolved Contradictions, and Residual Risk (<= 180 words):\n- L1 (Speedy): Recommends raising L1 `temp` 0.2->0.7, swapping L1 to `model_tier=ultra`, and raising L1 `context_budget_tokens` 8192->16384.\n- L2 (Searcher): Returned '[OFFLINE MODE] Live web search blocked' on a local repo crawl.\n- L4 (Confidant): Truncated at 14,840 chars inside reasoning at `max_tokens=4096`.\n- L5 (Brains): Confirmed `ultra` tier does not exist in `System/config.json`; confirmed 5/7 Wringer lanes saturate at 10.0.",
+      "reference": "Unified Recommendation: Keep L1 temp=0.2, raise L1 ctx_budget to 16384, raise L4 max_tokens to 8192 + recovery pass, route L2 local crawls locally, and replace saturated Wringer bank before model swaps. Resolved Contradictions: Reject L1's `ultra` tier (non-existent per L5) and temp=0.7 (hurts deterministic auditing). Residual Risk: New benchmark bank still needs live GPU sweep."
+    },
+    {
+      "prompt": "Reconcile these worker briefings into Unified Recommendation, Resolved Contradictions, and Residual Risk (<= 180 words):\n- L1: `[PASS]` `System/subagents.json` valid JSON; `[FAIL]` `system_prompt_editor.py` caps `max_tokens` at 16384 while L5 uses 32768.\n- L3: Bookkeeper notes `orchestration_manager.py` clamps `sub_params['max_tokens']` to `4096` at line 811.\n- L5: Verified `16384 < 32768` and `4096` clamp overrides L4's 8192 if unpatched.",
+      "reference": "Unified Recommendation: Raise `system_prompt_editor.py` cap from 16384 to 65536 and remove the 4096 clamp in `orchestration_manager.py` so `prof['max_tokens']` (L4=8192, L5=32768) is honored. Resolved Contradictions: Both editor and runtime clamps blocked higher subagent budgets. Residual Risk: High `max_tokens` on 26B/35B models increases latency if reasoning isn't bounded."
+    },
+    {
+      "prompt": "Reconcile these worker briefings into Unified Recommendation, Resolved Contradictions, and Residual Risk (<= 180 words):\n- L1: `settings_tabs.py` `right_col` uses `width=340` + `pack_propagate(False)` + `height=220` `scroll_host`.\n- L2: Local check confirms 22 tools in `GemmaToolRegistry.DEFAULT_TOOLS`.\n- L4: User specifically asked to move Token/Context readout between GPU/CPU stats and Avatar (single line, expand on long hover).\n- L5: Moving Token readout out of `right_col` + switching `build_agents_tab` to `grid` eliminates both the blank void and nested scroll cutoff.",
+      "reference": "Unified Recommendation: Convert `build_agents_tab` to `grid`, remove `pack_propagate(False)` and nested `scroll_host` (render all 22 tools directly), and place compact Token/Context bar between `stats_frame` and Avatar with 650ms hover expansion. Resolved Contradictions: None; all lanes align. Residual Risk: Verify canvas positioning in `_position_canvas_elements` so hover expansion overlays Avatar cleanly."
+    },
+    {
+      "prompt": "Reconcile these worker briefings into Unified Recommendation, Resolved Contradictions, and Residual Risk (<= 180 words):\n- L2: `wringer_highscores.json` shows `lvl1..lvl7` almost all 10.0, EXCEPT `carwash` is 6.0.\n- L3: `lvl4` lists `Lightning-30B-A3B` at `285.82 t/s` (suspicious speed).\n- L5: `Wringer.py` `run_evaluation` calls `input()` on existing checkpoints, blocking automated CLI sweeps.",
+      "reference": "Unified Recommendation: Build a non-interactive sweep CLI (`run_subagent_sweep.py`) with `--no-resume`/`--resume` flags and a discriminating `subagent_lanes_v1.json` bank (L1-L6) that tracks quality anomalies alongside `decode_tps`. Resolved Contradictions: Highscores' 10.0 saturation and `285.82 t/s` anomaly prove old telemetry cannot rank subagent models. Residual Risk: Live GPU sweep time depends on model count."
+    },
+    {
+      "prompt": "Reconcile these worker briefings into Unified Recommendation, Resolved Contradictions, and Residual Risk (<= 180 words):\n- L1: `log_switch_canvas` in `main.py` has 4 slots (`thought`, `tool`, `error`, `diag`).\n- L3: `orchestration_manager.py` sends `_log_subagent` to `tool_log_update`; `serenity_p2p_ui_wiring.py` only logs `subagent_stream` to `tool_log` in `logs_only` mode.\n- L4: User wants a dedicated `subagents` log menu left of `thought` log.",
+      "reference": "Unified Recommendation: Expand `log_switch_canvas` to 5 slots with `subagent` at slot 0 (left of `thought` at slot 1, keeping `thought` default), add `self.subagent_log`, and route `_log_subagent` + `handle_subagent_spawn/stream/done` to `subagent_log_update`/`_buffer_subagent_log` across all modes. Resolved Contradictions: Decouples subagent streaming from `tool_log`. Residual Risk: Update `apply_current_theme` for all 5 canvas icons."
+    },
+    {
+      "prompt": "Reconcile these worker briefings into Unified Recommendation, Resolved Contradictions, and Residual Risk (<= 180 words):\n- L1: `serenity_resources.py` is protected by Rule 1 (no edits without explicit user permission).\n- L3: `system_prompt_editor.py` stores per-user overrides in `Users/<user>/level_customizations.json`.\n- L5: `model_swap_synchronous` and `model_swap` do not call `orchestration_manager.reload_subagent_profiles()`.",
+      "reference": "Unified Recommendation: Keep `serenity_resources.py` untouched; wire `_refresh_prompt_profiles()` on OTL swaps (`model_swap`, `model_swap_synchronous`, `_handle_load_success`) and on `write_file`/`patch_file` edits to `subagents.json`/`level_customizations.json`, and formulate a refinement prompt for Serenity Prime to propose prompt/config improvements for user approval. Resolved Contradictions: Runtime overrides work without violating Rule 1. Residual Risk: Encrypted `.encz` stores require unlocked vault."
+    }
+  ]
+}

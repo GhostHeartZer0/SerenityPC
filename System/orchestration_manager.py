@@ -658,6 +658,8 @@ class OrchestrationManager:
 
     def __init__(self, app_ref=None):
         self.app = app_ref
+        from System.subagent_bus import SubagentMessageBus
+        self.subagent_bus = SubagentMessageBus()
         self._profiles: Dict[int, Dict[str, Any]] = {}
         self.reload_subagent_profiles()
 
@@ -741,7 +743,7 @@ class OrchestrationManager:
 
         def _log_subagent(msg: str):
             if pq:
-                try: pq.put({"status": "tool_log_update", "content": f"\n{msg}"})
+                try: pq.put({"status": "subagent_log_update", "content": str(msg), "tag": "subagent_body"})
                 except Exception: pass
 
         def _log_agentic(msg: str):
@@ -779,6 +781,102 @@ class OrchestrationManager:
 
         return pq, _log_diag, _log_subagent, _log_agentic, _emit_dropdown
 
+    @staticmethod
+    def _is_local_search_task(task_description: str, search_query: str = "") -> bool:
+        """Detects local repository/filesystem crawl tasks so L2 never routes them to web_search."""
+        blob = f"{task_description or ''} {search_query or ''}".lower()
+        local_markers = (
+            ".py", ".json", ".md", ".txt", ".gguf", ".bat", ".ps1", ".yaml", ".yml",
+            "system/", "system\\", "benchmarks/", "benchmarks\\", "users/", "users\\",
+            "s:/", "s:\\", "c:/", "c:\\", "repo", "codebase", "directory", "folder",
+            "inventory", "local file", "workspace", "todo.txt", "changelog",
+        )
+        return any(m in blob for m in local_markers)
+
+    def _is_offline(self) -> bool:
+        try:
+            from System.network_guard import is_offline_mode
+            if is_offline_mode():
+                return True
+        except Exception:
+            pass
+        cfg = getattr(self.app, "config", None) or {}
+        return bool(cfg.get("offline_mode", False))
+
+    def _gather_local_search_context(self, task_description: str, search_query: str = "", limit_chars: int = 3500) -> str:
+        """Best-effort read-only local evidence gathering via tool_registry for L2 local-path tasks."""
+        reg = getattr(self.app, "tool_registry", None)
+        if reg is None or not hasattr(reg, "execute"):
+            return ""
+        blob = f"{task_description or ''}\n{search_query or ''}"
+        path_hits = re.findall(
+            r'(?:[A-Za-z]:[\\/][^\s"\'<>|]+|(?:System|benchmarks|Users|Docs|Tools|Training Station)[\\/][^\s"\'<>|]+|[A-Za-z0-9_.\-]+\.(?:py|json|md|txt|gguf))',
+            blob,
+        )
+        seen = []
+        for p in path_hits:
+            p_clean = p.rstrip(".,;:)]}")
+            if p_clean and p_clean not in seen:
+                seen.append(p_clean)
+        snippets = []
+        for p in seen[:3]:
+            try:
+                if "." in os.path.basename(p):
+                    out = reg.execute("read_file_range", {"path": p, "start_line": 1, "end_line": 80})
+                else:
+                    out = reg.execute("list_directory", {"path": p})
+                if out:
+                    snippets.append(f"[{p}]\n{str(out)[:1200]}")
+            except Exception as e:
+                snippets.append(f"[{p}] Notice: {e}")
+        if not snippets and ("repo" in blob.lower() or "codebase" in blob.lower() or "workspace" in blob.lower()):
+            try:
+                out = reg.execute("list_directory", {"path": "."})
+                if out:
+                    snippets.append(f"[.]\n{str(out)[:1200]}")
+            except Exception:
+                pass
+        return "\n\n".join(snippets)[:limit_chars]
+
+    def _record_subagent_anomaly(
+        self,
+        subagent_level: int,
+        anomaly_type: str,
+        detail: str = "",
+        thought_chars: int = 0,
+        output_chars: int = 0,
+        max_tokens: int = 0,
+        duration_ms: float = 0.0,
+    ) -> None:
+        """Appends structured subagent anomaly telemetry to System/Logs/subagent_anomalies.jsonl."""
+        try:
+            prof = self.get_subagent_profile(subagent_level)
+            tier = prof.get("model_tier") or self.LVL_TO_TIER.get(subagent_level, "fast")
+            model_p = (
+                (getattr(self.app, "model_paths", None) or {}).get(tier)
+                or getattr(self.app, "model_path", "")
+                or ""
+            )
+            log_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "Logs")
+            os.makedirs(log_dir, exist_ok=True)
+            rec = {
+                "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "level": int(subagent_level),
+                "tier": tier,
+                "model": os.path.basename(model_p) if model_p else "",
+                "anomaly_type": str(anomaly_type),
+                "detail": str(detail)[:300],
+                "thought_chars": int(thought_chars),
+                "output_chars": int(output_chars),
+                "max_tokens": int(max_tokens),
+                "duration_ms": round(float(duration_ms), 1),
+            }
+            path = os.path.join(log_dir, "subagent_anomalies.jsonl")
+            with open(path, "a", encoding="utf-8", newline="\n") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        except Exception:
+            pass
+
     def _invoke_subagent_llm(
         self,
         subagent_level: int,
@@ -795,65 +893,252 @@ class OrchestrationManager:
         2. Clean visible output streams into the subagent's collapsible dropdown.
         Returns (clean_thought, clean_output).
         """
+        t_inv = time.time()
         prof = self.get_subagent_profile(subagent_level)
-        sub_params = dict(params or {})
-        if "stop" not in sub_params and self.app and hasattr(self.app, "stop_strings_config"):
-            tier = prof.get("model_tier") or self.app.current_model_tier
-            raw_str = (
-                self.app.stop_strings_config.get(tier)
-                or self.app.stop_strings_config.get(getattr(self.app, "current_model_tier", ""))
-                or "###,<|endoftext|>,<|im_end|>,<|turn>,<turn|>,<|tool_response>,<tool_response|>,<eos>"
-            )
-            merged = [s.strip() for s in str(raw_str).split(",") if s.strip()]
-            if merged:
-                sub_params["stop"] = merged
-        prof_max = int(prof.get("max_tokens", 2048))
-        sub_params["max_tokens"] = max(prof_max, min(int(sub_params.get("max_tokens", prof_max)), 4096))
-        if "temperature" not in sub_params:
-            sub_params["temperature"] = float(prof.get("temperature", 0.3))
+        tier = prof.get("model_tier") or getattr(self.app, "current_model_tier", None) or self.LVL_TO_TIER.get(subagent_level, "fast")
+
+        sub_params: Dict[str, Any] = {}
+        if params:
+            for k, v in params.items():
+                if k not in ("temperature", "max_tokens", "stop", "top_p", "min_p", "top_k", "repeat_penalty", "presence_penalty", "frequency_penalty"):
+                    sub_params[k] = dict(v) if isinstance(v, dict) else v
+
+        # Pull tier-native sampling defaults from app configs when available
+        if self.app is not None:
+            for cfg_attr, p_key in (
+                ("top_p_config", "top_p"),
+                ("min_p_config", "min_p"),
+                ("top_k_config", "top_k"),
+                ("repeat_penalty_config", "repeat_penalty"),
+                ("presence_penalty_config", "presence_penalty"),
+                ("frequency_penalty_config", "frequency_penalty"),
+            ):
+                cfg_map = getattr(self.app, cfg_attr, None)
+                if isinstance(cfg_map, dict) and tier in cfg_map:
+                    sub_params[p_key] = cfg_map[tier]
+
+            if hasattr(self.app, "stop_strings_config") and isinstance(self.app.stop_strings_config, dict):
+                raw_str = (
+                    self.app.stop_strings_config.get(tier)
+                    or self.app.stop_strings_config.get(getattr(self.app, "current_model_tier", ""))
+                    or "###,<|endoftext|>,<|im_end|>,<|turn>,<turn|>,<|tool_response>,<tool_response|>,<eos>"
+                )
+                merged = [s.strip() for s in str(raw_str).split(",") if s.strip()]
+                if merged:
+                    sub_params["stop"] = merged
+
+        if "stop" not in sub_params and params and "stop" in params:
+            sub_params["stop"] = params["stop"]
+
+        prof_max = max(256, int(prof.get("max_tokens", 2048)))
+        sub_params["max_tokens"] = prof_max
+        sub_params["temperature"] = float(prof.get("temperature", 0.3))
+
+        if "reasoning_effort" in prof or "enable_thinking" in prof:
+            ctk = dict(sub_params.get("chat_template_kwargs") or {})
+            if "reasoning_effort" in prof:
+                ctk["reasoning_effort"] = prof["reasoning_effort"]
+            if "enable_thinking" in prof:
+                ctk["enable_thinking"] = bool(prof["enable_thinking"])
+            sub_params["chat_template_kwargs"] = ctk
 
         msgs = [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_content},
         ]
 
-        _q4_think = bool(
-            self.app
-            and hasattr(self.app, "_is_qwen4_model")
-            and self.app._is_qwen4_model(getattr(self.app, "model", None), getattr(self.app, "model_path", ""))
-            and bool((sub_params.get("chat_template_kwargs") or {}).get("enable_thinking", True))
-        )
+        _preopened = False
+        if self.app is not None:
+            _model = getattr(self.app, "model", None)
+            _mpath = getattr(self.app, "model_path", "")
+            _think_on = bool((sub_params.get("chat_template_kwargs") or {}).get("enable_thinking", True))
+            if hasattr(self.app, "_is_preopened_thought_model"):
+                _preopened = bool(self.app._is_preopened_thought_model(_model, _mpath) and _think_on)
+            elif hasattr(self.app, "_is_qwen4_model"):
+                _preopened = bool(self.app._is_qwen4_model(_model, _mpath) and _think_on)
+
         _task_line = next((ln.strip() for ln in (user_content or "").splitlines() if ln.strip()), "")
-        if _task_line.lower().startswith("task:"):
-            _task_line = _task_line[5:].strip()
+        if _task_line.lower().startswith("task:") or _task_line.lower().startswith("assigned task:"):
+            _task_line = _task_line.split(":", 1)[1].strip()
         _activity_label = f"Lvl {subagent_level}: {_task_line[:72]}" if _task_line else f"Lvl {subagent_level} working"
         demux = _SubagentThoughtDemux(
             lambda chunk: emit_dropdown(sub_id, "stream", subagent_level, chunk=chunk),
-            start_in_thought=_q4_think,
+            start_in_thought=_preopened,
             activity_label=_activity_label,
         )
         raw_out = ""
+        reg = getattr(self.app, "tool_registry", None) if self.app else None
+        cfg_d = (getattr(self.app, "config", {}) or {}) if self.app else {}
+        model_obj = getattr(self.app, "model", None) if self.app else None
+        use_native_decls = bool(
+            self.app and hasattr(self.app, "_supports_native_tool_declarations")
+            and self.app._supports_native_tool_declarations(model_obj)
+        )
+        use_native_msgs = bool(
+            self.app and hasattr(self.app, "_supports_native_tool_messages")
+            and self.app._supports_native_tool_messages(model_obj)
+        )
+        allowed_names: Optional[set] = None
+        if reg is not None:
+            try:
+                from System.subagent_tool_center import get_effective_subagent_tools
+                overrides = cfg_d.get("subagent_tool_overrides") if isinstance(cfg_d, dict) else {}
+                ov_entry = (overrides or {}).get(str(int(subagent_level))) if isinstance(overrides, dict) else None
+                def_level = 2 if (
+                    subagent_level < 2
+                    and isinstance(ov_entry, dict)
+                    and not ov_entry.get("use_default", True)
+                    and ov_entry.get("enabled_tools")
+                ) else subagent_level
+                all_defs = reg.get_definitions(level=def_level, user_query=user_content)
+                allowed_names = set(get_effective_subagent_tools(
+                    subagent_level,
+                    [d.get("function", {}).get("name", "") for d in all_defs],
+                    cfg_d,
+                ))
+                sub_defs = [d for d in all_defs if d.get("function", {}).get("name", "") in allowed_names]
+                if sub_defs:
+                    if use_native_decls:
+                        sub_params["tools"] = sub_defs
+                    else:
+                        tool_lines = []
+                        for d in sub_defs:
+                            fn = d.get("function", {})
+                            fn_name = fn.get("name", "")
+                            props = list((fn.get("parameters") or {}).get("properties", {}).keys())
+                            sig_args = ", ".join(f"{p}=..." for p in props)
+                            desc = str(fn.get("description", "")).splitlines()[0][:100]
+                            tool_lines.append(f"def {fn_name}({sig_args}):  # {desc}")
+                        msgs[0]["content"] = (
+                            f"{msgs[0]['content']}\n\n[PROGRAMMATIC TOOL CALLING]:\n"
+                            + "\n".join(tool_lines)
+                        ).strip()
+            except Exception:
+                pass
 
         if self.app and hasattr(self.app, "_run_blocking_inference"):
             try:
+                from System.tool_registry import GemmaToolRegistry
                 sig = inspect.signature(self.app._run_blocking_inference)
-                if "stream_callback" in sig.parameters:
-                    raw_out = self.app._run_blocking_inference(msgs, sub_params, stream_callback=demux.feed)
-                else:
-                    raw_out = self.app._run_blocking_inference(msgs, sub_params)
+                for _hop in range(4):
+                    if "stream_callback" in sig.parameters:
+                        raw_out = self.app._run_blocking_inference(msgs, sub_params, stream_callback=demux.feed)
+                    else:
+                        raw_out = self.app._run_blocking_inference(msgs, sub_params)
+                    step_think, vis_out = _split_subagent_thought_and_output(raw_out)
+                    parse_src = vis_out if vis_out else raw_out
+                    calls = reg.parse_tool_calls(parse_src) if (reg is not None and hasattr(reg, "parse_tool_calls")) else []
+                    if not calls and reg is not None:
+                        calls = GemmaToolRegistry.parse_tool_calls_static(parse_src)
+                    if not calls:
+                        break
+                    exec_batch = []
+                    for c_idx, (c_name, c_args) in enumerate(calls[:4]):
+                        dict_args = dict(c_args) if isinstance(c_args, dict) else {}
+                        if allowed_names is not None and c_name not in allowed_names:
+                            obs = f"Notice: Tool '{c_name}' is not enabled for Subagent Lvl {subagent_level}."
+                        else:
+                            obs = reg.execute(c_name, dict_args)
+                        emit_dropdown(sub_id, "stream", subagent_level, chunk=f"\n[Tool {c_name}] -> {str(obs)[:160]}\n")
+                        exec_batch.append((f"sub_{subagent_level}_{_hop}_{c_idx}", c_name, dict_args, str(obs)))
+                    if use_native_msgs:
+                        asst_msg: Dict[str, Any] = {
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [
+                                {"id": cid, "type": "function", "function": {"name": cn, "arguments": json.dumps(ca, ensure_ascii=False, default=str)}}
+                                for cid, cn, ca, _ in exec_batch
+                            ],
+                        }
+                        if step_think:
+                            asst_msg["reasoning_content"] = step_think
+                        msgs.append(asst_msg)
+                        for cid, cn, _, obs_s in exec_batch:
+                            msgs.append({"role": "tool", "tool_call_id": cid, "name": cn, "content": obs_s})
+                    else:
+                        summary_str = "Executed tools: " + ", ".join(f"`{cn}`({ca})" for _, cn, ca, _ in exec_batch)
+                        obs_block = "\n\n".join(f"[{cn}]\n{obs_s}" for _, cn, _, obs_s in exec_batch)
+                        msgs.append({"role": "assistant", "content": summary_str})
+                        msgs.append({"role": "user", "content": f"[Tool Results]\n{obs_block}\n\nEvaluate these results and continue or provide your final answer."})
             except Exception as e:
                 raw_out = f"Subagent Lvl {subagent_level} execution note: {e}"
+                self._record_subagent_anomaly(
+                    subagent_level,
+                    "exception",
+                    detail=str(e),
+                    max_tokens=prof_max,
+                    duration_ms=(time.time() - t_inv) * 1000.0,
+                )
         else:
             raw_out = f"[Subagent Lvl {subagent_level} fallback]: {user_content[:240]}"
 
         demux.finish()
         clean_think, clean_ans = _split_subagent_thought_and_output(raw_out)
+
+        # Bounded recovery pass if model exhausted max_tokens inside reasoning
+        if not clean_ans and clean_think and self.app and hasattr(self.app, "_run_blocking_inference"):
+            self._record_subagent_anomaly(
+                subagent_level,
+                "reasoning_truncation",
+                detail=f"Truncated inside reasoning at {len(clean_think)} chars (max_tokens={prof_max})",
+                thought_chars=len(clean_think),
+                output_chars=0,
+                max_tokens=prof_max,
+                duration_ms=(time.time() - t_inv) * 1000.0,
+            )
+            rec_params = dict(sub_params)
+            rec_ctk = dict(rec_params.get("chat_template_kwargs") or {})
+            rec_ctk["enable_thinking"] = False
+            rec_params["chat_template_kwargs"] = rec_ctk
+            rec_params["max_tokens"] = min(2048, prof_max)
+            rec_msgs = list(msgs) + [
+                {"role": "assistant", "content": clean_think[-2000:]},
+                {
+                    "role": "user",
+                    "content": "Your reasoning hit the token limit. Emit ONLY the concise final answer now with zero additional thinking.",
+                },
+            ]
+            try:
+                rec_raw = self.app._run_blocking_inference(rec_msgs, rec_params)
+                rec_think, rec_ans = _split_subagent_thought_and_output(rec_raw)
+                if rec_ans:
+                    clean_ans = rec_ans
+                    if rec_think:
+                        clean_think = f"{clean_think}\n{rec_think}".strip()
+                    self._record_subagent_anomaly(
+                        subagent_level,
+                        "reasoning_truncation_recovered",
+                        detail="Recovered concise answer on non-thinking continuation pass",
+                        thought_chars=len(clean_think),
+                        output_chars=len(clean_ans),
+                        max_tokens=prof_max,
+                        duration_ms=(time.time() - t_inv) * 1000.0,
+                    )
+            except Exception:
+                pass
+
         if clean_ans:
             final_out = clean_ans
         elif clean_think:
             final_out = f"[Subagent Lvl {subagent_level} truncated inside reasoning before emitting a final answer ({len(clean_think)} chars thought). Increase subagent max_tokens or narrow context_slice.]"
         else:
             final_out = ""
+            self._record_subagent_anomaly(
+                subagent_level,
+                "empty_output",
+                detail="Subagent returned empty thought and empty answer",
+                max_tokens=prof_max,
+                duration_ms=(time.time() - t_inv) * 1000.0,
+            )
+
+        # Record estimated subagent token usage in BudgetTracker
+        tracker = getattr(self.app, "budget_tracker", None) if self.app else None
+        if tracker is not None and hasattr(tracker, "add_step_tokens"):
+            try:
+                est_tok = max(1, (len(system_prompt or "") + len(user_content or "") + len(raw_out or "")) // 4)
+                tracker.add_step_tokens(est_tok, estimated=True)
+            except Exception:
+                pass
 
         # Log sanitized thought summary ONLY to diag_log if non-empty (zero raw channel tags)
         if clean_think and clean_ans:
@@ -874,12 +1159,37 @@ class OrchestrationManager:
         search_query: str = "",
         params: Optional[Dict[str, Any]] = None,
         step_index: int = 1,
+        restore_orchestrator: bool = True,
     ) -> Dict[str, Any]:
         """
         Tool-driven single-subagent execution called by `delegate_subtask` AFTER the
         Orchestrator (Lvl 6 or 7) has prefilled and analyzed the user prompt.
         """
         t0 = time.time()
+        if self.app and getattr(self.app, "stop_process", None) and self.app.stop_process.is_set() is True:
+            return {
+                "ok": False,
+                "level": subagent_level,
+                "output": f"[ABORTED]: Stop requested before Subagent Lvl {subagent_level} dispatch.",
+                "duration_ms": 0.0,
+            }
+
+        # Soft session budget check before swapping models
+        try:
+            tracker = getattr(self.app, "budget_tracker", None) if self.app else None
+            if tracker is not None:
+                from System.budget_limits import load_limits as _load_bl
+                _cap = int(_load_bl(getattr(self.app, "config", None) or {}).get("max_session_tokens", 5000000))
+                if _cap > 0 and tracker.session_tokens >= _cap:
+                    return {
+                        "ok": False,
+                        "level": subagent_level,
+                        "output": f"[BUDGET HALT]: Session token cap reached ({tracker.session_tokens:,} >= {_cap:,}).",
+                        "duration_ms": 0.0,
+                    }
+        except Exception:
+            pass
+
         allowed = get_available_subagents(orchestrator_level)
         if subagent_level not in allowed:
             return {
@@ -937,29 +1247,61 @@ class OrchestrationManager:
             _log_subagent(f"[SUBAGENT LVL {subagent_level} ({role_name})] Task: {task_description[:160]}")
 
             sys_prompt = prof.get("system_prompt") or f"You are Subagent Level {subagent_level} ({role_name})."
+            try:
+                _bus_inbox = self.subagent_bus.format_inbox(subagent_level)
+                if _bus_inbox:
+                    sys_prompt = f"{sys_prompt}\n\n{_bus_inbox}"
+            except Exception:
+                pass
             budget_chars = int(prof.get("context_budget_tokens", 2048)) * 4
             bounded_ctx = (context_slice or "")[:budget_chars]
 
             if subagent_level == 2:
-                # Lvl 2: Prefer Orchestrator's explicit search_query; fall back to hardened extractor
+                # Lvl 2: Route local-path/repo crawls locally; only use web_search for non-local queries
                 q = (search_query or "").strip() or extract_search_query(task_description or bounded_ctx)
-                _emit_dropdown(sub_id, "stream", 2, chunk=f"Search query: '{q}'")
+                is_local = self._is_local_search_task(task_description, q)
                 raw_search = ""
-                if q and self.app and getattr(self.app, "tool_registry", None):
-                    try:
-                        raw_search = self.app.tool_registry.execute("web_search", {"query": q})
-                    except Exception as e:
-                        raw_search = f"Search error: {e}"
+                if is_local:
+                    _emit_dropdown(sub_id, "stream", 2, chunk=f"Local-path inspection: '{q[:80]}'")
+                    local_evidence = self._gather_local_search_context(task_description, q)
+                    parts = [f"Task: {task_description}"]
+                    if bounded_ctx:
+                        parts.append(f"Focused Context Slice:\n{bounded_ctx}")
+                    if local_evidence:
+                        parts.append(f"Local Workspace Evidence:\n{local_evidence}")
+                    parts.append(
+                        "Distill only verified, relevant facts with exact verbatim paths, symbols, and figures. "
+                        "If required details are missing from the provided local evidence/context, state what is missing plainly."
+                    )
+                    distill_input = "\n\n".join(parts)
                 else:
-                    raw_search = f"No live search executed for query '{q}'."
+                    _emit_dropdown(sub_id, "stream", 2, chunk=f"Search query: '{q}'")
+                    if q and self.app and getattr(self.app, "tool_registry", None):
+                        try:
+                            raw_search = self.app.tool_registry.execute("web_search", {"query": q})
+                        except Exception as e:
+                            raw_search = f"Search error: {e}"
+                    else:
+                        raw_search = f"No live search executed for query '{q}'."
 
-                distill_input = (
-                    f"Task: {task_description}\n"
-                    f"Search Query Used: {q}\n\n"
-                    f"Raw Search Output:\n{raw_search[:3500]}\n\n"
-                    "Distill only verified, relevant facts with source labels. "
-                    "If the search hits are off-topic or unhelpful, state that plainly."
-                )
+                    if "[OFFLINE MODE]" in str(raw_search):
+                        self._record_subagent_anomaly(
+                            2,
+                            "offline_web_blocked",
+                            detail=f"web_search blocked offline for query '{q[:80]}'",
+                            duration_ms=(time.time() - t0) * 1000.0,
+                        )
+
+                    parts = [f"Task: {task_description}", f"Search Query Used: {q}"]
+                    if bounded_ctx:
+                        parts.append(f"Focused Context Slice:\n{bounded_ctx}")
+                    parts.append(f"Raw Search Output:\n{str(raw_search)[:3500]}")
+                    parts.append(
+                        "Distill only verified, relevant facts with source labels. "
+                        "If the search hits are off-topic or blocked offline, distill from Focused Context Slice or state plainly what is unavailable."
+                    )
+                    distill_input = "\n\n".join(parts)
+
                 _, output_text = self._invoke_subagent_llm(2, sub_id, sys_prompt, distill_input, params, _emit_dropdown, _log_diag)
                 output_text = f"Query: '{q}'\n{output_text}"
             else:
@@ -970,6 +1312,12 @@ class OrchestrationManager:
                     subagent_level, sub_id, sys_prompt, user_payload, params, _emit_dropdown, _log_diag
                 )
 
+            # Publish [SUBAGENT_MSG to=<lvl|all> topic=<topic>]: <body> lines for peer subagents
+            try:
+                for _bus_m in re.finditer(r'\[SUBAGENT_MSG\s+to=(\d+|all|\*)\s+topic=([^\]]+?)\]\s*:\s*(.+)', output_text or ""):
+                    self.subagent_bus.post(subagent_level, _bus_m.group(1), _bus_m.group(2).strip(), _bus_m.group(3).strip())
+            except Exception:
+                pass
             dur_ms = round((time.time() - t0) * 1000.0, 1)
             _log_agentic(f"Tool Subagent Lvl {subagent_level} ({role_name}) completed in {dur_ms}ms ({len(output_text)} chars).")
             _emit_dropdown(sub_id, "done", subagent_level, duration_ms=dur_ms)
@@ -981,7 +1329,7 @@ class OrchestrationManager:
                 "duration_ms": dur_ms,
             }
         finally:
-            if should_swap:
+            if should_swap and restore_orchestrator:
                 orch_path = (getattr(self.app, "model_paths", None) or {}).get(initial_orch_tier)
                 if orch_path and orch_path != getattr(self.app, "model_path", None):
                     if hasattr(self.app, "model_swap_synchronous"):
@@ -1185,7 +1533,9 @@ class OrchestrationManager:
                     clean_query = extract_search_query(user_query)
                     _emit_subagent_dropdown(sub_id, "stream", 2, chunk=f"Extracted search keywords: '{clean_query}'")
                     search_obs = ""
-                    if clean_query and hasattr(self.app, "tool_registry") and self.app.tool_registry:
+                    if self._is_local_search_task(user_query, clean_query):
+                        search_obs = self._gather_local_search_context(user_query, clean_query) or f"Local context only for '{clean_query or user_query[:50]}'."
+                    elif clean_query and hasattr(self.app, "tool_registry") and self.app.tool_registry:
                         try:
                             search_obs = self.app.tool_registry.execute("web_search", {"query": clean_query})
                         except Exception as e:
@@ -1193,8 +1543,9 @@ class OrchestrationManager:
                     else:
                         search_obs = f"Fact context for '{clean_query or user_query[:50]}' retrieved."
 
-                    active_ctx.staged_facts.append(search_obs[:1500])
-                    active_ctx.raw_payload += f"\n{search_obs}"
+                    if "[OFFLINE MODE]" not in str(search_obs):
+                        active_ctx.staged_facts.append(search_obs[:1500])
+                        active_ctx.raw_payload += f"\n{search_obs}"
                     _emit_subagent_dropdown(sub_id, "stream", 2, chunk=f"Findings staged ({len(search_obs)} chars): {search_obs[:320]}")
 
                     next_target = execution_queue[0] if execution_queue else orchestrator_level

@@ -220,6 +220,13 @@ def handle_subagent_spawn(app: Any, msg: Dict[str, Any]) -> None:
     if hasattr(app, "config") and isinstance(app.config, dict):
         mode = str(app.config.get("subagent_dropdown_mode", "per_subagent")).lower()
 
+    clean_base = label.replace("[+]", "").replace("[-]", "").strip()
+    if hasattr(app, "_buffer_subagent_log"):
+        try:
+            app._buffer_subagent_log(f"[{time.strftime('%H:%M:%S')}] ▶ {clean_base}", tag="subagent_hdr")
+        except Exception:
+            pass
+
     if mode == "logs_only":
         return
     if mode == "combined":
@@ -242,7 +249,6 @@ def handle_subagent_spawn(app: Any, msg: Dict[str, Any]) -> None:
 
     btn_bg = THEME.get("button_bg_color", "#202024")
     fg_col = PERSONA_SECONDARY_COLORS.get(lvl, THEME.get("electric_blue", "#00bfff"))
-    clean_base = label.replace("[+]", "").replace("[-]", "").strip()
 
     if hasattr(app, "_create_proxy_dropdown"):
         block_id = f"sa_block_{sub_id}"
@@ -287,6 +293,24 @@ def handle_subagent_spawn(app: Any, msg: Dict[str, Any]) -> None:
             if btn_w and hasattr(btn_w, "winfo_exists") and btn_w.winfo_exists():
                 prefix = "[+]" if new_elide else "[-]"
                 btn_w.config(text=f"{prefix} {base_lbl}")
+            try:
+                hist.tk.call(hist._w, "sync")
+            except Exception:
+                pass
+            try:
+                hist.update_idletasks()
+            except Exception:
+                pass
+            if new_elide and btn_w and hasattr(btn_w, "winfo_exists") and btn_w.winfo_exists():
+                try:
+                    hist.see(btn_w)
+                except Exception:
+                    pass
+            if hasattr(app, "_check_user_scroll"):
+                try:
+                    app._check_user_scroll()
+                except Exception:
+                    pass
 
         fonts_dict = getattr(app, "fonts", {}) or {}
         btn_font = fonts_dict.get("stats") or fonts_dict.get("small") or ("Segoe UI", 10)
@@ -338,12 +362,18 @@ def handle_subagent_stream(app: Any, msg: Dict[str, Any]) -> None:
     if not chunk:
         return
 
+    if hasattr(app, "_buffer_subagent_log"):
+        try:
+            app._buffer_subagent_log(chunk.rstrip("\n"), tag="subagent_body")
+        except Exception:
+            pass
+
     mode = "per_subagent"
     if hasattr(app, "config") and isinstance(app.config, dict):
         mode = str(app.config.get("subagent_dropdown_mode", "per_subagent")).lower()
 
     if mode == "logs_only":
-        if hasattr(app, "_buffer_tool_log"):
+        if not hasattr(app, "_buffer_subagent_log") and hasattr(app, "_buffer_tool_log"):
             app._buffer_tool_log(chunk.rstrip())
         return
     if mode == "combined":
@@ -406,6 +436,11 @@ def handle_subagent_done(app: Any, msg: Dict[str, Any]) -> None:
     dur_str = f"{dur_ms / 1000.0:.2f}s" if dur_ms >= 1000 else f"{dur_ms:.0f}ms"
     new_base = f"✔ {base_lbl} ({dur_str})"
     info["base_label"] = new_base
+    if hasattr(app, "_buffer_subagent_log"):
+        try:
+            app._buffer_subagent_log(f"[{time.strftime('%H:%M:%S')}] {new_base}", tag="subagent_hdr")
+        except Exception:
+            pass
 
     if info.get("proxy") and hasattr(app, "_close_proxy_dropdown"):
         try:

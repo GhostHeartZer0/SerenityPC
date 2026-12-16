@@ -1014,6 +1014,12 @@ def open_settings_window(app, is_generating=None):
             app.config["delegation_model_mode"] = vars_dict["delegation_model_mode_var"].get()
             app.config["delegation_chain_preset"] = vars_dict["chain_preset_var"].get()
             app.config["delegation_handoff_target"] = vars_dict["handoff_target_var"].get()
+            # --- Budget & Limits + Tool Exposure save (EnvM port, 2026-12-12) ---
+            try:
+                from System.budget_limits import save_budget_vars
+                save_budget_vars(app, vars_dict)
+            except Exception:
+                pass
             if "allow_cecilia_override_var" in vars_dict:
                 app.config["allow_cecilia_prompt_override"] = bool(vars_dict["allow_cecilia_override_var"].get())
             try:
@@ -1150,6 +1156,15 @@ def open_settings_window(app, is_generating=None):
                     app.config["delegation_chain_preset"] = vars_dict["chain_preset_var"].get()
                 if "handoff_target_var" in vars_dict:
                     app.config["delegation_handoff_target"] = vars_dict["handoff_target_var"].get()
+                # --- Budget & Limits + Tool Exposure save (EnvM port, 2026-12-12) ---
+                # writeback=False: this runs on every trace-write/keystroke; echoing
+                # clamped values back here clobbered in-progress typing (feedback
+                # loop). Fields normalize on FocusOut/Enter (settings_tabs) + Apply/Save.
+                try:
+                    from System.budget_limits import save_budget_vars
+                    save_budget_vars(app, vars_dict, writeback=False)
+                except Exception:
+                    pass
                 if "v_behavior" in vars_dict:
                     app.state["deep_cook_behavior"] = vars_dict["v_behavior"].get()
                     app.config["deep_thought_behavior"] = vars_dict["v_behavior"].get()
