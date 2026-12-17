@@ -634,10 +634,16 @@ class GemmaToolRegistry:
             search_q = str(args.get("search_query", "")).strip()
             ctx_slice = str(args.get("context_slice", "")).strip()
             orch = getattr(self.app, "orchestration_manager", None) if self.app else None
-            orch_lvl = int(getattr(self.app, "active_persona_level", 6)) if self.app else 6
-            max_sub = 5 if orch_lvl == 6 else 6
-            if subagent_lvl < 1 or subagent_lvl > max_sub:
-                return f"ERROR: 'subagent_level'={subagent_lvl} out of range (1..{max_sub} for Lvl {orch_lvl})."
+            # Part A (F2 fix): resolve the ORCHESTRATOR anchor, never the (possibly
+            # subagent-swapped) active persona level.
+            _orch_anchor = getattr(self.app, "orchestrator_persona_level", None) if self.app else None
+            if not isinstance(_orch_anchor, int):
+                # Missing, non-numeric, or mock anchor -> fall back to the active persona.
+                _orch_anchor = getattr(self.app, "active_persona_level", 6) if self.app else 6
+            try:
+                orch_lvl = int(_orch_anchor)
+            except (TypeError, ValueError):
+                orch_lvl = 6
             try:
                 from System.orchestration_manager import get_available_subagents
             except ImportError:
@@ -647,13 +653,21 @@ class GemmaToolRegistry:
                     get_available_subagents = None
             if get_available_subagents is not None:
                 allowed = get_available_subagents(orch_lvl)
-                if subagent_lvl not in allowed:
-                    return (
-                        f"[DISPATCH REFUSED] Lvl {subagent_lvl} is not visible to "
-                        f"Orchestrator Lvl {orch_lvl} (allowed: {allowed}). "
-                        f"No subagent was executed and none was queued. Do not "
-                        f"describe this delegation as dispatched."
-                    )
+            else:
+                allowed = [1, 2, 3, 4, 5] if orch_lvl == 6 else ([1, 2, 3, 4, 5, 6] if orch_lvl == 7 else [])
+            if not allowed:
+                return (
+                    f"[DISPATCH UNAVAILABLE] Resolved Orchestrator Lvl {orch_lvl} has no "
+                    f"visible subagents (delegation is reserved for Lvl 6/7 orchestrators). "
+                    f"No subagent was executed and none was queued."
+                )
+            if subagent_lvl not in allowed:
+                return (
+                    f"[DISPATCH REFUSED] Lvl {subagent_lvl} is not visible to "
+                    f"Orchestrator Lvl {orch_lvl} (allowed: {allowed}). "
+                    f"No subagent was executed and none was queued. Do not "
+                    f"describe this delegation as dispatched."
+                )
             active_params = {}
             if self.app and hasattr(self.app, "_get_inference_params"):
                 try:
@@ -2634,7 +2648,22 @@ class GemmaToolRegistry:
         if level >= 6 and (not self.app or self.app.config.get("delegation_enabled", True)):
             if level == 6 or self.app.config.get("cecilia_delegation_mode", "shadow_wizard") == "shadow_wizard":
                 allowed_names.add("delegate_subtask")
-        return [t for t in base_tools if t["function"]["name"] in allowed_names]
+        _filtered = [t for t in base_tools if t["function"]["name"] in allowed_names]
+        # Part B — delegate_subtask metadata: surface the active delegation_mode +
+        # step plan so the tool-driven orchestrator honors the same plan as auto_pipeline.
+        try:
+            if "delegate_subtask" in allowed_names:
+                from System.orchestration_manager import build_delegation_directive
+                _directive = build_delegation_directive(self.app)
+                if _directive:
+                    _filtered = [
+                        ({**t, "function": {**t["function"], "description": str(t["function"].get("description", "")).rstrip() + "\n\n" + _directive}}
+                         if t["function"]["name"] == "delegate_subtask" else t)
+                        for t in _filtered
+                    ]
+        except Exception:
+            pass
+        return _filtered
 
     def get_python_stubs(self, level: int = 1, user_query: Optional[str] = None) -> str:
         """Generates typed Python function stubs for Programmatic Tool Calling (PTC - arXiv:2608.06370v1)."""

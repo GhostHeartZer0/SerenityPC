@@ -19,18 +19,18 @@
 - [ ] **Fix Subagent Log truncation & add collapsible Reasoning / Response sections (`main.py:9964-9982`, `13289-13310`)**:
   - Stop appending `\n` per streamed token chunk in `_buffer_subagent_log` (1 token = 1 line trips the 4,000-line trim and deletes live output).
   - Remove/lift hard line-deletion cap in `subagent_log` (no subagent truncation; spill older history to disk if needed).
-  - Split subagent stream into collapsible/expandable **Reasoning** and **Response** blocks per subagent run (matching chat proxy dropdown behavior).
-- [ ] **Fix Lvl 3 (`Inkling-2-Mini`) subagent bottlenecks**:
-  - Address `6,047 MiB` CUDA compute buffer (breaches 500 MB VRAM floor), `BOS ID=-1`, and `n_ubatch` clamp (`512 -> 32` dropping prefill to 8.8 t/s).
+  - Split subagent stream into collapsible/expandable **Reasoning** and **Response** blocks per subagent run (matching chat proxy dropdown behavior). (and other areas of Backend Logs collapse/expand content too!)
   - Prevent silent `max_tokens` (`4095`) mid-thought truncation with no final deliverable; add budget warning or larger reserve for synthesis.
   - Evaluate keeping small subagents CPU-resident or on a dedicated sidecar/slot so delegating to Lvl 3 doesn't evacuate a 24+ GB `TRANSCENDENT` orchestrator and wipe its KV cache.
 - [ ] **[Realization] Lvl 3 Bookkeeper role alignment**: Refine Lvl 3 prompt/tooling as the bookkeeper — processes and sorts relevant data, maintains ledger integrity, preserves truth, and assists grand design (give read-only ledger/search tools where safe instead of `context_slice`-only blind mode).
+- [ ] Need full subagent delegation prompt (Orchestrator to Subagent) in Agentic Actions before model responds.
 
 ### 1c. Tooling, Shell & Security Filter QoL
 - [ ] **Fix `read_file` silent parameter drop (`System/tool_registry.py:1104`)**: Honor `start`/`end` directly inside `read_file` (delegating to `read_file_range`) or return a clear schema error when unknown params like `start` are passed so models stop looping 10+ times reading lines 1–400.
 - [ ] **Fix Windows `cmd.exe` `;` command chaining**: Warn or auto-translate `;` to `&&` (or route through PowerShell explicitly) in `run_terminal_command` so chained commands aren't passed as literal args to `git`/CLI tools.
 - [ ] **Refine security filter false positives**: Stop blocking read-only inspection commands (`Get-NetFirewallRule`, `git ls-files | findstr`, read-only SQLite `SELECT` on `serenity_mailbox.db` metadata) under destructive-OS or secret-exfiltration rules.
 - [ ] **Fix TurboVec `semantic_vault.db` schema mismatch**: Resolve `[TURBOVEC] Failed to parse archive ...\semantic_vault.db: no such column: insight_text` (add migration or schema-aware column fallback).
+- Expand support to other endpoints
 
 ---
 

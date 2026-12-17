@@ -25,8 +25,10 @@ class MockApp:
         self.config = {
             "delegation_enabled": True,
             "cecilia_delegation_mode": "shadow_wizard",
+            # Part B migration: canonical delegation keys (handoff target is dead).
+            "delegation_mode": "chain",
             "delegation_chain_preset": "standard",
-            "delegation_handoff_target": "lvl3_compiler",
+            "delegation_custom_workflow": "verify_adjust_implement",
             "offline_mode": False
         }
         self.process_queue = queue.Queue()

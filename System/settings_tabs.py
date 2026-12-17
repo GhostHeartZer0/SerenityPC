@@ -828,26 +828,189 @@ def build_agents_tab(parent, app, win, vars_dict):
     cb_show_cecilia.pack(anchor="w", pady=(4, 6))
     ToolTip(cb_show_cecilia, "Keep Cecilia (Level 7) visible and selectable on the main window persona slider without needing secret clicks.", app=app)
 
-    # 5. Delegation Chain
-    lbl_chain = tk.Label(frame, text="Delegation Chain Preset:", bg=THEME["bg_color"], fg=THEME["electric_blue"], font=app.fonts["ui_label"])
-    lbl_chain.pack(anchor="w", pady=(4, 2))
-    ToolTip(lbl_chain, "Select pipeline order for subagent handoffs.", app=app)
-    chain_combo = ttk.Combobox(frame, textvariable=vars_dict["chain_preset_var"],
-                               values=["standard (L2 Search -> L3 Store -> L5 Reason -> L6/7 Approve)",
-                                       "direct_strike (L2 Search -> L6/7 Approve)"],
+    # 5. Delegation Mode (Part B refactor — canonical KEYS stored, labels displayed;
+    #    replaces the dead display-string chain preset + handoff target rows).
+    try:
+        from serenity_resources import (
+            DELEGATION_MODES, DELEGATION_MODE_LABELS, DELEGATION_CHAIN_PRESET_LABELS,
+            DELEGATION_MODE_LABEL_TO_KEY,
+            delegation_mode_label, delegation_preset_label, get_custom_workflow_steps,
+        )
+    except Exception:
+        DELEGATION_MODES = {}
+        DELEGATION_MODE_LABELS = {"chain": "Subagent Chain (ordered preset DAG)"}
+        DELEGATION_CHAIN_PRESET_LABELS = {"standard": "standard"}
+        DELEGATION_MODE_LABEL_TO_KEY = {"Subagent Chain (ordered preset DAG)": "chain"}
+        delegation_mode_label = lambda k: "Subagent Chain (ordered preset DAG)"
+        delegation_preset_label = lambda k: str(k or "standard")
+        get_custom_workflow_steps = lambda k, o=None: []
+    _deleg_cfg = getattr(app, "config", {}) if isinstance(getattr(app, "config", {}), dict) else {}
+
+    lbl_dmode = tk.Label(frame, text="Delegation Mode (Lvls 6 & 7):", bg=THEME["bg_color"], fg=THEME["electric_blue"], font=app.fonts["ui_label"])
+    lbl_dmode.pack(anchor="w", pady=(4, 2))
+    ToolTip(lbl_dmode, "Direct Strike: ONE specialist resolves, then you deliver. Subagent Chain: ordered preset DAG. Custom Workflow: your own editable step plan.", app=app)
+    deleg_mode_var = vars_dict.setdefault("delegation_mode_var", tk.StringVar(value=delegation_mode_label(_deleg_cfg.get("delegation_mode", "chain"))))
+    dmode_combo = ttk.Combobox(frame, textvariable=deleg_mode_var,
+                               values=list(DELEGATION_MODE_LABELS.values()) or ["Subagent Chain (ordered preset DAG)"],
+                               state="readonly", width=40)
+    dmode_combo.pack(anchor="w", fill=tk.X, pady=(0, 6))
+    ToolTip(dmode_combo, "Select how Lvl 6/7 delegation plans its steps. Both drivers (tool-driven + auto-pipeline) honor this plan.", app=app)
+
+    # 5a. Chain preset picker (meaningful in Chain mode)
+    lbl_chain = tk.Label(frame, text="Chain Preset:", bg=THEME["bg_color"], fg=THEME["electric_blue"], font=app.fonts["ui_label"])
+    lbl_chain.pack(anchor="w", pady=(0, 2))
+    ToolTip(lbl_chain, "Ordered subagent pipeline for Chain mode.", app=app)
+    chain_preset_var = vars_dict.setdefault("chain_preset_var", tk.StringVar(value=delegation_preset_label(_deleg_cfg.get("delegation_chain_preset", "standard"))))
+    chain_combo = ttk.Combobox(frame, textvariable=chain_preset_var,
+                               values=list(DELEGATION_CHAIN_PRESET_LABELS.values()) or ["standard"],
                                state="readonly", width=40)
     chain_combo.pack(anchor="w", fill=tk.X, pady=(0, 6))
-    ToolTip(chain_combo, "Select pipeline order for subagent handoffs.", app=app)
+    ToolTip(chain_combo, "standard / audit_pair / deep_proof / dynamic (dispatch engine decides per query).", app=app)
 
-    # 6. Handoff Reporting
-    lbl_hand = tk.Label(frame, text="Handoff Reporting Target:", bg=THEME["bg_color"], fg=THEME["electric_blue"], font=app.fonts["ui_label"])
-    lbl_hand.pack(anchor="w", pady=(4, 2))
-    ToolTip(lbl_hand, "Where subagents report their intermediary outputs.", app=app)
-    hand_combo = ttk.Combobox(frame, textvariable=vars_dict["handoff_target_var"],
-                              values=["lvl3_compiler (Staging & Aggregation)", "taskmaster_direct (Direct to Lvl 6/7)"],
-                              state="readonly", width=40)
-    hand_combo.pack(anchor="w", fill=tk.X, pady=(0, 8))
-    ToolTip(hand_combo, "Select intermediate results staging destination.", app=app)
+    # 5b. Custom Workflow picker + step-list editor (meaningful in Custom mode)
+    lbl_wf = tk.Label(frame, text="Custom Workflow:", bg=THEME["bg_color"], fg=THEME["electric_blue"], font=app.fonts["ui_label"])
+    ToolTip(lbl_wf, "Editable step plan for Custom Workflow mode. 'orchestrator' steps run in-stream (no model swap); numeric Lvl steps dispatch subagents.", app=app)
+    _wf_seed = list(((DELEGATION_MODES.get("custom") or {}).get("seed_workflows") or {}).keys()) or ["verify_adjust_implement"]
+    _wf_overlay_raw = _deleg_cfg.get("delegation_custom_workflows")
+    _wf_overlay = [str(k) for k in _wf_overlay_raw.keys()] if isinstance(_wf_overlay_raw, dict) else []
+    wf_var = vars_dict.setdefault("delegation_custom_workflow_var", tk.StringVar(value=str(_deleg_cfg.get("delegation_custom_workflow", "") or "verify_adjust_implement")))
+    wf_combo = ttk.Combobox(frame, textvariable=wf_var,
+                            values=sorted(set(_wf_seed + _wf_overlay)) or _wf_seed,
+                            state="readonly", width=40)
+    ToolTip(wf_combo, "Select the custom workflow to edit. Edits persist to delegation_custom_workflows[key].", app=app)
+
+    wf_editor = tk.Frame(frame, bg=THEME["bg_color"])
+    wf_editor.pack(anchor="w", fill=tk.X, pady=(0, 8))
+    _rows: list = []
+    _cur_wf_key = {"key": ""}
+
+    def _wf_steps_from_rows():
+        out = []
+        for r in _rows:
+            try:
+                _lvl_raw = str(r["lvl"].get()).strip().lower()
+            except Exception:
+                _lvl_raw = "orchestrator"
+            if _lvl_raw in ("", "orch", "orchestrator", "o"):
+                _lvl_val = "orchestrator"
+            elif _lvl_raw.isdigit():
+                _lvl_val = int(_lvl_raw)
+            else:
+                _lvl_val = _lvl_raw
+            out.append({
+                "lvl": _lvl_val,
+                "role": str(r["role"].get()).strip(),
+                "brief": str(r["brief"].get()).strip(),
+            })
+        vars_dict["custom_workflow_steps"] = out
+        return out
+
+    def _clear_rows():
+        for r in list(_rows):
+            try:
+                r["frame"].destroy()
+            except Exception:
+                pass
+        _rows.clear()
+
+    def _make_row(step):
+        row_f = tk.Frame(wf_editor, bg=THEME["widget_bg_color"])
+        row_f.pack(fill=tk.X, pady=1)
+        lvl_v = tk.StringVar(value=str(step.get("lvl", "orchestrator")))
+        role_v = tk.StringVar(value=str(step.get("role", "")))
+        brief_v = tk.StringVar(value=str(step.get("brief", "")))
+        tk.Entry(row_f, textvariable=lvl_v, width=5, font=app.fonts["ui_small"]).pack(side="left", padx=(2, 0))
+        tk.Entry(row_f, textvariable=role_v, width=12, font=app.fonts["ui_small"]).pack(side="left", padx=2)
+        tk.Entry(row_f, textvariable=brief_v, font=app.fonts["ui_small"]).pack(side="left", fill=tk.X, expand=True, padx=2)
+        row = {"frame": row_f, "lvl": lvl_v, "role": role_v, "brief": brief_v}
+
+        def _up():
+            i = _rows.index(row) if row in _rows else -1
+            if i > 0:
+                _rows[i], _rows[i - 1] = _rows[i - 1], _rows[i]
+                _rebuild()
+
+        def _down():
+            i = _rows.index(row) if row in _rows else -1
+            if 0 <= i < len(_rows) - 1:
+                _rows[i], _rows[i + 1] = _rows[i + 1], _rows[i]
+                _rebuild()
+
+        def _del():
+            if row in _rows:
+                _rows.remove(row)
+            try:
+                row_f.destroy()
+            except Exception:
+                pass
+            _wf_steps_from_rows()
+
+        tk.Button(row_f, text="Up", width=3, command=_up, font=app.fonts["ui_small"]).pack(side="left", padx=1)
+        tk.Button(row_f, text="Down", width=4, command=_down, font=app.fonts["ui_small"]).pack(side="left", padx=1)
+        tk.Button(row_f, text="X", width=2, command=_del, font=app.fonts["ui_small"]).pack(side="left", padx=(1, 2))
+        for v in (lvl_v, role_v, brief_v):
+            try:
+                v.trace_add("write", lambda *a: _wf_steps_from_rows())
+            except Exception:
+                pass
+        _rows.append(row)
+
+    def _rebuild():
+        _clear_rows()
+        for s in list(vars_dict.get("custom_workflow_steps") or []):
+            if isinstance(s, dict):
+                _make_row(s)
+
+    def _add_row():
+        _make_row({"lvl": "orchestrator", "role": "", "brief": ""})
+        _wf_steps_from_rows()
+
+    def _load_wf(*_a):
+        key = str(wf_var.get() or "").strip() or "verify_adjust_implement"
+        if _cur_wf_key["key"] == key and "custom_workflow_steps" in vars_dict:
+            return
+        _cur_wf_key["key"] = key
+        try:
+            vars_dict["custom_workflow_steps"] = get_custom_workflow_steps(key, _deleg_cfg.get("delegation_custom_workflows"))
+        except Exception:
+            vars_dict["custom_workflow_steps"] = []
+        _rebuild()
+
+    _add_btn = tk.Button(wf_editor, text="+ Add Step", command=_add_row, font=app.fonts["ui_small"])
+    _add_btn.pack(anchor="w", pady=2)
+    ToolTip(_add_btn, "Append a new workflow step row (Lvl, role, brief).", app=app)
+    try:
+        wf_var.trace_add("write", _load_wf)
+    except Exception:
+        pass
+    _load_wf()
+
+    # Contextual enable/disable: preset picker only in Chain mode; workflow
+    # picker/editor only in Custom mode.
+    def _on_mode_change(*_a):
+        try:
+            _mkey = DELEGATION_MODE_LABEL_TO_KEY.get(str(deleg_mode_var.get()), "chain")
+        except Exception:
+            _mkey = "chain"
+        try:
+            chain_combo.config(state="readonly" if _mkey == "chain" else "disabled")
+            wf_combo.config(state="readonly" if _mkey == "custom" else "disabled")
+            if _mkey == "custom":
+                lbl_wf.pack(anchor="w", pady=(0, 2))
+                wf_combo.pack(anchor="w", fill=tk.X, pady=(0, 4))
+                wf_editor.pack(anchor="w", fill=tk.X, pady=(0, 8))
+            else:
+                lbl_wf.pack_forget()
+                wf_combo.pack_forget()
+                wf_editor.pack_forget()
+        except Exception:
+            pass
+
+    try:
+        deleg_mode_var.trace_add("write", _on_mode_change)
+    except Exception:
+        pass
+    _on_mode_change()
 
     # --- Section: Deep Cook & Formatting Pipeline ---
     lbl_dc_head = tk.Label(frame, text="Deep Cook & Formatting Pipeline:", bg=THEME["bg_color"], fg=THEME["electric_blue"], font=app.fonts["bold"])

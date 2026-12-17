@@ -697,6 +697,139 @@ SUBAGENT_SYSTEM_PROMPTS = {
     ),
 }
 
+#============
+# PART B — DELEGATION MODE REGISTRY (canonical KEYS; legacy display strings are dead)
+# Delegation/Endpoint/Escalation refactor, approved by Chris + Cecilia (2026-12-16).
+# `delegation_architecture` ("tool_driven" | "auto_pipeline") stays the execution
+# driver; `delegation_mode` defines the step plan honored by BOTH drivers.
+# Combin boxes DISPLAY labels via the {key: label} maps below but STORE canonical KEYS.
+#============
+DELEGATION_MODES = {
+    "direct_strike": {
+        "label": "Direct Strike (1 specialist -> orchestrator, no compile step)",
+        # Steps resolved at runtime via UtilityDispatchEngine.pick(orchestrator_level, query)
+        "steps": None,
+    },
+    "chain": {
+        "label": "Subagent Chain (ordered preset DAG)",
+        "default_preset": "standard",
+        "presets": {
+            "standard": {
+                "label": "standard (L2 Search -> L3 Store -> L5 Reason -> L3 Compile)",
+                "steps": [2, 3, 5, 3],
+            },
+            "audit_pair": {
+                "label": "audit_pair (L2 Search -> L1 Audit -> L5 Reason -> L1 Audit)",
+                "steps": [2, 1, 5, 1],
+            },
+            "deep_proof": {
+                "label": "deep_proof (L2 Search -> L5 Reason x2 -> L1 Audit -> L3 Store)",
+                "steps": [2, 5, 5, 1, 3],
+            },
+            "dynamic": {
+                "label": "dynamic (Utility Dispatch Engine decides per query)",
+                # Steps resolved via UtilityDispatchEngine.evaluate(...)
+                "steps": None,
+            },
+        },
+    },
+    "custom": {
+        "label": "Custom Workflow (user-editable step list)",
+        "default_workflow": "verify_adjust_implement",
+        "seed_workflows": {
+            "verify_adjust_implement": [
+                {"lvl": "orchestrator", "role": "orchestrate",     "brief": "Frame the task; own the outcome."},
+                {"lvl": 3,              "role": "aggregate",       "brief": "Categorize signal vs noise; stage structured context."},
+                {"lvl": 5,              "role": "reason",          "brief": "First-principles analysis; verify core claims."},
+                {"lvl": 1,              "role": "sanity_check",    "brief": "Fast pass: contradictions, arithmetic, schema, tone."},
+                {"lvl": "orchestrator", "role": "verify_adjust",   "brief": "Reconcile findings vs reasoning; adjust the plan."},
+                {"lvl": 5,              "role": "implement",       "brief": "Produce the final artifact/answer per adjusted plan."},
+                {"lvl": "orchestrator", "role": "validate_report", "brief": "Validate output, annotate decisions, emit HandoffReport."},
+            ],
+        },
+    },
+}
+
+# {key: label} maps — UI comboboxes display labels, persist keys.
+DELEGATION_MODE_LABELS = {k: v["label"] for k, v in DELEGATION_MODES.items()}
+DELEGATION_CHAIN_PRESET_LABELS = {
+    k: v["label"] for k, v in DELEGATION_MODES["chain"]["presets"].items()
+}
+
+# Reverse maps — display LABELS back to canonical KEYS (UI persistence path).
+DELEGATION_MODE_LABEL_TO_KEY = {v: k for k, v in DELEGATION_MODE_LABELS.items()}
+DELEGATION_CHAIN_PRESET_LABEL_TO_KEY = {v: k for k, v in DELEGATION_CHAIN_PRESET_LABELS.items()}
+
+
+def delegation_mode_label(mode_key) -> str:
+    """Canonical mode KEY -> display LABEL (safe fallback: chain)."""
+    key = str(mode_key or "").strip().lower()
+    if key in DELEGATION_MODE_LABELS:
+        return DELEGATION_MODE_LABELS[key]
+    return DELEGATION_MODE_LABELS["chain"]
+
+
+def delegation_mode_key(raw) -> str:
+    """Display LABEL or canonical KEY -> canonical mode KEY (legacy strings migrated)."""
+    s = str(raw or "").strip()
+    if s in DELEGATION_MODE_LABEL_TO_KEY:
+        return DELEGATION_MODE_LABEL_TO_KEY[s]
+    return resolve_delegation_mode_key(s)
+
+
+def delegation_preset_label(preset_key) -> str:
+    """Canonical preset KEY -> display LABEL (safe fallback: standard)."""
+    key = str(preset_key or "").strip().lower()
+    if key in DELEGATION_CHAIN_PRESET_LABELS:
+        return DELEGATION_CHAIN_PRESET_LABELS[key]
+    return DELEGATION_CHAIN_PRESET_LABELS["standard"]
+
+
+def delegation_preset_key(raw) -> str:
+    """Display LABEL or canonical KEY -> canonical preset KEY (legacy strings migrated)."""
+    s = str(raw or "").strip()
+    if s in DELEGATION_CHAIN_PRESET_LABEL_TO_KEY:
+        return DELEGATION_CHAIN_PRESET_LABEL_TO_KEY[s]
+    return resolve_delegation_preset_key(s)
+
+
+def resolve_delegation_mode_key(raw_mode, raw_preset="") -> str:
+    """Canonicalize (delegation_mode, delegation_chain_preset) -> mode KEY.
+    Migrates legacy display strings; never deletes user config."""
+    mode = str(raw_mode or "").strip().lower()
+    if mode in DELEGATION_MODES:
+        return mode
+    preset = str(raw_preset or "").strip().lower()
+    if preset.startswith("direct_strike"):
+        return "direct_strike"
+    return "chain"
+
+
+def resolve_delegation_preset_key(raw_preset) -> str:
+    """Migrate legacy preset display strings / unknown values to canonical KEYS."""
+    s = str(raw_preset or "").strip().lower()
+    for key in ("standard", "audit_pair", "deep_proof", "dynamic"):
+        if s == key or s.startswith(key):
+            return key
+    return "standard"
+
+
+def get_custom_workflow_steps(workflow_key: str, overlays=None):
+    """Resolve a custom workflow step list: user overlays win over seeded defaults."""
+    key = str(workflow_key or "").strip() or DELEGATION_MODES["custom"]["default_workflow"]
+    if isinstance(overlays, dict):
+        candidate = overlays.get(key)
+        if isinstance(candidate, list) and candidate:
+            return [dict(s) for s in candidate if isinstance(s, dict)]
+    seed = (DELEGATION_MODES["custom"].get("seed_workflows") or {}).get(key)
+    if isinstance(seed, list) and seed:
+        return [dict(s) for s in seed]
+    fallback = (DELEGATION_MODES["custom"].get("seed_workflows") or {}).get(
+        DELEGATION_MODES["custom"]["default_workflow"]
+    ) or []
+    return [dict(s) for s in fallback]
+
+
 # --- CUSTOMIZABLE SUBAGENT PROFILES (Default fallback when System/subagents.json is absent) ---
 DEFAULT_SUBAGENT_PROFILES: Dict[str, Dict[str, Any]] = {
     "1": {

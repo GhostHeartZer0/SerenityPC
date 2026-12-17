@@ -26,8 +26,10 @@ class MockApp:
             "cecilia_delegation_mode": "shadow_wizard",
             "subagent_selection_mode": "minimal",
             "delegation_model_mode": "lvl6_7_model",
+            # Part B migration: canonical delegation keys (handoff target is dead).
+            "delegation_mode": "chain",
             "delegation_chain_preset": "standard",
-            "delegation_handoff_target": "lvl3_compiler",
+            "delegation_custom_workflow": "verify_adjust_implement",
             "offline_mode": True
         }
         self.process_queue = queue.Queue()
@@ -56,8 +58,9 @@ class TestDelegationSettingsAndCecilia(unittest.TestCase):
             "cecilia_delegation_mode",
             "subagent_selection_mode",
             "delegation_model_mode",
+            "delegation_mode",
             "delegation_chain_preset",
-            "delegation_handoff_target"
+            "delegation_custom_workflow"
         ]
         for k in keys:
             self.assertIn(k, self.app.config)
@@ -67,15 +70,18 @@ class TestDelegationSettingsAndCecilia(unittest.TestCase):
         self.app.config["cecilia_delegation_mode"] = "divine_judgement"
         self.app.config["subagent_selection_mode"] = "all"
         self.app.config["delegation_model_mode"] = "per_subagent_model"
-        self.app.config["delegation_chain_preset"] = "direct_strike"
-        self.app.config["delegation_handoff_target"] = "taskmaster_direct"
+        # Part B: modes/presets/workflows use canonical KEYS (labels are display-only).
+        self.app.config["delegation_mode"] = "custom"
+        self.app.config["delegation_chain_preset"] = "audit_pair"
+        self.app.config["delegation_custom_workflow"] = "verify_adjust_implement"
 
         self.assertFalse(self.app.config["delegation_enabled"])
         self.assertEqual(self.app.config["cecilia_delegation_mode"], "divine_judgement")
         self.assertEqual(self.app.config["subagent_selection_mode"], "all")
         self.assertEqual(self.app.config["delegation_model_mode"], "per_subagent_model")
-        self.assertEqual(self.app.config["delegation_chain_preset"], "direct_strike")
-        self.assertEqual(self.app.config["delegation_handoff_target"], "taskmaster_direct")
+        self.assertEqual(self.app.config["delegation_mode"], "custom")
+        self.assertEqual(self.app.config["delegation_chain_preset"], "audit_pair")
+        self.assertEqual(self.app.config["delegation_custom_workflow"], "verify_adjust_implement")
 
     def test_cecilia_shadow_wizard_subagent_visibility(self):
         """Verify Cecilia (Lvl 7) in Shadow Wizard mode sees all 6 subagent levels (1-6)."""
