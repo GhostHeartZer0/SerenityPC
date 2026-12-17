@@ -4,6 +4,13 @@
 
 ---
 
+## [Unreleased] — Delegation/Endpoint/Escalation Refactor (Parts A + B) — port of upstream `main` `ded06e1`
+Plan of record: `Docs/delegation_handoff_refactor_plan.md` (v2.2). Build order A -> B -> D -> E -> F, lockedstep-ported to `Legacy` after `main` tests pass.
+
+- **Part A — Orchestrator Persona Anchor (F2 fix)**: `ChatbotApp.orchestrator_persona_level` delegation anchor mutated ONLY by explicit user persona setters; `delegate_subtask` resolves the anchor with structured `[DISPATCH UNAVAILABLE]`/`[DISPATCH REFUSED]`; unconditional persona re-anchor on every delegation exit path (`run_subagent`, `_restore_orchestrator`, `_restore_orchestrator_after_batch`); `get_available_subagents` never fails silently. New `System/tests/test_orchestrator_persona_anchor.py` (12 tests); `test_v1100_security_and_prompt_editor.py` migrated to the visibility allow-list.
+- **Part B — Delegation Modes (Direct Strike / Subagent Chains / Custom Workflows)**: canonical `DELEGATION_MODES` registry (labels displayed, keys persisted); step-indexed `execute_delegation_chain` with repeated levels, `"orchestrator"` in-stream steps (no model swap), `max_subagent_steps` cap, `HandoffReport.annotation` ledger, and main-stream `validate_report` final pass (Option B1); `build_delegation_directive` injection for tool-driven mode + `delegate_subtask` metadata; Agents-tab Delegation Mode / Chain Preset / Custom Workflow step-list editor; dead `delegation_handoff_target` removed; `persist_delegation_settings` single persistence path; 5 legacy test files migrated; new `System/tests/test_delegation_mode_registry.py` (7 tests).
+- **Verification**: Legacy `pytest System/tests` must pass before commit (parity with `main`: 467 passed, 3 skipped). Legacy CPU-only guards, `inkling2_loop`, `freeze_support()`, and packaging deltas preserved.
+
 ## V2.0 Roadmap (Planned Releases)
 
 ### Version 2.0.0

@@ -564,6 +564,7 @@ class ChatbotApp:
         icon_path: str
         fonts: Dict[str, tkFont.Font]
         active_persona_level: int
+        orchestrator_persona_level: int
         max_persona_level: int
         model: Optional[Any]
         model_path: str
@@ -703,6 +704,11 @@ class ChatbotApp:
         self.system_monitor = SystemMonitor(self)
         self.current_model_tier = None
         self.active_persona_level = 3
+        # Part A (F2 fix): orchestrator persona anchor. Mutated ONLY by explicit user
+        # persona setters (slider w/ explicit val, secret-model unleash, offload,
+        # load_config, switch_user). Model swaps and subagent delegation must never
+        # move this anchor.
+        self.orchestrator_persona_level = 3
         
         # Data Containers
         self.avatar_states = {}     
@@ -1176,6 +1182,15 @@ class ChatbotApp:
         else:
             if callable(save_config):
                 save_config()
+
+        # Part A (F2 fix): profile persona level anchors BOTH active + orchestrator
+        # persona levels (user-initiated profile switch = explicit persona setter).
+        try:
+            _profile_lvl = int(self.config.get('active_persona_level', 3))
+        except (TypeError, ValueError):
+            _profile_lvl = 3
+        self.active_persona_level = _profile_lvl
+        self.orchestrator_persona_level = _profile_lvl
 
         # Apply profile-specific theme, scale, fonts, sash
         try:
@@ -7715,6 +7730,17 @@ class ChatbotApp:
                 sys_content = resolve_prompt(_p_cat, _p_tgt, sys_content, app=self)
             except Exception:
                 pass
+            # Part B: inject the active delegation_mode + step plan into the
+            # orchestration directive (the tool_driven driver honors the same plan
+            # as auto_pipeline's execute_delegation_chain).
+            try:
+                if delegation_on and self.active_persona_level in (6, 7) and not is_true_signal:
+                    from System.orchestration_manager import build_delegation_directive
+                    _deleg_directive = build_delegation_directive(self, user_message)
+                    if _deleg_directive:
+                        sys_content += f"\n{_deleg_directive}"
+            except Exception:
+                pass
             r_strength = str(self.config.get("reasoning_strength", self.config.get("muse_reasoning_strength", "medium"))).lower().strip()
             if r_strength == "minimal": r_strength = "low"
             elif r_strength == "maximum": r_strength = "xhigh"
@@ -7770,7 +7796,8 @@ class ChatbotApp:
                 if hasattr(self, "orchestration_manager") and self.orchestration_manager:
                     try:
                         self.process_queue.put({"status": "thinking_status", "content": "Orchestrating subagents..."})
-                        del_res = self.orchestration_manager.execute_delegation_chain(self.active_persona_level, user_message, params)
+                        _chain_orch_lvl = getattr(self, "orchestrator_persona_level", self.active_persona_level)  # Part A (F2 fix)
+                        del_res = self.orchestration_manager.execute_delegation_chain(_chain_orch_lvl, user_message, params)
                         if del_res and del_res.get("compiled_briefing"):
                             sys_content += f"\n\n{del_res['compiled_briefing']}\n[DIRECTIVE]: Synthesize the above subagent findings into your direct final response. Deliver the full solution now."
                     except Exception as e:
@@ -11332,6 +11359,15 @@ class ChatbotApp:
             return pre, post
         return "", raw_text.strip()
 
+    def _restore_orchestrator_after_batch(self, batch_level, batch_tier):
+        """Part A (F2 fix): unconditionally re-anchor the orchestrator after a deferred
+        subagent batch. The persona anchor is restored EVEN when the model tier already
+        matches (deferred restore / same-model batch exit)."""
+        if getattr(self, "current_model_tier", None) != batch_tier and hasattr(self, "model_swap_synchronous"):
+            self.model_swap_synchronous(target_level=batch_level, target_tier=batch_tier)
+        if getattr(self, "active_persona_level", None) != batch_level:
+            self.active_persona_level = batch_level
+
     def _run_tool_loop(
         self,
         full_resp,
@@ -11462,7 +11498,11 @@ class ChatbotApp:
         try:
             _sub_calls = sum(1 for c_name, _ in valid_calls if c_name == "delegate_subtask")
             _defer_batch = _sub_calls >= 2 and cfg.get("delegation_model_mode", "lvl6_7_model") == "per_subagent_model"
-            _batch_orch_level = getattr(self, "active_persona_level", 6)
+            # Part A (F2 fix): anchor the batch on the orchestrator persona, not the
+            # (possibly subagent-swapped) active persona level.
+            _batch_orch_level = getattr(self, "orchestrator_persona_level", None)
+            if _batch_orch_level is None:
+                _batch_orch_level = getattr(self, "active_persona_level", 6)
             _batch_orch_tier = getattr(self, "current_model_tier", "transcendent")
             if _defer_batch:
                 self._defer_subagent_orch_restore = True
@@ -11472,8 +11512,7 @@ class ChatbotApp:
                         return full_resp
                     if _defer_batch and call_name != "delegate_subtask":
                         self._defer_subagent_orch_restore = False
-                        if getattr(self, "current_model_tier", None) != _batch_orch_tier and hasattr(self, "model_swap_synchronous"):
-                            self.model_swap_synchronous(target_level=_batch_orch_level, target_tier=_batch_orch_tier)
+                        self._restore_orchestrator_after_batch(_batch_orch_level, _batch_orch_tier)
 
                     call_id = f"tc_{depth}_{idx}_{int(time.time() * 1000) % 1000000}"
                     self.process_queue.put({"status": "thinking_status", "content": f"Executing tool: {call_name}..."})
@@ -11575,8 +11614,7 @@ class ChatbotApp:
             finally:
                 if _defer_batch:
                     self._defer_subagent_orch_restore = False
-                    if getattr(self, "current_model_tier", None) != _batch_orch_tier and hasattr(self, "model_swap_synchronous"):
-                        self.model_swap_synchronous(target_level=_batch_orch_level, target_tier=_batch_orch_tier)
+                    self._restore_orchestrator_after_batch(_batch_orch_level, _batch_orch_tier)
 
             clean_resp = parse_target
 
@@ -11590,7 +11628,11 @@ class ChatbotApp:
 
             mp = getattr(self, "model_path", "")
             is_gemma = isinstance(mp, str) and ("gemma" in mp.lower())
-            active_lvl = getattr(self, "active_persona_level", 2)
+            # Part A (F2 fix): follow-up prompt/tool resolution anchors on the
+            # orchestrator persona (falls back to the active persona if unset).
+            active_lvl = getattr(self, "orchestrator_persona_level", None)
+            if active_lvl is None:
+                active_lvl = getattr(self, "active_persona_level", 2)
             if not isinstance(active_lvl, int):
                 active_lvl = 2
 
@@ -14505,8 +14547,16 @@ class ChatbotApp:
     def update_persona_display(self, val=None):
         if self.depth_slider is None: return
         
-        lvl = int(val) if val is not None else self.active_persona_level
-        self.active_persona_level = lvl
+        if val is not None:
+            # Part A (F2 fix): explicit persona selection (slider callback or direct
+            # setter call) updates BOTH the active persona and the orchestrator anchor.
+            lvl = int(val)
+            self.active_persona_level = lvl
+            self.orchestrator_persona_level = lvl
+        else:
+            # Part A (F2 fix): parameterless refresh is display-only — never mutate
+            # the orchestrator anchor (e.g. the _handle_load_success path).
+            lvl = self.active_persona_level
         
         # --- Level 7 Dynamic Hiding: auto-collapse slider to 6 when moving to standard levels 1-6 (unless show_cecilia_slider is active) ---
         show_cecilia = bool(self.config.get("show_cecilia_slider", False)) if hasattr(self, 'config') and self.config else False
@@ -14571,6 +14621,7 @@ class ChatbotApp:
     def _load_secret_model_event(self, e=None):
         self._log_and_display("Level 7 (Cecilia) Unleashed. Adjust settings or click Begin! to load.")
         self.active_persona_level = 7
+        self.orchestrator_persona_level = 7  # Part A (F2 fix): explicit user persona change
         self._setting_slider = True
         self.depth_slider.config(to=7)
         self.depth_slider.set(7)
@@ -14623,6 +14674,7 @@ class ChatbotApp:
             if self.active_persona_level == 7:
                 self.depth_slider.set(6)
                 self.active_persona_level = 6
+                self.orchestrator_persona_level = 6  # Part A (F2 fix): explicit persona change on offload
         
         self.clear_chat_ui()
         self.set_ui_state(model_loaded=False)
@@ -15302,6 +15354,7 @@ class ChatbotApp:
             self.state["deep_cook"] = bool(self.config.get("deep_cook_enabled", False))
         self.state["virtual_vram"] = self.config.get('virtual_vram', 0)
         self.active_persona_level = int(self.config.get('active_persona_level', 3))
+        self.orchestrator_persona_level = self.active_persona_level  # Part A (F2 fix): config load anchors both levels
         self.max_persona_level = int(self.config.get('max_persona_level', 7))
         if self.max_persona_level < 7:
             self.max_persona_level = 7
@@ -15413,8 +15466,10 @@ class ChatbotApp:
             ("cecilia_delegation_mode", "shadow_wizard"),
             ("color_overrides", {}),
             ("show_cecilia_slider", False),
-            ("delegation_chain_preset", "standard (L2 Search -> L3 Store -> L5 Reason -> L6/7 Approve)"),
-            ("delegation_handoff_target", "lvl3_compiler (Staging & Aggregation)"),
+            ("delegation_mode", "chain"),
+            ("delegation_chain_preset", "standard"),
+            ("delegation_custom_workflow", "verify_adjust_implement"),
+            ("delegation_custom_workflows", {}),
             ("reasoning_strength", self.config.get("muse_reasoning_strength", "medium")),
             ("muse_reasoning_strength", self.config.get("reasoning_strength", "medium")),
             ("response_length", "natural"),
@@ -15422,6 +15477,22 @@ class ChatbotApp:
         ]:
             if _dk not in self.config:
                 self.config[_dk] = _dv
+
+        # Part B migration: canonicalize legacy delegation display strings (migrate,
+        # never delete). The old UI stored labels; the registry stores canonical KEYS.
+        try:
+            from serenity_resources import resolve_delegation_mode_key, resolve_delegation_preset_key
+            _legacy_preset = self.config.get("delegation_chain_preset", "")
+            _mode = resolve_delegation_mode_key(self.config.get("delegation_mode", ""), _legacy_preset)
+            self.config["delegation_mode"] = _mode
+            if _mode == "chain":
+                self.config["delegation_chain_preset"] = resolve_delegation_preset_key(_legacy_preset)
+            if not isinstance(self.config.get("delegation_custom_workflows"), dict):
+                self.config["delegation_custom_workflows"] = {}
+            # Dead key: UI row removed in Part B; nothing reads it anymore.
+            self.config.pop("delegation_handoff_target", None)
+        except Exception as _mig_e:
+            print(f"[DELEGATION MIGRATION] Failed: {_mig_e}")
 
         if "theme" not in self.config:
             self.config["theme"] = "apex"
@@ -15799,8 +15870,10 @@ class ChatbotApp:
             'cecilia_delegation_mode': self.config.get("cecilia_delegation_mode", "shadow_wizard"),
             'color_overrides': dict(self.config.get("color_overrides", {})),
             'show_cecilia_slider': bool(self.config.get("show_cecilia_slider", False)),
-            'delegation_chain_preset': self.config.get("delegation_chain_preset", "standard (L2 Search -> L3 Store -> L5 Reason -> L6/7 Approve)"),
-            'delegation_handoff_target': self.config.get("delegation_handoff_target", "lvl3_compiler (Staging & Aggregation)"),
+            'delegation_mode': self.config.get("delegation_mode", "chain"),
+            'delegation_chain_preset': self.config.get("delegation_chain_preset", "standard"),
+            'delegation_custom_workflow': self.config.get("delegation_custom_workflow", "verify_adjust_implement"),
+            'delegation_custom_workflows': self.config.get("delegation_custom_workflows", {}),
             'reasoning_strength': self.config.get("reasoning_strength", "medium"),
             'muse_reasoning_strength': self.config.get("muse_reasoning_strength", "medium"),
             'response_length': self.config.get("response_length", "natural"),

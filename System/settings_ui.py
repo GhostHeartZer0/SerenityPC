@@ -3,11 +3,67 @@ import json
 import sys
 import tkinter as tk
 from tkinter import messagebox, filedialog, ttk, simpledialog
-from serenity_resources import THEME, THEMES
+from serenity_resources import (
+    THEME, THEMES,
+    resolve_delegation_mode_key, resolve_delegation_preset_key,
+    delegation_mode_label, delegation_mode_key,
+    delegation_preset_label, delegation_preset_key,
+)
 try:
     from System.serenity_utils import ToolTip, TutorialOverlay, bind_entry_limit
 except ImportError:
     from serenity_utils import ToolTip, TutorialOverlay, bind_entry_limit
+
+
+def _persist_custom_workflow_steps(app, vars_dict):
+    """Part B: persist the edited custom workflow step list (if the Agents tab
+    built one) to config under delegation_custom_workflows[key]."""
+    try:
+        steps = vars_dict.get("custom_workflow_steps")
+        if not isinstance(steps, list):
+            return
+        wf_key = "verify_adjust_implement"
+        key_var = vars_dict.get("custom_workflow_key_var")
+        if key_var is not None and hasattr(key_var, "get"):
+            wf_key = str(key_var.get() or "").strip() or wf_key
+        wfs = app.config.get("delegation_custom_workflows")
+        if not isinstance(wfs, dict):
+            wfs = {}
+        wfs[wf_key] = [dict(s) for s in steps if isinstance(s, dict)]
+        app.config["delegation_custom_workflows"] = wfs
+    except Exception:
+        pass
+
+
+def persist_delegation_settings(app, vars_dict):
+    """Part B: single persistence path for the Delegation Mode controls.
+    Comboboxes DISPLAY labels; config stores canonical KEYS. Also migrates
+    legacy display strings (e.g. 'direct_strike (L2 Search -> L6/7 Approve)')
+    and persists the custom workflow step list. `delegation_handoff_target`
+    is dead: it is no longer read or written here."""
+    try:
+        cfg = app.config
+        preset_raw = ""
+        if "chain_preset_var" in vars_dict and hasattr(vars_dict["chain_preset_var"], "get"):
+            preset_raw = str(vars_dict["chain_preset_var"].get() or "")
+        # Mode: prefer the mode combo; fall back to config + legacy preset migration.
+        mode_key = None
+        if "delegation_mode_var" in vars_dict and hasattr(vars_dict["delegation_mode_var"], "get"):
+            mode_key = delegation_mode_key(vars_dict["delegation_mode_var"].get())
+        if not mode_key:
+            mode_key = resolve_delegation_mode_key(cfg.get("delegation_mode", ""), preset_raw)
+        # Legacy preset display strings implying direct_strike still select that mode.
+        if preset_raw.strip().lower().startswith("direct_strike") and mode_key != "custom":
+            mode_key = "direct_strike"
+        cfg["delegation_mode"] = mode_key
+        if preset_raw:
+            cfg["delegation_chain_preset"] = delegation_preset_key(preset_raw)
+        if "delegation_custom_workflow_var" in vars_dict and hasattr(vars_dict["delegation_custom_workflow_var"], "get"):
+            _wf = str(vars_dict["delegation_custom_workflow_var"].get() or "").strip()
+            cfg["delegation_custom_workflow"] = _wf or "verify_adjust_implement"
+        _persist_custom_workflow_steps(app, vars_dict)
+    except Exception:
+        pass
 
 def run_auto_detect(app, window=None):
     """
@@ -455,8 +511,10 @@ def open_settings_window(app, is_generating=None):
             "cecilia_mode_var": tk.StringVar(value=app.config.get("cecilia_delegation_mode", "shadow_wizard")),
             "delegation_arch_var": tk.StringVar(value=app.config.get("delegation_architecture", "tool_driven")),
             "show_cecilia_slider_var": tk.BooleanVar(value=app.config.get("show_cecilia_slider", False)),
-            "chain_preset_var": tk.StringVar(value=app.config.get("delegation_chain_preset", "standard")),
-            "handoff_target_var": tk.StringVar(value=app.config.get("delegation_handoff_target", "lvl3_compiler")),
+            # Part B: labels displayed, canonical keys persisted (see persist_delegation_settings).
+            "delegation_mode_var": tk.StringVar(value=delegation_mode_label(app.config.get("delegation_mode", "chain"))),
+            "chain_preset_var": tk.StringVar(value=delegation_preset_label(app.config.get("delegation_chain_preset", "standard"))),
+            "delegation_custom_workflow_var": tk.StringVar(value=str(app.config.get("delegation_custom_workflow", "verify_adjust_implement") or "verify_adjust_implement")),
             "deep_cook_cycles_var": tk.StringVar(value=str(app.config.get("deep_cook_cycles", "3")).lower()),
             "deep_cook_coop_var": tk.StringVar(value=str(app.config.get("deep_cook_agent_coop", "otl_per_step"))),
             "deep_cook_format_var": tk.StringVar(value=str(app.config.get("deep_cook_formatting", "per_step"))),
@@ -1012,8 +1070,9 @@ def open_settings_window(app, is_generating=None):
                     app.depth_slider.config(to=6)
             app.config["subagent_selection_mode"] = vars_dict["subagent_density_var"].get()
             app.config["delegation_model_mode"] = vars_dict["delegation_model_mode_var"].get()
-            app.config["delegation_chain_preset"] = vars_dict["chain_preset_var"].get()
-            app.config["delegation_handoff_target"] = vars_dict["handoff_target_var"].get()
+            # Part B: mode/preset/workflow keys persisted via the canonical path
+            # (delegation_handoff_target is dead — removed from UI and persistence).
+            persist_delegation_settings(app, vars_dict)
             # --- Budget & Limits + Tool Exposure save (EnvM port, 2026-12-12) ---
             try:
                 from System.budget_limits import save_budget_vars
@@ -1152,10 +1211,8 @@ def open_settings_window(app, is_generating=None):
                     app.config["delegation_architecture"] = vars_dict["delegation_arch_var"].get()
                 if "show_cecilia_slider_var" in vars_dict:
                     app.config["show_cecilia_slider"] = bool(vars_dict["show_cecilia_slider_var"].get())
-                if "chain_preset_var" in vars_dict:
-                    app.config["delegation_chain_preset"] = vars_dict["chain_preset_var"].get()
-                if "handoff_target_var" in vars_dict:
-                    app.config["delegation_handoff_target"] = vars_dict["handoff_target_var"].get()
+                if "chain_preset_var" in vars_dict or "delegation_mode_var" in vars_dict or "delegation_custom_workflow_var" in vars_dict:
+                    persist_delegation_settings(app, vars_dict)
                 # --- Budget & Limits + Tool Exposure save (EnvM port, 2026-12-12) ---
                 # writeback=False: this runs on every trace-write/keystroke; echoing
                 # clamped values back here clobbered in-progress typing (feedback

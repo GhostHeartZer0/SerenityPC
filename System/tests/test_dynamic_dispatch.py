@@ -20,7 +20,9 @@ class MockApp:
         self.config = {
             "delegation_enabled": True,
             "cecilia_delegation_mode": "shadow_wizard",
-            "delegation_chain_preset": "dynamic_utility",
+            # Part B migration: canonical mode + preset keys.
+            "delegation_mode": "chain",
+            "delegation_chain_preset": "dynamic",
             "offline_mode": True
         }
         self.process_queue = queue.Queue()

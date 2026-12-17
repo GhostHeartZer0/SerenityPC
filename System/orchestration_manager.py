@@ -385,6 +385,7 @@ class HandoffReport:
     factual_data: str = ""
     reasoning_output: str = ""
     status: str = "completed"
+    annotation: str = ""  # Part B ledger line: [step N | Lvl X | role | 1-line annotation]
 
 
 SUBAGENT_ROLES = {
@@ -603,6 +604,23 @@ class UtilityDispatchEngine:
             decision_summary=summary
         )
 
+    @classmethod
+    def pick(cls, orchestrator_level: int, query: str, selection_mode: str = "minimal") -> int:
+        """Part B (`direct_strike` mode): single-specialist resolution.
+        Wraps evaluate() and returns the single highest-leverage subagent level."""
+        try:
+            trace = cls.evaluate(orchestrator_level, query, selection_mode=selection_mode)
+            permitted = [int(lvl) for lvl in trace.selected_agent_ids if int(lvl) != int(orchestrator_level)]
+            if permitted:
+                return permitted[0]
+            if trace.candidate_scores:
+                best = max(trace.candidate_scores, key=lambda s: float(s.net_utility))
+                if int(best.agent_id) != int(orchestrator_level):
+                    return int(best.agent_id)
+        except Exception as _pick_e:
+            print(f"[ORCH] UtilityDispatchEngine.pick fallback (Lvl {orchestrator_level}): {_pick_e}")
+        return 2  # Safe default: Lvl 2 Searcher
+
 
 def get_available_subagents(orchestrator_level: int) -> List[int]:
     """
@@ -613,7 +631,83 @@ def get_available_subagents(orchestrator_level: int) -> List[int]:
         return [1, 2, 3, 4, 5, 6]
     elif orchestrator_level == 6:
         return [1, 2, 3, 4, 5]
+    # Part A item 7: never fail silently — log the resolved level so callers can
+    # trace WHY delegation came back empty (e.g. an orchestrator anchor lost to a
+    # persona mutation pre-refactor).
+    try:
+        print(
+            f"[ORCH VISIBILITY] get_available_subagents: empty allow-list for resolved "
+            f"Lvl {orchestrator_level!r} (delegation is reserved for Lvl 6/7 orchestrators)."
+        )
+    except Exception:
+        pass
     return []
+
+
+def build_delegation_directive(app: Any, user_query: str = "") -> str:
+    """Part B: render the active `delegation_mode` + step plan as an orchestration
+    directive injected into Lvl 6/7 system prompts (tool_driven driver) and into
+    `delegate_subtask` metadata. Returns "" when delegation is off / not applicable."""
+    try:
+        cfg = getattr(app, "config", None)
+        if not isinstance(cfg, dict) or not bool(cfg.get("delegation_enabled", False)):
+            return ""
+        orch_lvl = getattr(app, "orchestrator_persona_level", None)
+        if orch_lvl is None:
+            orch_lvl = getattr(app, "active_persona_level", None)
+        try:
+            orch_lvl = int(orch_lvl or 0)
+        except (TypeError, ValueError):
+            orch_lvl = 0
+        if orch_lvl not in (6, 7):
+            return ""
+        from serenity_resources import DELEGATION_MODES, get_custom_workflow_steps
+        mode = str(cfg.get("delegation_mode", "") or "").strip().lower()
+        preset_raw = str(cfg.get("delegation_chain_preset", "") or "").strip().lower()
+        if not mode:
+            mode = "direct_strike" if preset_raw.startswith("direct_strike") else "chain"
+        if mode == "direct_strike":
+            return (
+                "[DELEGATION DIRECTIVE] Mode: Direct Strike. Resolve this task with ONE specialist via "
+                "`delegate_subtask` (pick the single highest-leverage Lvl), then deliver the final answer "
+                "yourself — no compile step, no multi-agent chain."
+            )
+        if mode == "custom":
+            wf_key = str(cfg.get("delegation_custom_workflow", "") or "").strip() or "verify_adjust_implement"
+            steps = get_custom_workflow_steps(wf_key, cfg.get("delegation_custom_workflows"))
+            lines = []
+            for i, s in enumerate(steps, 1):
+                if not isinstance(s, dict):
+                    continue
+                lines.append(f"  {i}. Lvl {s.get('lvl', 'orchestrator')} — {s.get('role', '')}: {s.get('brief', '')}")
+            if not lines:
+                return ""
+            return (
+                f"[DELEGATION DIRECTIVE] Mode: Custom Workflow ({wf_key}). Follow this step plan. "
+                "Dispatch specialist steps via `delegate_subtask`; 'orchestrator' steps are YOURS — "
+                "execute them in-stream (no delegation), carrying prior output into each next step:\n"
+                + "\n".join(lines)
+            )
+        # chain
+        preset_key = "standard"
+        for _k in ("standard", "audit_pair", "deep_proof", "dynamic"):
+            if preset_raw == _k or preset_raw.startswith(_k):
+                preset_key = _k
+                break
+        _p_entry = ((DELEGATION_MODES.get("chain") or {}).get("presets") or {}).get(preset_key) or {}
+        _p_steps = _p_entry.get("steps")
+        if _p_steps:
+            flow = " -> ".join(f"Lvl {l}" for l in _p_steps)
+            return (
+                f"[DELEGATION DIRECTIVE] Mode: Subagent Chain (preset: {preset_key}). Execute in order via "
+                f"`delegate_subtask`, chaining each step's output into the next step's context: {flow}."
+            )
+        return (
+            "[DELEGATION DIRECTIVE] Mode: Subagent Chain (preset: dynamic). Dispatch the minimum set of "
+            "specialists via `delegate_subtask` for this query, ordering steps by leverage."
+        )
+    except Exception:
+        return ""
 
 
 def build_default_delegation_plan(orchestrator_level: int, user_query: str) -> List[SubagentTask]:
@@ -732,6 +826,92 @@ class OrchestrationManager:
         if not self.app or not hasattr(self.app, 'config'):
             return "shadow_wizard"
         return self.app.config.get("cecilia_delegation_mode", "shadow_wizard")
+
+    def request_escalation(self, from_lvl: int, to_lvl: int, reason: str, context: str = "") -> Dict[str, Any]:
+        """Part E chokepoint (minimal wiring in Part B — the full gate ladder lands in Part E).
+
+        Single entry point for BOTH escalation paths:
+          1. subagent-initiated upward requests (Lvl 1-5 -> higher Lvl),
+          2. orchestrator/workflow visibility-guard refusals.
+        Returns a structured result; never silently skips. Strict gate separation:
+        anything targeting Lvl 7 ALWAYS routes through `cecilia_escalation_gate`.
+        """
+        gate = "off"
+        cecilia_gate = "one_way_mirror"
+        try:
+            cfg = getattr(self.app, "config", None) if self.app is not None else None
+            if isinstance(cfg, dict):
+                gate = str(cfg.get("subagent_escalation_gate", "off")).strip().lower() or "off"
+                cecilia_gate = str(cfg.get("cecilia_escalation_gate", "one_way_mirror")).strip().lower() or "one_way_mirror"
+        except Exception:
+            pass
+        result: Dict[str, Any] = {
+            "ok": False,
+            "from_lvl": from_lvl,
+            "to_lvl": to_lvl,
+            "reason": reason,
+            "context": context,
+        }
+        # Strict gate separation: Lvl 7 targets ALWAYS pass cecilia_escalation_gate.
+        if int(to_lvl) == 7:
+            result.update({
+                "status": "escalation_refused",
+                "gate": "cecilia_escalation_gate",
+                "detail": f"Lvl 7 routing is governed by cecilia_escalation_gate (current rung: {cecilia_gate}).",
+            })
+            return result
+        if gate == "off":
+            result.update({
+                "status": "escalation_refused",
+                "gate": "subagent_escalation_gate",
+                "detail": "Escalation gate is Off: blocked dispatches stay refused.",
+            })
+            return result
+        # Part E: "popup" (allow/deny) and "on" (auto + session cap + budget + audit)
+        # modes land here; until then, refuse with structure (never silent).
+        result.update({
+            "status": "escalation_unavailable",
+            "gate": "subagent_escalation_gate",
+            "detail": f"Escalation mode '{gate}' is not wired yet (Part E pending); refusing with structure.",
+        })
+        return result
+
+    def _resolve_orchestrator_profile(self, orchestrator_level: int) -> Dict[str, Any]:
+        """Part B (B1): resolved orchestrator profile for intermediate orchestrator
+        steps. Safe fallback when orch_lvl == 7 (DEFAULT_SUBAGENT_PROFILES only
+        covers '1'..'6')."""
+        try:
+            lvl = int(orchestrator_level)
+        except (TypeError, ValueError):
+            lvl = 6
+        name = "Serenity Prime" if lvl == 6 else ("Cecilia" if lvl == 7 else f"Level {lvl}")
+        sys_prompt = ""
+        if 1 <= lvl <= 6:
+            try:
+                prof = self.get_subagent_profile(lvl) or {}
+                sys_prompt = str(prof.get("system_prompt") or "")
+            except Exception:
+                sys_prompt = ""
+        if not sys_prompt:
+            try:
+                from serenity_resources import PERSONA_PROMPTS, DELEGATION_SYSTEM_PROMPTS
+                _d6 = DELEGATION_SYSTEM_PROMPTS.get(6)
+                _d7 = DELEGATION_SYSTEM_PROMPTS.get(7)
+                if lvl == 6:
+                    sys_prompt = _d6 if isinstance(_d6, str) else str(PERSONA_PROMPTS.get(6, ""))
+                elif lvl == 7:
+                    _sw = _d7.get("shadow_wizard") if isinstance(_d7, dict) else None
+                    sys_prompt = _sw or str(PERSONA_PROMPTS.get(7, ""))
+                else:
+                    sys_prompt = str(PERSONA_PROMPTS.get(lvl, ""))
+            except Exception:
+                sys_prompt = ""
+        if not sys_prompt:
+            sys_prompt = (
+                f"You are {name} (Level {lvl}), orchestrating a multi-agent workflow. "
+                "Own the outcome of each assigned step."
+            )
+        return {"level": lvl, "name": name, "system_prompt": sys_prompt}
 
     def _get_queue_loggers(self):
         pq = getattr(self.app, "process_queue", None)
@@ -1336,6 +1516,15 @@ class OrchestrationManager:
                         self.app.model_swap_synchronous(target_level=orchestrator_level, target_tier=initial_orch_tier)
                     elif hasattr(self.app, "model_swap"):
                         self.app.model_swap(target_level=orchestrator_level, target_tier=initial_orch_tier)
+            # Part A (F2 fix): unconditionally re-anchor the active persona to the
+            # orchestrator level even when no model reload happened (deferred restore,
+            # same-GGUF-path shortcut, or failed swap).
+            if restore_orchestrator and self.app is not None:
+                try:
+                    if getattr(self.app, "active_persona_level", None) != int(orchestrator_level):
+                        self.app.active_persona_level = int(orchestrator_level)
+                except Exception:
+                    pass
             if pq:
                 try: pq.put({"status": "subagent_status", "active": False})
                 except Exception: pass
@@ -1459,6 +1648,14 @@ class OrchestrationManager:
                             _log_subagent(f"[MODEL SWAP WARNING]: Could not swap to Lvl {target_lvl}: {e}")
 
         def _restore_orchestrator():
+            # Part A (F2 fix): unconditional persona re-anchor FIRST — survives
+            # deferred model reloads, same-GGUF-path short-circuits, and failed swaps.
+            if self.app is not None:
+                try:
+                    if getattr(self.app, "active_persona_level", None) != int(orchestrator_level):
+                        self.app.active_persona_level = int(orchestrator_level)
+                except Exception:
+                    pass
             if should_swap_models:
                 orch_tier = initial_orch_tier
                 curr_lvl = getattr(self.app, "active_persona_level", None)
@@ -1503,23 +1700,168 @@ class OrchestrationManager:
             summary=f"Task: {user_query[:400]}"
         )
 
+        # Part B — step-plan-driven execution: `delegation_mode` defines the step plan
+        # honored by BOTH drivers (replaces the hardcoded dedup tuple; supports
+        # repeated levels like deep_proof and non-monotonic custom workflows).
+        cfg_d = {}
+        if self.app is not None and hasattr(self.app, "config"):
+            _cfg_raw = self.app.config
+            if isinstance(_cfg_raw, dict):
+                cfg_d = _cfg_raw
+        try:
+            from serenity_resources import get_custom_workflow_steps
+        except Exception:
+            get_custom_workflow_steps = None
+        mode = str(cfg_d.get("delegation_mode", "") or "").strip().lower()
+        preset_raw = str(cfg_d.get("delegation_chain_preset", "") or "").strip().lower()
+        if not mode:
+            # Legacy config without the mode key: infer from the preset value.
+            if preset_raw.startswith("direct_strike"):
+                mode = "direct_strike"
+            elif preset_raw:
+                mode = "chain"
+            else:
+                mode = ""
+        _legacy_ordered = [l for l in (2, 4, 3, 5, 1, 6) if l in selected]
+        step_plan: List[Dict[str, Any]] = []
+        if mode == "direct_strike":
+            _pick_lvl = UtilityDispatchEngine.pick(orchestrator_level, user_query, selection_mode=selection_mode)
+            step_plan = [{"lvl": _pick_lvl, "role": "direct_strike", "brief": "Single-specialist strike: gather, resolve, and report in one pass."}]
+        elif mode == "chain":
+            preset_key = "standard"
+            for _k in ("standard", "audit_pair", "deep_proof", "dynamic"):
+                if preset_raw == _k or preset_raw.startswith(_k):
+                    preset_key = _k
+                    break
+            _p_steps = None
+            try:
+                from serenity_resources import DELEGATION_MODES
+                _p_entry = ((DELEGATION_MODES.get("chain") or {}).get("presets") or {}).get(preset_key) or {}
+                _p_steps = _p_entry.get("steps")
+            except Exception:
+                _p_steps = None
+            if _p_steps:
+                step_plan = [{"lvl": int(l), "role": "chain_step", "brief": ""} for l in _p_steps]
+            else:
+                # dynamic preset (or unknown): the dispatch engine decided above.
+                step_plan = [{"lvl": int(l), "role": "dynamic", "brief": ""} for l in _legacy_ordered]
+        elif mode == "custom":
+            _wf_key = str(cfg_d.get("delegation_custom_workflow", "") or "").strip() or "verify_adjust_implement"
+            _wf_steps = get_custom_workflow_steps(_wf_key, cfg_d.get("delegation_custom_workflows")) if get_custom_workflow_steps else []
+            step_plan = [
+                {"lvl": s.get("lvl", "orchestrator"), "role": str(s.get("role", "") or ""), "brief": str(s.get("brief", "") or "")}
+                for s in _wf_steps if isinstance(s, dict)
+            ]
+        else:
+            # Truly legacy (no mode key, no preset): old dynamic behavior for continuity.
+            step_plan = [{"lvl": int(l), "role": "legacy_dynamic", "brief": ""} for l in _legacy_ordered]
+        _log_subagent(f"[PART B] Delegation mode: '{mode or 'legacy_dynamic'}' | Step plan: {[s.get('lvl') for s in step_plan]}")
+
         step_idx = 1
         reasoning_res = ""
+        last_output = ""
 
         try:
-            # Ordered execution DAG without automatic duplicate Lvl 5 re-run
-            execution_queue: List[int] = []
-            for ordered_lvl in (2, 4, 3, 5, 1, 6):
-                if ordered_lvl in selected:
-                    if ordered_lvl == 6 and orchestrator_level != 7:
-                        continue
-                    execution_queue.append(ordered_lvl)
+            execution_queue: List[Dict[str, Any]] = step_plan
 
-            max_subagent_steps = 8
+            max_subagent_steps = int(cfg_d.get("max_subagent_steps", 8))
 
             while execution_queue and step_idx <= max_subagent_steps:
-                target_lvl = execution_queue.pop(0)
+                _step = execution_queue.pop(0)
                 step_t0 = time.time()
+                _step_role = str(_step.get("role", "") or "")
+                _step_brief = str(_step.get("brief", "") or "")
+                _lvl_raw = _step.get("lvl")
+
+                # --- Orchestrator-level steps (Part B1: NO model swap) ---
+                _is_orch_step = (_lvl_raw == "orchestrator")
+                target_lvl = None
+                if not _is_orch_step:
+                    try:
+                        target_lvl = int(_lvl_raw)
+                    except (TypeError, ValueError):
+                        target_lvl = -1
+
+                _allowed_now = get_available_subagents(orchestrator_level)
+                _run_as_orchestrator = _is_orch_step or (
+                    target_lvl == orchestrator_level and target_lvl not in _allowed_now
+                )
+                if _run_as_orchestrator:
+                    # Visibility-guard exemption (Part B item 5): resolved_lvl == orch_lvl.
+                    if _step_role == "validate_report":
+                        # B1: the trailing validate step hands the compiled HandoffReport
+                        # ledger + implementation output to the single main-stream final pass.
+                        handoff_reports.append(HandoffReport(
+                            step_index=step_idx, from_level=orchestrator_level, to_level=orchestrator_level,
+                            task_type=_step_role or "validate_report",
+                            summary="Validation/annotation compiled into the main-stream final pass.",
+                            status="main_stream_handoff",
+                            annotation=f"[step {step_idx} | Lvl {orchestrator_level} | {_step_role} | handed to main stream]",
+                        ))
+                        _log_agentic(f"Step {step_idx} (Orchestrator): validate_report -> main-stream final pass.")
+                        step_idx += 1
+                        continue
+                    _orch_prof = self._resolve_orchestrator_profile(orchestrator_level)
+                    _orch_name = _orch_prof.get("name", f"Orchestrator Lvl {orchestrator_level}")
+                    _sub_id = f"orch_step{step_idx}_{int(step_t0 * 1000) % 100000}"
+                    _set_subagent_banner(orchestrator_level)
+                    _emit_subagent_dropdown(_sub_id, "spawn", orchestrator_level, label=f"{_orch_name} ({_step_role or 'orchestrate'}) [Orchestrator Step]")
+                    # Chain prior specialist output into the orchestrator step's context.
+                    if not last_output and handoff_reports:
+                        _last_rep = handoff_reports[-1]
+                        last_output = _last_rep.reasoning_output or _last_rep.factual_data or ""
+                    _orch_input = f"Task:\n{user_query[:2000]}\n\nStep Directive ({_step_role or 'orchestrate'}): {_step_brief or 'Own this step; own the outcome.'}\n"
+                    if active_ctx.categorized_brief:
+                        _orch_input += f"\nCategorized Context:\n{active_ctx.categorized_brief[:1200]}\n"
+                    if active_ctx.staged_facts:
+                        _orch_input += f"\nStaged Findings:\n{''.join(active_ctx.staged_facts[-3:])[:1200]}\n"
+                    if last_output:
+                        _orch_input += f"\nPrior Step Output:\n{last_output[:1500]}\n"
+                    _orch_out = ""
+                    try:
+                        if self.app is not None and hasattr(self.app, "_run_blocking_inference"):
+                            _msgs = [
+                                {"role": "system", "content": _orch_prof.get("system_prompt") or f"You are {_orch_name}."},
+                                {"role": "user", "content": _orch_input},
+                            ]
+                            _raw_orch = self.app._run_blocking_inference(_msgs, params)
+                            _, _orch_out = _split_subagent_thought_and_output(_raw_orch)
+                            if not _orch_out:
+                                _orch_out = _strip_thought_control_tags(_raw_orch)
+                    except Exception as _orch_e:
+                        _orch_out = f"[ORCHESTRATOR STEP WARNING] {_orch_e}"
+                    _first_line = next((ln.strip() for ln in str(_orch_out).splitlines() if ln.strip()), "no output")
+                    handoff_reports.append(HandoffReport(
+                        step_index=step_idx, from_level=orchestrator_level, to_level=orchestrator_level,
+                        task_type=_step_role or "orchestrator_step",
+                        summary=f"Orchestrator step '{_step_role or 'orchestrate'}' completed ({len(_orch_out)} chars).",
+                        reasoning_output=_orch_out, status="completed",
+                        annotation=f"[step {step_idx} | Lvl {orchestrator_level} | {_step_role or 'orchestrator_step'} | {_first_line[:70]}]",
+                    ))
+                    last_output = _orch_out
+                    _log_agentic(f"Step {step_idx} (Orchestrator/{_step_role or 'orchestrate'}): {len(_orch_out)} chars.")
+                    _emit_subagent_dropdown(_sub_id, "done", orchestrator_level, duration_ms=(time.time() - step_t0) * 1000.0)
+                    step_idx += 1
+                    continue
+
+                # --- Visibility guard (Part B item 5): never silently skip ---
+                if target_lvl not in _allowed_now:
+                    _esc = self.request_escalation(
+                        orchestrator_level, target_lvl,
+                        f"Workflow step {step_idx} targets Lvl {target_lvl}, not visible to Orchestrator Lvl {orchestrator_level} (allowed: {_allowed_now}).",
+                        context=_step_role,
+                    )
+                    _log_subagent(f"[VISIBILITY GUARD] Step {step_idx} (Lvl {target_lvl}) routed to escalation: {_esc.get('status')} — {_esc.get('detail', '')}")
+                    handoff_reports.append(HandoffReport(
+                        step_index=step_idx, from_level=orchestrator_level, to_level=target_lvl,
+                        task_type=_step_role or "visibility_guard",
+                        summary=f"Step target not visible; escalation {_esc.get('status')}.",
+                        status="escalation_requested",
+                        annotation=f"[step {step_idx} | Lvl {target_lvl} | {_step_role or 'visibility_guard'} | escalation {_esc.get('status')}]",
+                    ))
+                    step_idx += 1
+                    continue
+
                 prof = self.get_subagent_profile(target_lvl)
                 role_name = prof.get("name", f"Level {target_lvl}")
                 sys_prompt = prof.get("system_prompt") or f"You are Subagent Level {target_lvl} ({role_name})."
@@ -1636,8 +1978,8 @@ class OrchestrationManager:
                     if m_del and len(execution_queue) < 3:
                         req_next = int(m_del.group(1))
                         allowed_sub = get_available_subagents(orchestrator_level)
-                        if req_next in allowed_sub and req_next != 5 and execution_queue.count(req_next) < 1:
-                            execution_queue.append(req_next)
+                        if req_next in allowed_sub and req_next != 5 and sum(1 for _s in execution_queue if _s.get("lvl") == req_next) < 1:
+                            execution_queue.append({"lvl": req_next, "role": "dynamic_delegate", "brief": "Dynamic delegation request from Lvl 5."})
                             _log_agentic(f"Dynamic delegation request detected: Invoking Lvl {req_next}.")
 
                 # Level 1: Real Speedy Concrete Audit (No empty 'sanity check passed' stub)
@@ -1700,16 +2042,39 @@ class OrchestrationManager:
         reasoning_summary = "\n".join([f"- {r}" for r in active_ctx.reasoning_steps]) or "Standard Inference"
         nuance_summary = f"\n[Tone / Subtext Brief (Lvl 4)]:\n{active_ctx.emotional_valence}" if active_ctx.emotional_valence else ""
 
+        # Part B — HandoffReport ledger: [step N | Lvl X | role | 1-line annotation]
+        _ledger_lines = []
+        for _r in handoff_reports:
+            _ann = getattr(_r, "annotation", "") or (
+                f"[step {_r.step_index} | Lvl {_r.from_level} | {_r.task_type} | {str(_r.summary)[:80]}]"
+            )
+            _ledger_lines.append(_ann)
+        ledger_block = "\n".join(_ledger_lines) if _ledger_lines else "(no steps executed)"
+
         compiled_briefing = (
             f"=== DYNAMIC ORCHESTRATION MASTER BRIEFING ===\n"
             f"[Trace ID]: {trace.trace_id}\n"
+            f"[Delegation Mode]: {mode or 'legacy_dynamic'}\n"
             f"[Dispatched Agents]: {selected}\n"
+            f"[Handoff Ledger]:\n{ledger_block}\n"
             f"[1. Factual Base]:\n{facts_summary}\n"
             f"{cat_summary}\n"
             f"[3. Core Deductions]:\n{reasoning_summary}"
             f"{nuance_summary}\n"
             f"============================================="
         )
+
+        if mode == "direct_strike" and handoff_reports:
+            # B: direct strike output goes straight to the orchestrator (no compile step).
+            _ds_rep = handoff_reports[0]
+            _ds_raw = (_ds_rep.reasoning_output or _ds_rep.factual_data or "").strip()
+            if _ds_raw:
+                compiled_briefing = _ds_raw
+        if mode == "custom":
+            compiled_briefing += (
+                "\n[FINAL PASS DIRECTIVE]: Validate the implementation output against the ledger above, "
+                "annotate key decisions (1 line each), and deliver the complete, grounded final response."
+            )
 
         trace.execution_duration_ms = round((time.time() - t0) * 1000, 2)
         _log_diag(f"[ORCHESTRATION COMPLETE] Total Execution Duration: {trace.execution_duration_ms}ms")

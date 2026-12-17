@@ -39,8 +39,9 @@ class MockApp:
             "delegation_model_mode": "lvl6_7_model",
             "subagent_selection_mode": "minimal",
             "cecilia_delegation_mode": "shadow_wizard",
+            # Part B migration: canonical delegation keys (handoff target is dead).
+            "delegation_mode": "chain",
             "delegation_chain_preset": "standard",
-            "delegation_handoff_target": "lvl3_compiler",
             "streaming_mode": "Buffered",
             "custom_templates": {}
         }
@@ -147,8 +148,9 @@ class TestDeepCookCyclesAndDropdowns(unittest.TestCase):
             "delegation_model_mode_var": tk.StringVar(value="lvl6_7_model"),
             "subagent_density_var": tk.StringVar(value="minimal"),
             "cecilia_mode_var": tk.StringVar(value="shadow_wizard"),
+            "delegation_mode_var": tk.StringVar(value="Subagent Chain (ordered preset DAG)"),
             "chain_preset_var": tk.StringVar(value="standard"),
-            "handoff_target_var": tk.StringVar(value="lvl3_compiler"),
+            "delegation_custom_workflow_var": tk.StringVar(value="verify_adjust_implement"),
             "deep_cook_cycles_var": tk.StringVar(value="4"),
             "deep_cook_coop_var": tk.StringVar(value="otl_per_step"),
             "deep_cook_format_var": tk.StringVar(value="per_step"),
