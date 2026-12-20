@@ -60,21 +60,37 @@ except ImportError:
     def is_offline_mode() -> bool:
         return False
 def _is_blocked_ssrf_host(host: str) -> bool:
-    """Blocks link-local, cloud metadata (169.254.0.0/16), multicast, and unspecified IPs."""
-    clean = (host or "").strip().strip("[]").lower()
+    """Blocks link-local, cloud metadata (169.254.0.0/16), multicast, and unspecified IPs (incl. IPv4-mapped & DNS)."""
+    clean = (host or "").strip().strip("[]").split("%", 1)[0].lower()
     if not clean:
         return True
     if clean in ("localhost", "127.0.0.1", "::1"):
         return False
     if clean in ("0.0.0.0", "::", "metadata.google.internal"):
         return True
-    try:
-        ip = ipaddress.ip_address(clean)
-        if ip.is_loopback:
+
+    def _ip_blocked(ip_obj) -> bool:
+        mapped = getattr(ip_obj, "ipv4_mapped", None)
+        if mapped is not None:
+            ip_obj = mapped
+        if ip_obj.is_loopback:
             return False
-        if ip.is_link_local or ip.is_multicast or ip.is_unspecified:
-            return True
+        return bool(ip_obj.is_link_local or ip_obj.is_multicast or ip_obj.is_unspecified)
+
+    try:
+        return _ip_blocked(ipaddress.ip_address(clean))
     except ValueError:
+        pass
+    try:
+        infos = socket.getaddrinfo(clean, None)
+        for info in infos:
+            addr = info[4][0].split("%", 1)[0]
+            try:
+                if _ip_blocked(ipaddress.ip_address(addr)):
+                    return True
+            except ValueError:
+                continue
+    except OSError:
         pass
     return False
 
@@ -920,6 +936,82 @@ class SerenityMailCrypto:
         return json.loads(plain_bytes.decode("utf-8"))
 
 
+_VALID_ENDPOINT_EXPOSURES = {"active_only", "addressed_lvl", "all_lvls"}
+
+
+def _infer_persona_level_from_text(*texts: str) -> Optional[int]:
+    """Infers persona level 1..7 from edition/display_name strings, or None."""
+    blob = " ".join(str(t or "") for t in texts).strip().lower()
+    if not blob:
+        return None
+    m = re.search(r"\b(?:lvl|level)[\s_:-]*([1-7])\b", blob)
+    if m:
+        return int(m.group(1))
+    for lvl, keywords in (
+        (7, ("cecilia", "throne")),
+        (6, ("prime", "orchestrator")),
+        (5, ("brains", "strategist", "reasoner", "architect")),
+        (4, ("confidant", "researcher", "critic")),
+        (3, ("collaborator", "bookkeeper", "serenitydev")),
+        (2, ("helper", "courier")),
+        (1, ("triage", "scout", "sanity")),
+    ):
+        if any(kw in blob for kw in keywords):
+            return lvl
+    return None
+
+
+def _resolve_app_orch_level(app: Any) -> Optional[int]:
+    """Resolves the orchestrator persona level from app without mutating state."""
+    if app is None:
+        return None
+    for attr in ("orchestrator_persona_level", "active_persona_level"):
+        val = getattr(app, attr, None)
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            return max(1, min(7, int(val)))
+    cfg = getattr(app, "config", None)
+    if isinstance(cfg, dict) and cfg.get("messaging_default_level") is not None:
+        try:
+            return max(1, min(7, int(cfg["messaging_default_level"])))
+        except (TypeError, ValueError):
+            pass
+    return None
+
+
+def _get_endpoint_exposure(app: Any) -> str:
+    cfg = getattr(app, "config", None) if app is not None else None
+    raw = str(cfg.get("endpoint_exposure", "addressed_lvl") if isinstance(cfg, dict) else "addressed_lvl").strip().lower()
+    return raw if raw in _VALID_ENDPOINT_EXPOSURES else "addressed_lvl"
+
+
+_VALID_CECILIA_GATES = {"one_way_mirror", "prime_portal", "popup", "open_gate"}
+_LEGACY_CECILIA_MODE_MAP = {
+    "off": "one_way_mirror",
+    "quarantine_gate": "popup",
+    "direct_throne": "open_gate",
+}
+
+
+def _get_cecilia_escalation_gate(app: Any) -> str:
+    cfg = getattr(app, "config", None) if app is not None else None
+    if not isinstance(cfg, dict):
+        return "one_way_mirror"
+    if "cecilia_escalation_gate" in cfg:
+        raw = str(cfg.get("cecilia_escalation_gate") or "one_way_mirror").strip().lower()
+        return raw if raw in _VALID_CECILIA_GATES else "one_way_mirror"
+    leg = str(cfg.get("cecilia_p2p_mode", "off") or "off").strip().lower()
+    return _LEGACY_CECILIA_MODE_MAP.get(leg, "one_way_mirror")
+
+
+def _is_lvl7_gate_open(app: Any) -> bool:
+    return _get_cecilia_escalation_gate(app) != "one_way_mirror"
+
+
+def _sanitize_packet_filename(packet_id: str) -> str:
+    clean = re.sub(r"[^A-Za-z0-9._-]", "_", str(packet_id or "").strip())
+    return clean or f"pkt_{int(time.time() * 1000)}"
+
+
 # ==============================================================================
 # 2B. SUBAGENT DISCOVERY SERVICE (IN-MEMORY ADDRESS BOOK)
 # ==============================================================================
@@ -976,6 +1068,10 @@ class SubagentDiscoveryService:
         parsed = urllib.parse.urlparse(url)
         if parsed.scheme not in ("http", "https") or not parsed.hostname:
             raise ValueError(f"Invalid endpoint URL '{url}': expected http/https with hostname.")
+        if parsed.scheme == "http" and not _is_loopback_host(parsed.hostname) and os.environ.get("SERENITY_ALLOW_INSECURE_HTTP") != "1":
+            raise ValueError(f"Blocked plaintext http:// remote endpoint '{url}': https:// required outside loopback.")
+        if _is_blocked_ssrf_host(parsed.hostname):
+            raise ValueError(f"Blocked endpoint URL '{url}': SSRF policy.")
         return url
 
     def register(
@@ -1274,17 +1370,79 @@ class SubagentDiscoveryService:
                 pass
         return count
 
+    def sync_local_listener_routes(self, base_url: str, exposed_levels: List[int]) -> int:
+        """Maps exposed local persona levels onto the single LocalP2PHttpServer's /p2p/lvl/<N> routes.
+
+        Avoids colliding with SerenityDev MCP (e.g. 8002) or duplicating the local listener's
+        own self-port entries from subagents.json while keeping local_lvl<N> entries fresh.
+        """
+        clean_base = str(base_url or "").strip().rstrip("/")
+        if clean_base.endswith("/mcp"):
+            clean_base = clean_base[:-4]
+        if not clean_base:
+            return 0
+        parsed_base = urllib.parse.urlparse(clean_base)
+        listen_port = parsed_base.port
+        target_lvls = sorted({max(1, min(7, int(l))) for l in (exposed_levels or []) if 1 <= int(l) <= 7})
+
+        with self._lock:
+            for pid in [k for k, v in self._by_peer_id.items() if v.source == "local_listener"]:
+                self._by_peer_id.pop(pid, None)
+            for lvl in [k for k, v in self._by_level.items() if v.source == "local_listener"]:
+                self._by_level.pop(lvl, None)
+
+            count = 0
+            for lvl in target_lvls:
+                route_url = f"{clean_base}/p2p/lvl/{lvl}"
+                pid = f"local_lvl{lvl}"
+                existing = self._by_level.get(lvl)
+                bind_level = existing is None
+                if existing is not None:
+                    ex_parsed = urllib.parse.urlparse(existing.endpoint_url)
+                    ex_host = (ex_parsed.hostname or "").lower()
+                    is_loopback = _is_loopback_host(ex_host)
+                    is_serenitydev = (
+                        existing.peer_id == "serenitydev_mcp"
+                        or (is_loopback and ex_parsed.port == 8002 and lvl == 3)
+                    )
+                    is_self_port = (
+                        listen_port is not None
+                        and ex_parsed.port == listen_port
+                        and is_loopback
+                    )
+                    is_stale_local_default = (
+                        is_loopback
+                        and not is_serenitydev
+                        and existing.source in ("config", "subagents_json")
+                        and ex_parsed.port in (8001, 8002, 8003, 8004, 8005, 8006, 8007)
+                    )
+                    if (is_self_port and existing.source == "subagents_json") or is_stale_local_default:
+                        bind_level = True
+                self.register(
+                    endpoint_url=route_url,
+                    peer_id=pid,
+                    target_lvl=lvl if bind_level else None,
+                    display_name=f"Local Lvl {lvl}",
+                    source="local_listener",
+                )
+                count += 1
+            return count
+
     def discover_all(
         self,
         mailbox: Any = None,
         config: Optional[Dict[str, Any]] = None,
         subagents_json_path: Optional[str] = None,
+        local_listener_url: Optional[str] = None,
+        exposed_levels: Optional[List[int]] = None,
     ) -> int:
         total = 0
         if mailbox is not None:
             total += self.sync_from_mailbox(mailbox)
         if config is not None or subagents_json_path is not None:
             total += self.sync_from_config(config=config, subagents_json_path=subagents_json_path)
+        if local_listener_url and exposed_levels is not None:
+            total += self.sync_local_listener_routes(local_listener_url, exposed_levels)
         return total
 
 
@@ -1409,14 +1567,15 @@ class NetworkWatchdog:
 
     @staticmethod
     def log_transport_error(error_log_path: str, message: str) -> None:
-        if not error_log_path:
+        if not isinstance(error_log_path, (str, Path)) or not str(error_log_path).strip():
             return
         try:
-            parent = os.path.dirname(os.path.abspath(error_log_path))
+            log_path = str(error_log_path)
+            parent = os.path.dirname(os.path.abspath(log_path))
             if parent:
                 os.makedirs(parent, exist_ok=True)
             ts = time.strftime("%Y-%m-%d %H:%M:%S")
-            with open(error_log_path, "a", encoding="utf-8") as fp:
+            with open(log_path, "a", encoding="utf-8") as fp:
                 fp.write(f"[{ts}] [SMP-V3] {message}\n")
         except Exception:
             pass
@@ -1424,15 +1583,16 @@ class NetworkWatchdog:
     @staticmethod
     def log_message_event(message_log_path: str, event: str, details: str = "") -> None:
         """Appends metadata-only SMP v3.0 / P2P message & relay events to Logs/message_log.txt."""
-        if not message_log_path:
+        if not isinstance(message_log_path, (str, Path)) or not str(message_log_path).strip():
             return
         try:
-            parent = os.path.dirname(os.path.abspath(message_log_path))
+            log_path = str(message_log_path)
+            parent = os.path.dirname(os.path.abspath(log_path))
             if parent:
                 os.makedirs(parent, exist_ok=True)
             ts = time.strftime("%Y-%m-%d %H:%M:%S")
             suffix = f" | {details}" if details else ""
-            with open(message_log_path, "a", encoding="utf-8") as fp:
+            with open(log_path, "a", encoding="utf-8") as fp:
                 fp.write(f"[{ts}] [SMP-V3] {event}{suffix}\n")
         except Exception:
             pass
@@ -1681,6 +1841,8 @@ class CrossStateP2PTransport:
         app_edition: str = "SerenityPC-Main",
         dead_drop_hint: str = "",
         u2u_identity_keys: Optional[Dict[str, Any]] = None,
+        persona_lvl: Optional[int] = None,
+        identity_display_name: str = "",
     ) -> str:
         """
         Generates a signed, copy-pasteable 'serenity-peer://v2/...' invite card containing
@@ -1694,10 +1856,19 @@ class CrossStateP2PTransport:
             raise ValueError("IdentityPrivateV2 seeds are required to sign v2 invite cards.")
         pub_v2 = priv_v2.public_identity()
         fp_v2 = pub_v2.fingerprint()
+        eff_lvl: Optional[int] = None
+        if persona_lvl is not None:
+            try:
+                eff_lvl = max(1, min(7, int(persona_lvl)))
+            except (TypeError, ValueError):
+                eff_lvl = None
+        else:
+            eff_lvl = _infer_persona_level_from_text(app_edition, display_name)
         card: Dict[str, Any] = {
             "v": 2,
             "peer_id": peer_id,
             "name": display_name,
+            "identity_display_name": str(identity_display_name or display_name or ""),
             "edition": app_edition,
             "endpoint": endpoint_url,
             "dead_drop": dead_drop_hint,
@@ -1709,6 +1880,8 @@ class CrossStateP2PTransport:
             "fp": fp_v2,
             "ts": int(time.time()),
         }
+        if eff_lvl is not None:
+            card["persona_lvl"] = eff_lvl
         u2u_source = u2u_identity_keys or (identity_keys.get("u2u_keys") if isinstance(identity_keys, dict) else None)
         u2u_priv = SerenityMailCrypto._coerce_priv_v2(u2u_source) if u2u_source else None
         if u2u_priv is not None:
@@ -1735,10 +1908,28 @@ class CrossStateP2PTransport:
         path = raw[5:].strip().strip('"').strip("'")
         if not path:
             raise ValueError("'FILE:' invite reference is empty.")
-        if not os.path.isfile(path):
-            raise FileNotFoundError(f"Invite file not found for 'FILE:' reference: {path}")
+        if os.path.islink(path):
+            raise ValueError(f"Rejected symlink 'FILE:' invite reference: {path}")
+        import tempfile as _tempfile
+        real_p = os.path.realpath(path)
+        fname = os.path.basename(real_p).lower()
+        parts_low = {p.lower() for p in Path(real_p).parts}
+        tmp_root = os.path.realpath(_tempfile.gettempdir())
+        in_tmp = False
         try:
-            with open(path, "r", encoding="utf-8") as f:
+            in_tmp = os.path.commonpath([tmp_root, real_p]) == tmp_root
+        except Exception:
+            in_tmp = False
+        in_allowed_dir = in_tmp or bool(parts_low & {".tmp", "deaddrop", "mailbox"})
+        is_allowed_file = fname.startswith("serenity_invite_") and fname.endswith(".txt")
+        if not (is_allowed_file or (in_allowed_dir and fname.endswith((".txt", ".invite", ".smp")))):
+            raise ValueError(f"Rejected 'FILE:' invite reference outside allowed invite locations: {path}")
+        if not os.path.isfile(real_p):
+            raise FileNotFoundError(f"Invite file not found for 'FILE:' reference: {path}")
+        if os.path.getsize(real_p) > 256 * 1024:
+            raise ValueError(f"Invite file exceeds 256 KB limit: {path}")
+        try:
+            with open(real_p, "r", encoding="utf-8") as f:
                 content = f.read().strip()
         except OSError as e:
             raise ValueError(f"Cannot read 'FILE:' invite reference '{path}': {e}") from e
@@ -1793,6 +1984,13 @@ class CrossStateP2PTransport:
             card["u2u_kem_mlkem768_public_b64u"] = b64u_encode(u2u_pub.kem_mlkem768_pk)
             card["u2u_sig_mldsa65_public_b64u"] = b64u_encode(u2u_pub.sig_mldsa65_pk)
             card["u2u_fp_v2"] = u2u_pub.fingerprint()
+        raw_lvl = card.get("persona_lvl")
+        try:
+            parsed_lvl = int(raw_lvl) if raw_lvl is not None else None
+            card["persona_lvl"] = parsed_lvl if (parsed_lvl is not None and 1 <= parsed_lvl <= 7) else None
+        except (TypeError, ValueError):
+            card["persona_lvl"] = None
+        card["identity_display_name"] = str(card.get("identity_display_name") or card.get("name") or "")
         return card
 
     @classmethod
@@ -1832,6 +2030,8 @@ class CrossStateP2PTransport:
         if _is_blocked_ssrf_host(host_ep):
             return False, "Blocked peer endpoint host (SSRF policy)."
         is_local = _is_loopback_host(host_ep)
+        if parsed_ep.scheme == "http" and not is_local and os.environ.get("SERENITY_ALLOW_INSECURE_HTTP") != "1":
+            return False, "Remote P2P endpoints require https:// (plaintext http:// is restricted to loopback)."
         if is_offline_mode() and not is_local:
             return False, "Offline Mode active: external P2P transport blocked."
 
@@ -1859,6 +2059,8 @@ class CrossStateP2PTransport:
             "Content-Type": "application/json",
             "X-Serenity-Sender": sender_id,
         }
+        if channel:
+            headers["X-Serenity-Channel"] = str(channel)
         if auth_token:
             headers["Authorization"] = f"Bearer {auth_token}"
         if signer_identity and PQC_V2_AVAILABLE:
@@ -1876,8 +2078,20 @@ class CrossStateP2PTransport:
             cafile=ca_bundle if ca_bundle and os.path.isfile(ca_bundle) else None
         )
 
+        class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                raise urllib.error.HTTPError(req.full_url, code, f"P2P redirects disabled ({code})", headers, fp)
+
         try:
-            with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+            if getattr(urllib.request.urlopen, "__module__", "") != "urllib.request":
+                with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+                    resp_data = resp.read().decode("utf-8", errors="ignore")
+                    return (200 <= resp.status < 300), f"HTTP {resp.status}: {resp_data[:120]}"
+            opener = urllib.request.build_opener(
+                urllib.request.HTTPSHandler(context=ctx),
+                _NoRedirectHandler(),
+            )
+            with opener.open(req, timeout=timeout) as resp:
                 resp_data = resp.read().decode("utf-8", errors="ignore")
                 return (200 <= resp.status < 300), f"HTTP {resp.status}: {resp_data[:120]}"
         except Exception as e:
@@ -1914,7 +2128,7 @@ class SerenityMailboxVault:
         else:
             self.mailbox_dir = os.path.abspath(mailbox_dir)
 
-        for sub in ("Inbox", "Outbox", "Archive", "DeadDrop"):
+        for sub in ("Inbox", "Outbox", "Archive", "DeadDrop", "DeadLetter"):
             os.makedirs(os.path.join(self.mailbox_dir, sub), exist_ok=True)
 
         self._master_key: Optional[bytes] = None
@@ -2034,6 +2248,8 @@ class SerenityMailboxVault:
                 CREATE TABLE IF NOT EXISTS peers (
                     peer_id TEXT PRIMARY KEY,
                     display_name TEXT NOT NULL,
+                    identity_display_name TEXT DEFAULT '',
+                    persona_lvl INTEGER DEFAULT NULL,
                     app_edition TEXT DEFAULT 'SerenityPC-Legacy',
                     endpoint_url TEXT DEFAULT '',
                     dead_drop_path TEXT DEFAULT '',
@@ -2065,17 +2281,32 @@ class SerenityMailboxVault:
                 "u2u_kem_mlkem768_public_b64u TEXT DEFAULT ''",
                 "u2u_sig_mldsa65_public_b64u TEXT DEFAULT ''",
                 "u2u_fp_v2 TEXT DEFAULT ''",
+                "persona_lvl INTEGER DEFAULT NULL",
+                "identity_display_name TEXT DEFAULT ''",
             ):
                 try:
                     cursor.execute(f"ALTER TABLE peers ADD COLUMN {col_def}")
                 except sqlite3.OperationalError:
                     pass
+            cursor.execute(
+                "UPDATE peers SET identity_display_name = display_name "
+                "WHERE identity_display_name IS NULL OR identity_display_name = ''"
+            )
+            for p_row in cursor.execute(
+                "SELECT peer_id, display_name, app_edition FROM peers WHERE persona_lvl IS NULL"
+            ).fetchall():
+                inferred = _infer_persona_level_from_text(p_row["app_edition"], p_row["display_name"])
+                if inferred is not None:
+                    cursor.execute(
+                        "UPDATE peers SET persona_lvl = ? WHERE peer_id = ?",
+                        (inferred, p_row["peer_id"]),
+                    )
 
             # 3. Admitted Mailbox Messages (Inbox / Sent / Archive)
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS mailbox_messages (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    packet_id TEXT UNIQUE NOT NULL,
+                    packet_id TEXT NOT NULL,
                     folder TEXT NOT NULL DEFAULT 'inbox',
                     msg_type TEXT NOT NULL DEFAULT 'peer_mail',
                     sender_id TEXT NOT NULL,
@@ -2090,14 +2321,71 @@ class SerenityMailboxVault:
                     influence_weight REAL DEFAULT 0.25,
                     is_read INTEGER DEFAULT 0,
                     simmered INTEGER DEFAULT 0,
+                    is_echo INTEGER DEFAULT 0,
                     channel TEXT DEFAULT 's2s',
-                    timestamp INTEGER NOT NULL
+                    timestamp INTEGER NOT NULL,
+                    UNIQUE(packet_id, folder)
                 )
             """)
             try:
                 cursor.execute("ALTER TABLE mailbox_messages ADD COLUMN channel TEXT DEFAULT 's2s'")
             except sqlite3.OperationalError:
                 pass
+            try:
+                cursor.execute("ALTER TABLE mailbox_messages ADD COLUMN is_echo INTEGER DEFAULT 0")
+            except sqlite3.OperationalError:
+                pass
+            # NOTE: the former blanket backfill (sender == recipient -> is_echo = 1) was
+            # removed: same-instance cross-level local Lvl mail (e.g. Lvl 6 -> Lvl 3)
+            # shares the instance identity on both sides and must stay visible in the
+            # target Lvl's inbox context. Only true same-level self-addressed packets
+            # are marked is_echo at admit time now; pre-feature rows keep is_echo = 0.
+            # Migrate legacy single-column UNIQUE(packet_id) -> UNIQUE(packet_id, folder) so same-instance S2S works.
+            schema_row = cursor.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='mailbox_messages'"
+            ).fetchone()
+            schema_sql = str(schema_row[0] or "") if schema_row else ""
+            if "packet_id TEXT UNIQUE" in schema_sql:
+                cursor.execute("""
+                    CREATE TABLE mailbox_messages_new (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        packet_id TEXT NOT NULL,
+                        folder TEXT NOT NULL DEFAULT 'inbox',
+                        msg_type TEXT NOT NULL DEFAULT 'peer_mail',
+                        sender_id TEXT NOT NULL,
+                        sender_name TEXT NOT NULL,
+                        recipient_id TEXT NOT NULL,
+                        subject TEXT DEFAULT '',
+                        body TEXT NOT NULL,
+                        attachment_type TEXT DEFAULT 'none',
+                        attachment_json TEXT DEFAULT '{}',
+                        target_level INTEGER DEFAULT 2,
+                        exchange_mode TEXT DEFAULT 'agent_courier',
+                        influence_weight REAL DEFAULT 0.25,
+                        is_read INTEGER DEFAULT 0,
+                        simmered INTEGER DEFAULT 0,
+                        is_echo INTEGER DEFAULT 0,
+                        channel TEXT DEFAULT 's2s',
+                        timestamp INTEGER NOT NULL,
+                        UNIQUE(packet_id, folder)
+                    )
+                """)
+                cursor.execute("""
+                    INSERT OR IGNORE INTO mailbox_messages_new (
+                        id, packet_id, folder, msg_type, sender_id, sender_name,
+                        recipient_id, subject, body, attachment_type, attachment_json,
+                        target_level, exchange_mode, influence_weight, is_read, simmered,
+                        channel, timestamp
+                    )
+                    SELECT
+                        id, packet_id, folder, msg_type, sender_id, sender_name,
+                        recipient_id, subject, body, attachment_type, attachment_json,
+                        target_level, exchange_mode, influence_weight, is_read, simmered,
+                        COALESCE(channel, 's2s'), timestamp
+                    FROM mailbox_messages
+                """)
+                cursor.execute("DROP TABLE mailbox_messages")
+                cursor.execute("ALTER TABLE mailbox_messages_new RENAME TO mailbox_messages")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_mailbox_folder ON mailbox_messages(folder, is_read)")
 
             # 4. Store-and-Forward Outbox Queue (for offline cross-state peers)
@@ -2339,10 +2627,23 @@ class SerenityMailboxVault:
         u2u_sig_mldsa65_public_b64u: str = "",
         u2u_fp_v2: str = "",
         allow_overwrite: bool = False,
+        persona_lvl: Optional[int] = None,
+        identity_display_name: str = "",
     ) -> Dict[str, Any]:
         now_ms = int(time.time() * 1000)
         sealed_pass = self._seal(shared_passphrase, "peers:shared_passphrase") if shared_passphrase else ""
         eff_fp = fp_v2 or fingerprint
+        eff_lvl: Optional[int] = None
+        if persona_lvl is not None:
+            try:
+                parsed = int(persona_lvl)
+                if 1 <= parsed <= 7:
+                    eff_lvl = parsed
+            except (TypeError, ValueError):
+                eff_lvl = None
+        if eff_lvl is None:
+            eff_lvl = _infer_persona_level_from_text(app_edition, display_name)
+        eff_id_name = str(identity_display_name or display_name or "")
         with self._get_connection() as conn:
             cursor = conn.cursor()
             existing = cursor.execute(
@@ -2361,16 +2662,18 @@ class SerenityMailboxVault:
                     raise ValueError(f"TOFU key mismatch for peer '{peer_id}'; refusing silent key overwrite.")
             cursor.execute("""
                 INSERT OR REPLACE INTO peers (
-                    peer_id, display_name, app_edition, endpoint_url, dead_drop_path,
+                    peer_id, display_name, identity_display_name, persona_lvl, app_edition, endpoint_url, dead_drop_path,
                     x25519_public_hex, ed25519_public_hex,
                     kem_mlkem768_public_b64u, sig_mldsa65_public_b64u, fp_v2, s2s_fp_v2,
                     u2u_x25519_public_hex, u2u_ed25519_public_hex,
                     u2u_kem_mlkem768_public_b64u, u2u_sig_mldsa65_public_b64u, u2u_fp_v2,
                     fingerprint, shared_passphrase, trust_status, created_at, last_seen
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 peer_id,
                 display_name,
+                eff_id_name,
+                eff_lvl,
                 app_edition,
                 endpoint_url,
                 dead_drop_path,
@@ -2394,7 +2697,12 @@ class SerenityMailboxVault:
             conn.commit()
         return self.get_peer(peer_id)
 
-    def register_peer_from_invite(self, invite_code: str, shared_passphrase: str = "") -> Dict[str, Any]:
+    def register_peer_from_invite(
+        self,
+        invite_code: str,
+        shared_passphrase: str = "",
+        allow_overwrite: bool = False,
+    ) -> Dict[str, Any]:
         """Verifies a 'serenity-peer://v2/' invite token and saves the friend into the address book."""
         card = CrossStateP2PTransport.parse_invite_code(invite_code)
         return self.register_peer(
@@ -2416,6 +2724,9 @@ class SerenityMailboxVault:
             u2u_fp_v2=card.get("u2u_fp_v2", ""),
             shared_passphrase=shared_passphrase,
             trust_status="trusted",
+            allow_overwrite=allow_overwrite,
+            persona_lvl=card.get("persona_lvl"),
+            identity_display_name=card.get("identity_display_name", card.get("name", "")),
         )
 
     def _unseal_peer_row(self, row: Dict[str, Any]) -> Dict[str, Any]:
@@ -2498,8 +2809,125 @@ class SerenityMailboxVault:
             conn.commit()
         return self.get_peer(peer["peer_id"])
 
+    def validate_peer_dead_drops(self) -> List[Dict[str, Any]]:
+        """Validates configured peer dead_drop_path directories without mutating stored rows."""
+        results: List[Dict[str, Any]] = []
+        for peer in self.list_peers():
+            dd_raw = str(peer.get("dead_drop_path") or "").strip()
+            if not dd_raw:
+                continue
+            item: Dict[str, Any] = {
+                "peer_id": peer.get("peer_id", ""),
+                "display_name": peer.get("display_name", ""),
+                "dead_drop_path": dd_raw,
+                "status": "ok",
+                "error": "",
+            }
+            try:
+                dd_abs = self._validate_dead_drop_path(dd_raw)
+                if not os.path.isdir(dd_abs):
+                    item["status"] = "missing"
+                    item["error"] = f"Dead-Drop directory missing: {dd_abs}"
+            except Exception as exc:
+                item["status"] = "invalid"
+                item["error"] = str(exc)
+            results.append(item)
+        return results
+
+    @staticmethod
+    def _reanchor_legacy_hub_path(raw: str) -> str:
+        """Strip a segment-level legacy 'Hub' directory from '\\Hub\\Serenities\\' sequences.
+
+        Segment-aware: only rewrites when the path literally contains consecutive
+        'Hub' then 'Serenities' directory segments (case-insensitive), so unrelated
+        paths containing those words as substrings are never mangled. Returns ""
+        when no legacy segment pair is found.
+        """
+        if not raw:
+            return ""
+        norm = str(raw).replace("/", "\\")
+        parts = norm.split("\\")
+        out: List[str] = []
+        changed = False
+        i = 0
+        while i < len(parts):
+            if (
+                i + 1 < len(parts)
+                and parts[i].lower() == "hub"
+                and parts[i + 1].lower() == "serenities"
+            ):
+                out.append(parts[i + 1])
+                i += 2
+                changed = True
+                continue
+            out.append(parts[i])
+            i += 1
+        return "\\".join(out) if changed else ""
+
+    def repair_stale_dead_drops(self) -> List[Dict[str, Any]]:
+        """Self-heal dead_drop_path rows left stale by a repo move (e.g. legacy Hub root).
+
+        For each peer whose configured dead_drop_path is missing on disk, attempts to
+        re-anchor a legacy '\\Hub\\Serenities\\' segment to the current install root.
+        Persists the UPDATE only when the mapped path (a) passes _validate_dead_drop_path,
+        (b) stays under the current Users root, and (c) can be created via makedirs.
+        Returns the list of re-anchored entries for caller logging.
+        """
+        repaired: List[Dict[str, Any]] = []
+        users_root = os.path.dirname(os.path.dirname(self.db_path))
+        if not users_root or not os.path.isdir(users_root):
+            try:
+                users_root = os.path.join(SerenityEnvResolver.get_writable_root(None), "Users")
+            except Exception:
+                users_root = ""
+        if not users_root or not os.path.isdir(users_root):
+            return repaired
+        users_root_norm = os.path.normcase(os.path.abspath(users_root))
+        try:
+            peers = self.list_peers()
+        except Exception:
+            return repaired
+        for peer in peers:
+            dd_raw = str(peer.get("dead_drop_path") or "").strip()
+            if not dd_raw or os.path.isdir(dd_raw):
+                continue
+            mapped = self._reanchor_legacy_hub_path(dd_raw)
+            if not mapped or os.path.normcase(os.path.abspath(mapped)) == os.path.normcase(os.path.abspath(dd_raw)):
+                continue
+            try:
+                mapped_abs = self._validate_dead_drop_path(mapped)
+            except Exception:
+                continue
+            try:
+                common = os.path.commonpath([users_root_norm, os.path.normcase(mapped_abs)])
+            except ValueError:
+                continue
+            if common != users_root_norm:
+                continue
+            try:
+                os.makedirs(mapped_abs, exist_ok=True)
+            except OSError:
+                continue
+            try:
+                with self._get_connection() as conn:
+                    conn.execute(
+                        "UPDATE peers SET dead_drop_path = ? WHERE peer_id = ?",
+                        (mapped_abs, peer.get("peer_id", "")),
+                    )
+                    conn.commit()
+            except Exception:
+                continue
+            repaired.append(
+                {
+                    "peer_id": peer.get("peer_id", ""),
+                    "old_path": dd_raw,
+                    "new_path": mapped_abs,
+                }
+            )
+        return repaired
+
     def list_outbox(
-        self, statuses: Tuple[str, ...] = ("pending", "queued_offline", "failed")
+        self, statuses: Tuple[str, ...] = ("pending", "queued_offline", "failed", "dead_letter")
     ) -> List[Dict[str, Any]]:
         """Lists outbox_queue entries matching the requested statuses."""
         if not statuses:
@@ -2512,8 +2940,137 @@ class SerenityMailboxVault:
             ).fetchall()
             return [dict(r) for r in rows]
 
+    _LOCAL_LVL_CANON = {
+        1: ("Serenity Lvl 1 (Speedy)", "SerenityPC-Lvl1"),
+        2: ("Serenity Lvl 2 (Helper)", "SerenityPC-Lvl2"),
+        3: ("Serenity Lvl 3 (Collaborator)", "SerenityPC-Lvl3"),
+        4: ("Serenity Lvl 4 (Confidant)", "SerenityPC-Lvl4"),
+        5: ("Serenity Lvl 5 (Brains)", "SerenityPC-Lvl5"),
+        6: ("Serenity Prime (Lvl 6)", "SerenityPC-Lvl6"),
+        7: ("Cecilia (Lvl 7)", "SerenityPC-Lvl7"),
+    }
+
+    _LOCAL_LVL_ALIAS_RE = re.compile(r"^(?:local[_\-\s]*)?(?:lvl|level|serenity|subagent)?[_\-\s]*([1-7])$", re.IGNORECASE)
+    _LOCAL_NAME_TO_LVL = {
+        "speedy": 1, "the speedy": 1, "auditor": 1,
+        "helper": 2, "the helper": 2, "searcher": 2, "courier": 2,
+        "collaborator": 3, "bookkeeper": 3,
+        "confidant": 4, "the confidant": 4,
+        "brains": 5, "the brains": 5, "sage": 5,
+        "prime": 6, "serenity prime": 6, "serenity_prime": 6, "orchestrator": 6,
+        "cecilia": 7,
+    }
+
+    @classmethod
+    def resolve_local_level_alias(cls, peer_query: str) -> Optional[int]:
+        q = str(peer_query or "").strip()
+        if not q:
+            return None
+        low = q.lower()
+        if low in cls._LOCAL_NAME_TO_LVL:
+            return cls._LOCAL_NAME_TO_LVL[low]
+        m = cls._LOCAL_LVL_ALIAS_RE.match(low)
+        if m:
+            return int(m.group(1))
+        return None
+
+    def sync_local_level_peers(self, base_url: str = "") -> List[Dict[str, Any]]:
+        """Upserts local_lvl1..local_lvl7 peers with live PQC v2 keys and heals stale local loopback rows."""
+        ident = self.identity
+        s2s_k = ident.get("s2s_keys") or ident
+        u2u_k = ident.get("u2u_keys") or {}
+        clean_base = str(base_url or "").strip().rstrip("/")
+        if clean_base.endswith("/mcp"):
+            clean_base = clean_base[:-4]
+
+        synced: List[Dict[str, Any]] = []
+        for lvl, (disp, edition) in self._LOCAL_LVL_CANON.items():
+            ep = f"{clean_base}/p2p/lvl/{lvl}" if clean_base else ""
+            row = self.register_peer(
+                peer_id=f"local_lvl{lvl}",
+                display_name=disp,
+                app_edition=edition,
+                endpoint_url=ep,
+                dead_drop_path="",
+                x25519_public_hex=s2s_k.get("x25519_public_hex", ident.get("x25519_public_hex", "")),
+                ed25519_public_hex=s2s_k.get("ed25519_public_hex", ident.get("ed25519_public_hex", "")),
+                kem_mlkem768_public_b64u=s2s_k.get("kem_mlkem768_public_b64u", ident.get("kem_mlkem768_public_b64u", "")),
+                sig_mldsa65_public_b64u=s2s_k.get("sig_mldsa65_public_b64u", ident.get("sig_mldsa65_public_b64u", "")),
+                fp_v2=s2s_k.get("fp_v2", ident.get("fp_v2", "")),
+                fingerprint=s2s_k.get("fp_v2", ident.get("fingerprint", "")),
+                u2u_x25519_public_hex=u2u_k.get("x25519_public_hex", ""),
+                u2u_ed25519_public_hex=u2u_k.get("ed25519_public_hex", ""),
+                u2u_kem_mlkem768_public_b64u=u2u_k.get("kem_mlkem768_public_b64u", ""),
+                u2u_sig_mldsa65_public_b64u=u2u_k.get("sig_mldsa65_public_b64u", ""),
+                u2u_fp_v2=u2u_k.get("fp_v2", ""),
+                trust_status="trusted",
+                allow_overwrite=True,
+                persona_lvl=lvl,
+                identity_display_name=disp,
+            )
+            synced.append(row)
+
+        # Heal stale self-row or orphan local loopback rows (never touch external peers)
+        own_fp = s2s_k.get("fp_v2") or ident.get("fp_v2") or ""
+        own_ed = s2s_k.get("ed25519_public_hex") or ident.get("ed25519_public_hex") or ""
+        for existing in self.list_peers():
+            pid = existing.get("peer_id", "")
+            ep_cur = (existing.get("endpoint_url") or "").strip()
+            parsed_cur = urllib.parse.urlparse(ep_cur) if ep_cur else None
+            is_loopback_ep = bool(parsed_cur and _is_loopback_host((parsed_cur.hostname or "").lower()))
+            if pid == ident.get("peer_id"):
+                if (existing.get("fp_v2") != own_fp) or (existing.get("ed25519_public_hex") != own_ed):
+                    self.register_peer(
+                        peer_id=pid,
+                        display_name=existing.get("display_name") or ident.get("display_name", "Self"),
+                        app_edition=existing.get("app_edition") or ident.get("app_edition", "SerenityPC-Main"),
+                        endpoint_url=ep_cur or (f"{clean_base}/p2p/s2s" if clean_base else ""),
+                        dead_drop_path=existing.get("dead_drop_path") or "",
+                        x25519_public_hex=s2s_k.get("x25519_public_hex", ""),
+                        ed25519_public_hex=own_ed,
+                        kem_mlkem768_public_b64u=s2s_k.get("kem_mlkem768_public_b64u", ""),
+                        sig_mldsa65_public_b64u=s2s_k.get("sig_mldsa65_public_b64u", ""),
+                        fp_v2=own_fp,
+                        fingerprint=own_fp,
+                        u2u_x25519_public_hex=u2u_k.get("x25519_public_hex", ""),
+                        u2u_ed25519_public_hex=u2u_k.get("ed25519_public_hex", ""),
+                        u2u_kem_mlkem768_public_b64u=u2u_k.get("kem_mlkem768_public_b64u", ""),
+                        u2u_sig_mldsa65_public_b64u=u2u_k.get("sig_mldsa65_public_b64u", ""),
+                        u2u_fp_v2=u2u_k.get("fp_v2", ""),
+                        trust_status="trusted",
+                        allow_overwrite=True,
+                        persona_lvl=existing.get("persona_lvl"),
+                        identity_display_name=existing.get("identity_display_name") or ident.get("display_name", ""),
+                    )
+            elif pid in ("serenity_prime", "cecilia") and is_loopback_ep and parsed_cur.port in (8006, 8007) and parsed_cur.path.rstrip("/") == "/mcp":
+                lvl_fix = 6 if pid == "serenity_prime" else 7
+                disp_fix, ed_fix = self._LOCAL_LVL_CANON[lvl_fix]
+                self.register_peer(
+                    peer_id=pid,
+                    display_name=existing.get("display_name") or disp_fix,
+                    app_edition=existing.get("app_edition") or ed_fix,
+                    endpoint_url=f"{clean_base}/p2p/lvl/{lvl_fix}" if clean_base else "",
+                    dead_drop_path=existing.get("dead_drop_path") or "",
+                    x25519_public_hex=s2s_k.get("x25519_public_hex", ""),
+                    ed25519_public_hex=own_ed,
+                    kem_mlkem768_public_b64u=s2s_k.get("kem_mlkem768_public_b64u", ""),
+                    sig_mldsa65_public_b64u=s2s_k.get("sig_mldsa65_public_b64u", ""),
+                    fp_v2=own_fp,
+                    fingerprint=own_fp,
+                    u2u_x25519_public_hex=u2u_k.get("x25519_public_hex", ""),
+                    u2u_ed25519_public_hex=u2u_k.get("ed25519_public_hex", ""),
+                    u2u_kem_mlkem768_public_b64u=u2u_k.get("kem_mlkem768_public_b64u", ""),
+                    u2u_sig_mldsa65_public_b64u=u2u_k.get("sig_mldsa65_public_b64u", ""),
+                    u2u_fp_v2=u2u_k.get("fp_v2", ""),
+                    trust_status="trusted",
+                    allow_overwrite=True,
+                    persona_lvl=lvl_fix,
+                    identity_display_name=existing.get("identity_display_name") or disp_fix,
+                )
+        return synced
+
     def get_peer(self, peer_query: str) -> Optional[Dict[str, Any]]:
-        """Resolves a peer by exact peer_id first, then case-insensitive display_name."""
+        """Resolves a peer by exact peer_id, case-insensitive display_name, or local_lvl<N> alias."""
         q = (peer_query or "").strip()
         if not q:
             return None
@@ -2522,6 +3079,10 @@ class SerenityMailboxVault:
             row = cursor.execute("SELECT * FROM peers WHERE peer_id = ?", (q,)).fetchone()
             if row is None:
                 row = cursor.execute("SELECT * FROM peers WHERE LOWER(display_name) = LOWER(?)", (q,)).fetchone()
+            if row is None:
+                alias_lvl = self.resolve_local_level_alias(q)
+                if alias_lvl is not None:
+                    row = cursor.execute("SELECT * FROM peers WHERE peer_id = ?", (f"local_lvl{alias_lvl}",)).fetchone()
             return self._unseal_peer_row(dict(row)) if row else None
 
     def delete_peer(self, peer_id: str) -> bool:
@@ -2556,6 +3117,14 @@ class SerenityMailboxVault:
             cur = conn.execute("UPDATE mailbox_messages SET is_read = 1 WHERE id = ? AND is_read = 0", (int(msg_id),))
             conn.commit()
             return cur.rowcount > 0
+
+    def count_unread_for_level(self, target_level: int) -> int:
+        with self._get_connection() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM mailbox_messages WHERE folder = 'inbox' AND is_read = 0 AND is_echo = 0 AND target_level = ?",
+                (int(target_level),),
+            ).fetchone()
+            return int(row[0]) if row else 0
 
     def list_peers(self) -> List[Dict[str, Any]]:
         with self._get_connection() as conn:
@@ -2630,6 +3199,9 @@ class SerenityDevMCPClient:
             return {}
 
     def call_rpc(self, method: str, params: Optional[Dict[str, Any]] = None, timeout: float = 15.0) -> Dict[str, Any]:
+        parsed = urllib.parse.urlparse(self.base_url)
+        if parsed.scheme not in ("http", "https") or (parsed.hostname or "").lower() not in ("127.0.0.1", "localhost", "::1"):
+            raise ValueError(f"[SECURITY RESTRICTION] SerenityDev MCP endpoint must be loopback HTTP/HTTPS (got '{self.base_url}').")
         req_id = f"mcp_{uuid.uuid4().hex[:8]}"
         body = json.dumps({
             "jsonrpc": "2.0",
@@ -2703,22 +3275,63 @@ class Level2CourierAgent:
             identity_provider=lambda: self.mailbox.identity,
         )
         self._lock = threading.RLock()
+        self._sync_in_progress: bool = False
         self._relayed_packet_ids: set = set()
         self._was_offline: bool = is_offline_mode()
         self.discovery_service = discovery_service or CrossStateP2PTransport.get_discovery_service()
         self.health_registry = health_registry or HealthStatusRegistry(self.discovery_service)
         writable_root = SerenityEnvResolver.get_writable_root(app)
+        _app_err_log = getattr(app, "error_log_file", None) if app is not None else None
         self.error_log_path = (
             error_log_path
-            or (getattr(app, "error_log_file", None) if app is not None else None)
+            or (_app_err_log if isinstance(_app_err_log, (str, Path)) and str(_app_err_log).strip() else None)
             or os.path.join(writable_root, "Logs", "error_log.txt")
         )
+        _app_msg_log = getattr(app, "message_log_file", None) if app is not None else None
         self.message_log_path = (
             message_log_path
-            or (getattr(app, "message_log_file", None) if app is not None else None)
+            or (_app_msg_log if isinstance(_app_msg_log, (str, Path)) and str(_app_msg_log).strip() else None)
             or os.path.join(writable_root, "Logs", "message_log.txt")
         )
+        self.dead_drop_diagnostics: List[Dict[str, Any]] = []
+        self._dd_log_seen: set = set()
         self._refresh_discovery_book()
+        self._validate_startup_dead_drops()
+
+    def _log_dead_drop_once(self, dedupe_key: str, message: str) -> None:
+        """Logs a dead-drop diagnostic at most once per session per peer+status+path.
+
+        Prevents poll-frequency log floods (poll_deaddrop_and_outbox runs every
+        ~2s and sync_environment_and_user re-validates on each poll).
+        """
+        if dedupe_key in self._dd_log_seen:
+            return
+        self._dd_log_seen.add(dedupe_key)
+        NetworkWatchdog.log_transport_error(self.error_log_path, message)
+
+    def _validate_startup_dead_drops(self) -> List[Dict[str, Any]]:
+        """Repairs stale dead_drop_path rows, then validates and logs missing/invalid paths."""
+        try:
+            reanchored = self.mailbox.repair_stale_dead_drops()
+        except Exception:
+            reanchored = []
+        for item in reanchored:
+            self._log_dead_drop_once(
+                f"{item.get('peer_id')}|reanchored|{item.get('new_path')}",
+                f"DEAD_DROP_REANCHORED peer_id={item.get('peer_id')} old={item.get('old_path')} new={item.get('new_path')}",
+            )
+        try:
+            diags = self.mailbox.validate_peer_dead_drops()
+        except Exception:
+            diags = []
+        self.dead_drop_diagnostics = diags
+        for item in diags:
+            if item.get("status") != "ok":
+                self._log_dead_drop_once(
+                    f"{item.get('peer_id')}|{item.get('status')}|{item.get('dead_drop_path')}",
+                    f"DEAD_DROP_{str(item.get('status', 'invalid')).upper()} peer_id={item.get('peer_id')} path={item.get('dead_drop_path')} err={item.get('error')}",
+                )
+        return diags
 
     def _refresh_discovery_book(self) -> None:
         cfg = getattr(self.app, "config", None) if self.app is not None else None
@@ -2727,10 +3340,15 @@ class Level2CourierAgent:
             "System",
             "subagents.json",
         )
+        srv = getattr(self.app, "p2p_http_server", None) if self.app is not None else None
+        listener_url = getattr(srv, "base_url", None) if srv is not None else None
+        exposed = srv.get_exposed_levels() if (srv is not None and hasattr(srv, "get_exposed_levels")) else None
         self.discovery_service.discover_all(
             mailbox=self.mailbox,
             config=cfg if isinstance(cfg, dict) else None,
             subagents_json_path=subagents_path,
+            local_listener_url=listener_url,
+            exposed_levels=exposed,
         )
 
     @staticmethod
@@ -2744,7 +3362,24 @@ class Level2CourierAgent:
         Dynamically synchronizes the active user mailbox path and SerenityDev MCP URL.
         Handles both early SerenityApp.__init__ (before script_dir/config are loaded)
         and runtime profile switches in Settings Tab 5 across standalone and onedir builds.
+
+        Re-entrancy guard: LocalP2PHttpServer.get_exposed_levels() resolves the app
+        back through courier_provider -> serenity_p2p_ui_wiring._get_courier(), which
+        calls sync_environment_and_user() again. The lock is an RLock (same-thread
+        re-entry allowed), so without this flag the cycle
+        sync -> _refresh_discovery_book -> get_exposed_levels -> _get_courier -> sync
+        recurses until RecursionError. The guard makes the nested call a cheap no-op
+        while the outer sync completes.
         """
+        if getattr(self, "_sync_in_progress", False):
+            return
+        self._sync_in_progress = True
+        try:
+            self._sync_environment_and_user_locked()
+        finally:
+            self._sync_in_progress = False
+
+    def _sync_environment_and_user_locked(self) -> None:
         with self._lock:
             if self.app is None or self._explicit_mailbox:
                 self._refresh_discovery_book()
@@ -2758,6 +3393,7 @@ class Level2CourierAgent:
                 if cfg_url and isinstance(cfg_url, str) and cfg_url.strip():
                     self.mcp_client.base_url = cfg_url.strip()
             self._refresh_discovery_book()
+            self._validate_startup_dead_drops()
 
     def poll_deaddrop_and_outbox(self, force_retry: bool = False) -> Dict[str, Any]:
         """
@@ -2816,6 +3452,23 @@ class Level2CourierAgent:
                         })
                 except Exception as e:
                     errors.append({"file": fname, "error": str(e)})
+                    if not hasattr(self, "_deaddrop_fail_counts"):
+                        self._deaddrop_fail_counts = {}
+                    fails = self._deaddrop_fail_counts.get(fpath, 0) + 1
+                    self._deaddrop_fail_counts[fpath] = fails
+                    if fails >= 2:
+                        dl_dir = os.path.join(self.mailbox.mailbox_dir, "DeadLetter")
+                        os.makedirs(dl_dir, exist_ok=True)
+                        dl_dest = os.path.join(dl_dir, fname)
+                        try:
+                            if os.path.exists(dl_dest):
+                                os.remove(dl_dest)
+                            os.replace(fpath, dl_dest)
+                            with open(f"{dl_dest}.error.txt", "w", encoding="utf-8") as efp:
+                                efp.write(f"Moved from DeadDrop after {fails} failures: {e}\n")
+                            self._deaddrop_fail_counts.pop(fpath, None)
+                        except Exception:
+                            pass
 
             flushed = 0
             try:
@@ -2824,13 +3477,13 @@ class Level2CourierAgent:
                 with self.mailbox._get_connection() as conn:
                     if not offline and (force_retry or self._was_offline):
                         conn.execute(
-                            "UPDATE outbox_queue SET next_retry_at = 0 WHERE status = 'pending'"
+                            "UPDATE outbox_queue SET next_retry_at = 0 WHERE status IN ('pending', 'queued_offline')"
                         )
                         conn.commit()
                     self._was_offline = offline
                     rows = conn.execute(
-                        "SELECT packet_id, peer_id, smp_payload, smp_file_path, retry_count, channel "
-                        "FROM outbox_queue WHERE status = 'pending' AND retry_count < 10 "
+                        "SELECT packet_id, peer_id, smp_payload, smp_file_path, retry_count, status, channel "
+                        "FROM outbox_queue WHERE status IN ('pending', 'queued_offline') AND retry_count < 5 "
                         "AND (next_retry_at IS NULL OR next_retry_at <= ?) "
                         "ORDER BY next_retry_at ASC LIMIT 10",
                         (now_ms,),
@@ -2840,6 +3493,7 @@ class Level2CourierAgent:
                 delivered_rows = []
                 deaddrop_rows = []
                 retry_rows = []
+                dead_letter_rows = []
                 ident = self.mailbox.identity
                 sender_id = ident["peer_id"]
                 for r in pending_rows:
@@ -2855,6 +3509,8 @@ class Level2CourierAgent:
                         )
                         or ""
                     )
+                    if r.get("status") == "queued_offline" and not target_ep and not (peer and peer.get("dead_drop_path")):
+                        continue
                     ok = False
                     if target_ep:
                         if offline and not _is_loopback_host((urllib.parse.urlparse(target_ep).hostname or "").lower()):
@@ -2883,16 +3539,58 @@ class Level2CourierAgent:
                                 with open(os.path.join(dd_valid, fname), "w", encoding="utf-8") as fp:
                                     fp.write(r["smp_payload"])
                                 dd_written = True
-                        except Exception:
-                            pass
+                            else:
+                                self._log_dead_drop_once(
+                                    f"{r['peer_id']}|missing|{dd_valid}",
+                                    f"DEAD_DROP_MISSING peer_id={r['peer_id']} path={dd_valid}",
+                                )
+                        except Exception as dd_exc:
+                            self._log_dead_drop_once(
+                                f"{r['peer_id']}|invalid|{dd_path}",
+                                f"DEAD_DROP_INVALID peer_id={r['peer_id']} path={dd_path} err={dd_exc}",
+                            )
 
                     if dd_written and not target_ep:
                         deaddrop_rows.append((now_ms, r["packet_id"]))
+                    elif not target_ep:
+                        # No endpoint and dead-drop unavailable: bounded backoff +
+                        # dead-letter instead of infinite immediate re-poll each cycle.
+                        rc = int(r.get("retry_count") or 0) + 1
+                        backoff_ms = min(3600_000, (2 ** rc) * 15_000)
+                        new_status = "dead_letter" if rc >= 5 else "pending"
+                        retry_rows.append((rc, now_ms + backoff_ms, new_status, r["packet_id"]))
+                        if new_status == "dead_letter":
+                            dead_letter_rows.append((r, rc, target_ep))
                     elif target_ep:
                         rc = int(r.get("retry_count") or 0) + 1
                         backoff_ms = min(3600_000, (2 ** rc) * 15_000)
-                        new_status = "failed" if rc >= 10 else "pending"
+                        new_status = "dead_letter" if rc >= 5 else "pending"
                         retry_rows.append((rc, now_ms + backoff_ms, new_status, r["packet_id"]))
+                        if new_status == "dead_letter":
+                            dead_letter_rows.append((r, rc, target_ep))
+
+                if dead_letter_rows:
+                    dl_dir = os.path.join(self.mailbox.mailbox_dir, "DeadLetter")
+                    os.makedirs(dl_dir, exist_ok=True)
+                    for row_dl, rc_val, ep_val in dead_letter_rows:
+                        safe_id = _sanitize_packet_filename(row_dl["packet_id"])
+                        dl_path = os.path.join(dl_dir, f"{safe_id}.md")
+                        with open(dl_path, "w", encoding="utf-8") as dl_fp:
+                            dl_fp.write(
+                                f"# Dead-Letter Packet\n\n"
+                                f"- **Packet ID**: `{row_dl['packet_id']}`\n"
+                                f"- **Peer ID**: `{row_dl['peer_id']}`\n"
+                                f"- **Channel**: `{row_dl.get('channel') or CHANNEL_S2S}`\n"
+                                f"- **Retry Count**: {rc_val}\n"
+                                f"- **Endpoint**: `{ep_val}`\n"
+                                f"- **SMP File**: `{row_dl.get('smp_file_path') or ''}`\n"
+                                f"- **Moved At (ms)**: {now_ms}\n"
+                            )
+                        NetworkWatchdog.log_message_event(
+                            self.message_log_path,
+                            "OUTBOX_DEAD_LETTER",
+                            f"packet_id={row_dl['packet_id']} peer_id={row_dl['peer_id']} retries={rc_val}",
+                        )
 
                 if delivered_rows or deaddrop_rows or retry_rows:
                     with self.mailbox._get_connection() as conn:
@@ -3056,15 +3754,24 @@ class Level2CourierAgent:
 
         t0 = time.time()
         sub_id = f"sub_lvl2_courier_{uuid.uuid4().hex[:6]}"
-        courier_lvl = int(
-            getattr(self.app, "config", {}).get("messaging_default_level", self.DEFAULT_COURIER_LEVEL)
-            if self.app and hasattr(self.app, "config")
-            else self.DEFAULT_COURIER_LEVEL
-        )
+        _orch_lvl = getattr(self.app, "orchestrator_persona_level", None) if self.app else None
+        if isinstance(_orch_lvl, (int, float)) and not isinstance(_orch_lvl, bool):
+            courier_lvl = max(1, min(7, int(_orch_lvl)))
+        else:
+            courier_lvl = int(
+                getattr(self.app, "config", {}).get("messaging_default_level", self.DEFAULT_COURIER_LEVEL)
+                if self.app and hasattr(self.app, "config")
+                else self.DEFAULT_COURIER_LEVEL
+            )
         self._emit_subagent_event(sub_id, "spawn", label="The Helper (P2P Courier)", level=courier_lvl)
 
         try:
             peer = self.mailbox.get_peer(peer_query)
+            if not peer and self.mailbox.resolve_local_level_alias(peer_query) is not None:
+                srv = getattr(self.app, "p2p_http_server", None) if self.app is not None else None
+                base_url = getattr(srv, "base_url", "") if srv is not None else ""
+                self.mailbox.sync_local_level_peers(base_url)
+                peer = self.mailbox.get_peer(peer_query)
             if not peer:
                 return {
                     "status": "error",
@@ -3075,13 +3782,17 @@ class Level2CourierAgent:
             ch_ident = ident.get("u2u_keys") if ch == CHANNEL_U2U else ident.get("s2s_keys")
             if not ch_ident or not ch_ident.get("kem_mlkem768_seed_hex"):
                 ch_ident = ident
-            inferred_lvl = courier_lvl
-            peer_ed = str(peer.get("app_edition") or peer.get("display_name") or "").lower()
-            if "lvl7" in peer_ed or "cecilia" in peer_ed:
-                inferred_lvl = 7
-            elif "lvl6" in peer_ed or "prime" in peer_ed:
-                inferred_lvl = 6
-            dest_lvl = target_level or inferred_lvl
+            inferred_lvl = _infer_persona_level_from_text(
+                peer.get("app_edition", ""),
+                peer.get("identity_display_name", ""),
+                peer.get("display_name", ""),
+            ) or courier_lvl
+            peer_lvl = peer.get("persona_lvl")
+            try:
+                peer_lvl = int(peer_lvl) if peer_lvl is not None and 1 <= int(peer_lvl) <= 7 else None
+            except (TypeError, ValueError):
+                peer_lvl = None
+            dest_lvl = target_level or peer_lvl or inferred_lvl
 
             envelope = InterSerenityEnvelope(
                 type=packet_type.value,
@@ -3092,6 +3803,7 @@ class Level2CourierAgent:
                 sender={
                     "peer_id": ident["peer_id"],
                     "name": ident["display_name"],
+                    "identity_display_name": ident["display_name"],
                     "edition": ident["app_edition"],
                     "persona_lvl": courier_lvl,
                     "channel": ch,
@@ -3174,9 +3886,11 @@ class Level2CourierAgent:
                 ))
                 conn.commit()
 
-            # 1. Try direct HTTPS delivery if peer has an endpoint URL (or discovery entry by peer_id)
+            # 1. Try direct HTTPS/HTTP delivery if peer has an endpoint URL (or discovery entry by peer_id)
             delivered_live = False
             transport_note = ""
+            is_local_peer = peer["peer_id"].startswith("local_lvl") or peer["peer_id"] == ident["peer_id"]
+            srv_obj = getattr(self.app, "p2p_http_server", None) if self.app is not None else None
             target_ep = peer.get("endpoint_url") or (
                 CrossStateP2PTransport.resolve_endpoint(
                     peer_id=peer["peer_id"],
@@ -3184,6 +3898,8 @@ class Level2CourierAgent:
                 )
                 or ""
             )
+            if is_local_peer and not target_ep and srv_obj is not None and getattr(srv_obj, "base_url", ""):
+                target_ep = f"{srv_obj.base_url.rstrip('/')}/p2p/lvl/{dest_lvl}"
             if target_ep:
                 ok, note = CrossStateP2PTransport.send_over_https(
                     endpoint_url=target_ep,
@@ -3195,6 +3911,14 @@ class Level2CourierAgent:
                 )
                 delivered_live = ok
                 transport_note = note
+            if not delivered_live and is_local_peer and (srv_obj is None or not getattr(srv_obj, "base_url", "")):
+                try:
+                    local_res = self.receive_smp_packet(smp_b64, sender_hint=ident["peer_id"], expected_lvl=dest_lvl)
+                    if local_res.get("status") in ("admitted", "pending_prime_review", "quarantined"):
+                        delivered_live = True
+                        transport_note = f"Local in-process delivery ({local_res.get('status')}, target_lvl={dest_lvl})"
+                except Exception as loc_exc:
+                    transport_note = f"Local delivery error ({loc_exc})"
 
             # 2. Write .smp file to Outbox and mirror to peer Dead-Drop if live delivery failed
             smp_filename = f"{envelope.timestamp}_{peer['peer_id']}_{envelope.packet_id[:8]}.smp"
@@ -3212,8 +3936,19 @@ class Level2CourierAgent:
                             fp.write(smp_b64)
                         delivered_deaddrop = True
                         transport_note += f" | Synced to Dead-Drop ({dd_file})"
-                except Exception:
-                    pass
+                    else:
+                        msg_dd = f"Dead-Drop directory missing ({dd_real})"
+                        transport_note += f" | {msg_dd}"
+                        NetworkWatchdog.log_transport_error(
+                            self.error_log_path,
+                            f"DEAD_DROP_MISSING peer_id={peer['peer_id']} path={dd_real}",
+                        )
+                except Exception as dd_exc:
+                    transport_note += f" | Dead-Drop invalid ({dd_exc})"
+                    NetworkWatchdog.log_transport_error(
+                        self.error_log_path,
+                        f"DEAD_DROP_INVALID peer_id={peer['peer_id']} path={peer.get('dead_drop_path')} err={dd_exc}",
+                    )
 
             if not delivered_live:
                 if delivered_deaddrop and not target_ep:
@@ -3479,12 +4214,51 @@ class Level2CourierAgent:
 
     # --- INBOUND PACKET INGESTION, QUARANTINE GATE & CECILIA PROTECTION ---
 
+    def _fire_wake_on_mail(self, result: Dict[str, Any]) -> None:
+        """Lightweight no-swap wake-on-mail hook fired when an inbound .smp is admitted."""
+        if not isinstance(result, dict) or result.get("status") != "admitted":
+            return
+        cfg = getattr(self.app, "config", None) if self.app is not None else None
+        if not isinstance(cfg, dict) or not bool(cfg.get("wake_on_mail", True)):
+            return
+        target_lvl = result.get("target_level")
+        payload = {
+            "status": "p2p_wake_on_mail",
+            "event": "wake_on_mail",
+            "target_level": target_lvl,
+            "sender": result.get("sender", "Peer"),
+            "subject": result.get("subject", ""),
+            "packet_id": result.get("packet_id", ""),
+            "message_id": result.get("message_id"),
+            "channel": result.get("channel", "s2s"),
+        }
+        pq = getattr(self.app, "process_queue", None) if self.app is not None else None
+        if pq is not None and hasattr(pq, "put"):
+            try:
+                pq.put(payload)
+            except Exception:
+                pass
+        hook = getattr(self, "wake_on_mail_hook", None) or (
+            getattr(self.app, "on_wake_on_mail", None) if self.app is not None else None
+        )
+        if callable(hook):
+            try:
+                hook(payload)
+            except Exception:
+                pass
+        NetworkWatchdog.log_message_event(
+            self.message_log_path,
+            "WAKE_ON_MAIL",
+            f"target_lvl={target_lvl} packet_id={payload['packet_id']} sender={payload['sender']}",
+        )
+
     def receive_smp_packet(
         self,
         smp_b64: str,
         sender_hint: str = "",
         passphrase: Optional[str] = None,
         expected_channel: Optional[str] = None,
+        expected_lvl: Optional[int] = None,
     ) -> Dict[str, Any]:
         """
         Decrypts, verifies signature, screens through the Contextual Quarantine Sandbox,
@@ -3621,15 +4395,27 @@ class Level2CourierAgent:
 
         sender_id = str(envelope.sender.get("peer_id") or "unknown_peer")
         sender_name = str(envelope.sender.get("name") or sender_id)
+        try:
+            sender_lvl = int(envelope.sender.get("persona_lvl") or 0)
+        except (TypeError, ValueError):
+            sender_lvl = 0
         if not peer:
             peer = self.mailbox.get_peer(sender_id)
 
         # Verify Hybrid v2 (or read-only v1) signature using channel-scoped key & sig_ctx.
-        # SECURITY: For a known peer in the address book, verify ONLY against stored channel-specific peer keys.
+        # SECURITY: For a known peer in the address book, verify ONLY against stored channel-specific peer keys
+        # (unless sender is this same local instance's own identity).
         sig_valid = False
+        is_self_sender = sender_id == ident.get("peer_id")
         pub_key_obj: Any = None
         expected_sig_ctx = channel_crypto_domains(env_channel)[0] if decrypted_channel is not None else CTX_ENVELOPE
-        if peer is not None:
+        if is_self_sender:
+            own_ch_keys = (ident.get("u2u_keys") or {}) if env_channel == CHANNEL_U2U else (ident.get("s2s_keys") or ident)
+            if own_ch_keys.get("kem_mlkem768_public_b64u") and own_ch_keys.get("sig_mldsa65_public_b64u"):
+                pub_key_obj = own_ch_keys
+            else:
+                pub_key_obj = ident.get("ed25519_public_hex") or ""
+        elif peer is not None:
             peer_ch_keys = (peer.get("u2u_pub_keys") or {}) if env_channel == CHANNEL_U2U else (peer.get("s2s_pub_keys") or peer)
             stored_fp = peer_ch_keys.get("fp_v2") or (
                 (peer.get("fp_v2") or peer.get("fingerprint") or "") if env_channel == CHANNEL_S2S else ""
@@ -3680,7 +4466,10 @@ class Level2CourierAgent:
                     "subject": subject,
                 }
             with self.mailbox._get_connection() as conn:
-                dup_m = conn.execute("SELECT 1 FROM mailbox_messages WHERE packet_id = ?", (envelope.packet_id,)).fetchone()
+                dup_m = conn.execute(
+                    "SELECT 1 FROM mailbox_messages WHERE packet_id = ? AND folder != 'sent'",
+                    (envelope.packet_id,),
+                ).fetchone()
                 dup_q = conn.execute("SELECT 1 FROM quarantine_sandbox WHERE packet_id = ?", (envelope.packet_id,)).fetchone()
                 if dup_m or dup_q:
                     return {
@@ -3690,7 +4479,7 @@ class Level2CourierAgent:
                         "subject": subject,
                     }
 
-        is_known_trusted = bool(peer and peer.get("trust_status") == "trusted" and sig_valid)
+        is_known_trusted = bool((is_self_sender or (peer and peer.get("trust_status") == "trusted")) and sig_valid)
         intent_label, risk_score = SerenityMailboxVault.evaluate_intent_and_risk(
             combined_text, is_known_peer=is_known_trusted
         )
@@ -3700,27 +4489,26 @@ class Level2CourierAgent:
             target_lvl = int(envelope.recipient.get("target_lvl", 2))
         except (TypeError, ValueError) as exc:
             raise ValueError(f"Invalid recipient target_lvl: {exc}") from exc
+        if expected_lvl is not None and target_lvl != int(expected_lvl):
+            raise ValueError(
+                f"Level mismatch: route expects Lvl {int(expected_lvl)}, envelope targets Lvl {target_lvl}"
+            )
 
         # Determine if packet must be held in Quarantine Sandbox:
         # 1. Risk score >= 0.4
         # 2. Local profile is < 72h old (Probationary / Tier 0-1)
         # 3. Unknown/unverified sender
-        # 4. Addressed directly to Cecilia (Lvl 7) when 'cecilia_p2p_mode' is 'off'
-        #    ('quarantine_gate' admits via Level 2 triage with bounded 0.25x weight)
-        cecilia_p2p_mode = (
-            getattr(self.app, "config", {}).get("cecilia_p2p_mode", "quarantine_gate")
-            if self.app and hasattr(self.app, "config")
-            else "quarantine_gate"
-        )
+        # 4. Addressed directly to Cecilia (Lvl 7) when 'cecilia_escalation_gate' is 'one_way_mirror'
+        cecilia_gate = _get_cecilia_escalation_gate(self.app)
         hold_reasons = []
-        direct_throne_trusted = (cecilia_p2p_mode == "direct_throne" and is_known_trusted and target_lvl == 7)
+        direct_throne_trusted = (cecilia_gate == "open_gate" and is_known_trusted and target_lvl == 7)
         if risk_score >= 0.4 and not direct_throne_trusted:
             hold_reasons.append(f"risk_score={risk_score} ({intent_label})")
         if not trust["veteran_unlocked"] and not direct_throne_trusted:
             hold_reasons.append(f"profile_not_veteran ({trust['label']})")
         if not is_known_trusted:
             hold_reasons.append("unverified_sender_signature")
-        if target_lvl == 7 and cecilia_p2p_mode == "off":
+        if target_lvl == 7 and cecilia_gate == "one_way_mirror":
             hold_reasons.append("cecilia_p2p_access_disabled")
 
         if hold_reasons:
@@ -3785,17 +4573,93 @@ class Level2CourierAgent:
                     self._relayed_packet_ids.add(envelope.packet_id)
             return relay_res
 
-        # Admit to Inbox (Level 2 Triage)
-        # Note: If addressed to Lvl 7 under 'quarantine_gate', Level 2 admits it with bounded weight 0.25
-        effective_lvl = 2 if (target_lvl == 7 and cecilia_p2p_mode == "quarantine_gate") else target_lvl
+        # Admit to Inbox (or Prime portal triage / direct addressed level)
+        endpoint_exposure = _get_endpoint_exposure(self.app)
+        if target_lvl == 7 and cecilia_gate == "prime_portal":
+            prime_att = {
+                "final_target_level": 7,
+                "original_attachment": envelope.payload.get("attachment", {}),
+            }
+            with self.mailbox._get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute("""
+                    INSERT OR IGNORE INTO mailbox_messages (
+                        packet_id, folder, msg_type, sender_id, sender_name,
+                        recipient_id, subject, body, attachment_type, attachment_json,
+                        target_level, exchange_mode, influence_weight, is_read, is_echo, channel, timestamp
+                    ) VALUES (?, 'pending_prime_review', ?, ?, ?, ?, ?, ?, ?, ?, 6, ?, 0.25, 0, ?, ?, ?)
+                """, (
+                    envelope.packet_id,
+                    envelope.type,
+                    sender_id,
+                    sender_name,
+                    ident["peer_id"],
+                    self.mailbox._seal(subject, "mailbox:subject"),
+                    self.mailbox._seal(body, "mailbox:body"),
+                    envelope.payload.get("attachment_type", "none"),
+                    self.mailbox._seal(json.dumps(prime_att), "mailbox:attachment_json"),
+                    envelope.mode,
+                    1 if (is_self_sender and sender_lvl == 7) else 0,
+                    env_channel,
+                    envelope.timestamp,
+                ))
+                msg_id = cursor.lastrowid
+                conn.commit()
+            try:
+                from System.orchestration_manager import OrchestrationManager as _OM
+                _OM._append_escalation_ledger(self.app, {
+                    "ok": True, "status": "pending_prime_review",
+                    "gate": "cecilia_escalation_gate", "rung": "prime_portal",
+                    "from_lvl": sender_lvl, "to_lvl": 7, "staged_lvl": 6,
+                    "packet_id": envelope.packet_id, "sender_id": sender_id,
+                })
+            except Exception:
+                pass
+            return {
+                "status": "pending_prime_review",
+                "channel": env_channel,
+                "message_id": msg_id,
+                "packet_id": envelope.packet_id,
+                "sender": sender_name,
+                "subject": subject,
+                "target_level": 6,
+                "final_target_level": 7,
+                "intent": intent_label,
+                "risk_score": risk_score,
+                "responder": {
+                    "peer_id": ident["peer_id"],
+                    "identity_display_name": ident["display_name"],
+                    "persona_lvl": 6,
+                },
+            }
+        if endpoint_exposure != "active_only":
+            effective_lvl = target_lvl
+        else:
+            effective_lvl = 2 if (target_lvl == 7 and cecilia_gate == "popup") else target_lvl
+        if target_lvl == 7 and cecilia_gate == "open_gate":
+            try:
+                from System.orchestration_manager import OrchestrationManager as _OM
+                _OM._append_escalation_ledger(self.app, {
+                    "ok": True, "status": "admitted",
+                    "gate": "cecilia_escalation_gate", "rung": "open_gate",
+                    "from_lvl": sender_lvl, "to_lvl": 7,
+                    "packet_id": envelope.packet_id, "sender_id": sender_id,
+                })
+            except Exception:
+                pass
+        if endpoint_exposure == "addressed_lvl" and self.app is not None:
+            srv = getattr(self.app, "p2p_http_server", None)
+            if srv is not None and hasattr(srv, "expose_lvl_transient"):
+                if effective_lvl != 7 or _is_lvl7_gate_open(self.app):
+                    srv.expose_lvl_transient(effective_lvl)
         with self.mailbox._get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("""
                 INSERT OR IGNORE INTO mailbox_messages (
                     packet_id, folder, msg_type, sender_id, sender_name,
                     recipient_id, subject, body, attachment_type, attachment_json,
-                    target_level, exchange_mode, influence_weight, is_read, channel, timestamp
-                ) VALUES (?, 'inbox', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0.25, 0, ?, ?)
+                    target_level, exchange_mode, influence_weight, is_read, is_echo, channel, timestamp
+                ) VALUES (?, 'inbox', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0.25, 0, ?, ?, ?)
             """, (
                 envelope.packet_id,
                 envelope.type,
@@ -3808,6 +4672,7 @@ class Level2CourierAgent:
                 self.mailbox._seal(json.dumps(envelope.payload.get("attachment", {})), "mailbox:attachment_json"),
                 effective_lvl,
                 envelope.mode,
+                1 if (is_self_sender and sender_lvl > 0 and sender_lvl == effective_lvl) else 0,
                 env_channel,
                 envelope.timestamp,
             ))
@@ -3819,7 +4684,7 @@ class Level2CourierAgent:
             "INBOUND_ADMITTED",
             f"packet_id={envelope.packet_id} sender_id={sender_id} channel={env_channel} target_lvl={effective_lvl}",
         )
-        return {
+        admit_res = {
             "status": "admitted",
             "channel": env_channel,
             "message_id": msg_id,
@@ -3830,7 +4695,14 @@ class Level2CourierAgent:
             "intent": intent_label,
             "risk_score": risk_score,
             "influence_weight": 0.25,
+            "responder": {
+                "peer_id": ident["peer_id"],
+                "identity_display_name": ident["display_name"],
+                "persona_lvl": effective_lvl,
+            },
         }
+        self._fire_wake_on_mail(admit_res)
+        return admit_res
 
     def resolve_quarantine_item(
         self, quarantine_id: int, action: str = "admit", reason: str = ""
@@ -3850,14 +4722,18 @@ class Level2CourierAgent:
                 unsealed_row = self.mailbox.unseal_quarantine_row(dict(row))
                 env = InterSerenityEnvelope.from_json(unsealed_row["raw_envelope_json"])
                 raw_target_lvl = int(env.recipient.get("target_lvl", 2))
-                cecilia_p2p_mode = (
-                    getattr(self.app, "config", {}).get("cecilia_p2p_mode", "quarantine_gate")
-                    if self.app and hasattr(self.app, "config")
-                    else "quarantine_gate"
-                )
-                if raw_target_lvl == 7 and cecilia_p2p_mode == "off":
-                    return {"status": "error", "message": "Cannot admit Level 7 packet while cecilia_p2p_mode is 'off'."}
-                effective_lvl = 2 if (raw_target_lvl == 7 and cecilia_p2p_mode == "quarantine_gate") else raw_target_lvl
+                cecilia_gate = _get_cecilia_escalation_gate(self.app)
+                if raw_target_lvl == 7 and cecilia_gate == "one_way_mirror":
+                    return {"status": "error", "message": "Cannot admit Level 7 packet while cecilia_escalation_gate is 'one_way_mirror'."}
+                peer_row = self.mailbox.get_peer(row["sender_id"])
+                is_trusted_peer = bool(peer_row and peer_row.get("trust_status") == "trusted")
+                endpoint_exposure = _get_endpoint_exposure(self.app)
+                if raw_target_lvl == 7 and cecilia_gate == "popup":
+                    effective_lvl = 2
+                elif endpoint_exposure != "active_only" and is_trusted_peer:
+                    effective_lvl = raw_target_lvl
+                else:
+                    effective_lvl = raw_target_lvl
                 cursor.execute("""
                     INSERT OR IGNORE INTO mailbox_messages (
                         packet_id, folder, msg_type, sender_id, sender_name,
@@ -3947,6 +4823,12 @@ class Level2CourierAgent:
                 try:
                     import urllib.request
                     raw_base = getattr(self.mcp_client, "base_url", "http://127.0.0.1:8002/mcp")
+                    _pb = urllib.parse.urlparse(raw_base)
+                    if _pb.scheme not in ("http", "https") or (_pb.hostname or "").lower() not in ("127.0.0.1", "localhost", "::1"):
+                        return {
+                            "status": "error",
+                            "message": f"[SECURITY RESTRICTION] SerenityDev endpoint must be loopback HTTP/HTTPS (got '{raw_base}').",
+                        }
                     base_url = raw_base.rsplit("/mcp", 1)[0] if "/mcp" in raw_base else raw_base.rstrip("/")
                     ask_payload = json.dumps({"prompt": f"/{cmd}: {prompt}", "session_id": f"serenitypc_{sub_id}"}).encode("utf-8")
                     headers = {"Content-Type": "application/json"}
@@ -4032,6 +4914,7 @@ class LocalP2PHttpServer:
         max_body_bytes: int = 2 * 1024 * 1024,
         auth_token: str = "",
         require_auth: bool = False,
+        default_ttl_seconds: float = 300.0,
     ) -> None:
         clean_host = (host or "").strip().lower()
         if clean_host not in ("127.0.0.1", "localhost", "::1"):
@@ -4041,16 +4924,22 @@ class LocalP2PHttpServer:
         self.max_body_bytes = max(1024, int(max_body_bytes))
         self.auth_token = (auth_token or "").strip()
         self.require_auth = bool(require_auth)
+        self.default_ttl_seconds = max(1.0, float(default_ttl_seconds))
         self._courier = courier
         self._courier_provider = courier_provider
         self._server: Any = None
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.RLock()
+        self._transient_exposures: Dict[int, float] = {}
 
     @property
     def is_running(self) -> bool:
         with self._lock:
             return self._server is not None and self._thread is not None and self._thread.is_alive()
+
+    @property
+    def base_url(self) -> str:
+        return f"http://{self.host}:{self.port}"
 
     @property
     def endpoint_url(self) -> str:
@@ -4062,6 +4951,85 @@ class LocalP2PHttpServer:
         if callable(self._courier_provider):
             return self._courier_provider()
         return None
+
+    def _get_app(self) -> Any:
+        courier = self._get_courier()
+        return getattr(courier, "app", None) if courier is not None else None
+
+    @property
+    def exposure_mode(self) -> str:
+        return _get_endpoint_exposure(self._get_app())
+
+    def _prune_expired_exposures_locked(self, now: Optional[float] = None) -> None:
+        cur = now if now is not None else time.time()
+        for lvl in [k for k, exp in self._transient_exposures.items() if exp <= cur]:
+            self._transient_exposures.pop(lvl, None)
+
+    def expose_lvl_transient(self, lvl: int, ttl_seconds: Optional[float] = None) -> float:
+        clean_lvl = max(1, min(7, int(lvl)))
+        app = self._get_app()
+        cfg = getattr(app, "config", None) if app is not None else None
+        ttl = ttl_seconds
+        if ttl is None:
+            try:
+                ttl = float(cfg.get("mail_call_ttl_seconds", self.default_ttl_seconds)) if isinstance(cfg, dict) else self.default_ttl_seconds
+            except (TypeError, ValueError):
+                ttl = self.default_ttl_seconds
+        expires_at = time.time() + max(0.05, float(ttl))
+        with self._lock:
+            self._transient_exposures[clean_lvl] = expires_at
+        return expires_at
+
+    def deregister_lvl_transient(self, lvl: int) -> bool:
+        with self._lock:
+            return self._transient_exposures.pop(int(lvl), None) is not None
+
+    def prune_drained_exposures(self, mailbox: Any = None) -> List[int]:
+        """Deregisters any transient level slot whose inbox unread queue has drained to 0."""
+        mb = mailbox or getattr(self._get_courier(), "mailbox", None)
+        if mb is None or not hasattr(mb, "count_unread_for_level"):
+            return []
+        removed: List[int] = []
+        with self._lock:
+            self._prune_expired_exposures_locked()
+            for lvl in list(self._transient_exposures.keys()):
+                try:
+                    if mb.count_unread_for_level(lvl) <= 0:
+                        self._transient_exposures.pop(lvl, None)
+                        removed.append(lvl)
+                except Exception:
+                    continue
+        return removed
+
+    def get_exposed_levels(self) -> List[int]:
+        app = self._get_app()
+        mode = _get_endpoint_exposure(app)
+        lvl7_ok = _is_lvl7_gate_open(app)
+        active_lvl = _resolve_app_orch_level(app)
+        with self._lock:
+            self._prune_expired_exposures_locked()
+            if mode == "all_lvls":
+                lvls = list(range(1, 7))
+                if lvl7_ok:
+                    lvls.append(7)
+                return lvls
+            exposed = set()
+            if active_lvl is not None:
+                if active_lvl != 7 or lvl7_ok:
+                    exposed.add(active_lvl)
+            if mode == "addressed_lvl":
+                for lvl in self._transient_exposures:
+                    if lvl != 7 or lvl7_ok:
+                        exposed.add(lvl)
+            return sorted(exposed)
+
+    def is_lvl_exposed(self, lvl: int) -> bool:
+        return int(lvl) in self.get_exposed_levels()
+
+    @staticmethod
+    def _parse_lvl_route(path: str) -> Optional[int]:
+        m = re.fullmatch(r"/p2p/lvl/([1-7])", path)
+        return int(m.group(1)) if m else None
 
     def start(self) -> bool:
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -4083,12 +5051,12 @@ class LocalP2PHttpServer:
                 host_hdr = (self.headers.get("Host") or "").strip().lower()
                 if not host_hdr:
                     return True
-                if host_hdr.startswith("[::1]"):
+                if host_hdr == "[::1]" or host_hdr.startswith("[::1]:"):
                     return True
                 hostname = host_hdr.split(":", 1)[0]
                 return hostname in ("127.0.0.1", "localhost")
 
-            def _check_auth(self, path: str, raw_body: bytes, sender_hint: str = "") -> Tuple[bool, str]:
+            def _check_auth(self, path: str, raw_body: bytes, sender_hint: str = "", method: str = "POST") -> Tuple[bool, str]:
                 auth_hdr = (self.headers.get("Authorization") or "").strip()
                 bearer_ok = False
                 if parent.auth_token and auth_hdr.startswith("Bearer "):
@@ -4111,12 +5079,37 @@ class LocalP2PHttpServer:
                                 if key_id in (p.get("fp_v2"), p.get("fingerprint"), p.get("s2s_fp_v2"), p.get("u2u_fp_v2")):
                                     peer = p
                                     break
+                        # Self-loopback fallback: accept local_identity keys when sender_hint or key_id matches self
+                        if peer is None or (sender_hint == courier.mailbox.identity.get("peer_id") and key_id and key_id not in (peer.get("fp_v2"), peer.get("s2s_fp_v2"), peer.get("u2u_fp_v2"))):
+                            ident_self = courier.mailbox.identity
+                            s2s_self = ident_self.get("s2s_keys") or ident_self
+                            u2u_self = ident_self.get("u2u_keys") or {}
+                            self_fps = {
+                                ident_self.get("fp_v2"),
+                                ident_self.get("fingerprint"),
+                                s2s_self.get("fp_v2"),
+                                u2u_self.get("fp_v2"),
+                            } - {None, ""}
+                            if sender_hint == ident_self.get("peer_id") or sender_hint.startswith("local_lvl") or (key_id and key_id in self_fps):
+                                peer = {
+                                    "s2s_pub_keys": s2s_self,
+                                    "u2u_pub_keys": u2u_self,
+                                    "u2u_fp_v2": u2u_self.get("fp_v2", ""),
+                                }
                     if path == "/p2p/s2s":
                         key_dict = (peer.get("s2s_pub_keys") or peer) if peer else None
                         auth_ctx = CTX_AUTH_S2S
                     elif path == "/p2p/u2u":
                         key_dict = (peer.get("u2u_pub_keys") or {}) if peer else None
                         auth_ctx = CTX_AUTH_U2U
+                    elif path.startswith("/p2p/lvl/"):
+                        ch_hdr = (self.headers.get("X-Serenity-Channel") or "").strip().lower()
+                        if ch_hdr == CHANNEL_U2U or (peer and key_id and key_id == peer.get("u2u_fp_v2")):
+                            key_dict = (peer.get("u2u_pub_keys") or {}) if peer else None
+                            auth_ctx = CTX_AUTH_U2U
+                        else:
+                            key_dict = (peer.get("s2s_pub_keys") or peer) if peer else None
+                            auth_ctx = CTX_AUTH_S2S if ch_hdr == CHANNEL_S2S else CTX_AUTH
                     else:
                         if peer and key_id and key_id == peer.get("u2u_fp_v2"):
                             key_dict = peer.get("u2u_pub_keys") or {}
@@ -4127,7 +5120,7 @@ class LocalP2PHttpServer:
                     if pub_v2 is None:
                         return False, "Unknown peer key for X-PQC-Sig-V2"
                     hdrs = {k: v for k, v in self.headers.items()}
-                    if not verify_http_request_v2(pub_v2, hdrs, "POST", path, raw_body, ctx=auth_ctx):
+                    if not verify_http_request_v2(pub_v2, hdrs, method, path, raw_body, ctx=auth_ctx):
                         return False, "Invalid or replayed X-PQC-Sig-V2"
                     pqc_ok = True
 
@@ -4136,12 +5129,25 @@ class LocalP2PHttpServer:
                         return False, "Authentication required"
                 return True, ""
 
-            def _send_json(self, status: int, payload: Dict[str, Any]) -> None:
+            def _send_json(self, status: int, payload: Dict[str, Any], sign_path: str = "") -> None:
                 raw = json.dumps(payload).encode("utf-8")
+                sig_headers: Dict[str, str] = {}
+                if sign_path and PQC_V2_AVAILABLE:
+                    courier = parent._get_courier()
+                    ident = getattr(getattr(courier, "mailbox", None), "identity", None) if courier else None
+                    if isinstance(ident, dict):
+                        priv_v2 = SerenityMailCrypto._coerce_priv_v2(ident.get("s2s_keys") or ident)
+                        if priv_v2 is not None:
+                            try:
+                                sig_headers = sign_http_request_v2(priv_v2, "RESPONSE", sign_path, raw, ctx=CTX_AUTH)
+                            except Exception:
+                                sig_headers = {}
                 try:
                     self.send_response(status)
                     self.send_header("Content-Type", "application/json")
                     self.send_header("Content-Length", str(len(raw)))
+                    for hk, hv in sig_headers.items():
+                        self.send_header(hk, hv)
                     self.end_headers()
                     self.wfile.write(raw)
                     try:
@@ -4159,19 +5165,53 @@ class LocalP2PHttpServer:
                     self._send_json(403, {"error": "Forbidden Host header"})
                     return
                 path = self.path.split("?", 1)[0].rstrip("/") or "/"
+                route_lvl = parent._parse_lvl_route(path)
+                if route_lvl is not None:
+                    courier = parent._get_courier()
+                    pid = ""
+                    if courier is not None and getattr(courier, "mailbox", None) is not None:
+                        pid = str(courier.mailbox.identity.get("peer_id", ""))
+                    if not parent.is_lvl_exposed(route_lvl):
+                        self._send_json(403, {
+                            "error": f"Endpoint Lvl {route_lvl} not exposed",
+                            "endpoint_exposure": parent.exposure_mode,
+                            "exposed_levels": parent.get_exposed_levels(),
+                        })
+                        return
+                    self._send_json(200, {
+                        "status": "ok",
+                        "peer_id": pid,
+                        "lvl": route_lvl,
+                        "endpoint_exposure": parent.exposure_mode,
+                    }, sign_path=path)
+                    return
                 if path in ("/health", "/mcp", "/p2p", "/p2p/s2s", "/p2p/u2u"):
                     courier = parent._get_courier()
                     pid = ""
                     if courier is not None and getattr(courier, "mailbox", None) is not None:
                         pid = str(courier.mailbox.identity.get("peer_id", ""))
-                    self._send_json(200, {"status": "ok", "peer_id": pid})
+                    self._send_json(200, {
+                        "status": "ok",
+                        "peer_id": pid,
+                        "endpoint_exposure": parent.exposure_mode,
+                        "exposed_levels": parent.get_exposed_levels(),
+                    })
                 elif path == "/p2p/status":
+                    if parent.require_auth or parent.auth_token:
+                        sender_hdr = str(self.headers.get("X-Serenity-Sender") or "").strip()
+                        auth_ok, auth_err = self._check_auth(path, b"", sender_hint=sender_hdr, method="GET")
+                        if not auth_ok:
+                            self._send_json(401, {"error": auth_err})
+                            return
                     app = getattr(parent._get_courier(), "app", None)
                     tracker = getattr(app, "budget_tracker", None) if app else None
                     used, size = tracker.context_snapshot(app) if tracker else (0, 0)
                     self._send_json(200, {
                         "status": "ok",
                         "active_level": getattr(app, "active_persona_level", None) if app else None,
+                        "orchestrator_level": getattr(app, "orchestrator_persona_level", None) if app else None,
+                        "endpoint_exposure": parent.exposure_mode,
+                        "exposed_levels": parent.get_exposed_levels(),
                         "model_tier": getattr(app, "current_model_tier", "") if app else "",
                         "session_tokens": getattr(tracker, "session_tokens", 0) if tracker else 0,
                         "ctx_used": used,
@@ -4190,7 +5230,8 @@ class LocalP2PHttpServer:
                     self._send_json(415, {"error": "Content-Type must be application/json"})
                     return
                 path = self.path.split("?", 1)[0].rstrip("/") or "/"
-                if path not in ("/mcp", "/p2p", "/p2p/s2s", "/p2p/u2u", "/p2p/steer", "/"):
+                route_lvl = parent._parse_lvl_route(path)
+                if path not in ("/mcp", "/p2p", "/p2p/s2s", "/p2p/u2u", "/p2p/steer", "/") and route_lvl is None:
                     self._send_json(404, {"error": "Not found"})
                     return
                 try:
@@ -4230,10 +5271,8 @@ class LocalP2PHttpServer:
                     if app is None:
                         self._send_json(503, {"error": "App unavailable"})
                         return
-                    cfg = getattr(app, "config", None)
-                    cfg = cfg if isinstance(cfg, dict) else {}
-                    if str(cfg.get("cecilia_p2p_mode", "quarantine_gate")) == "off":
-                        self._send_json(403, {"error": "Cecilia P2P access disabled"})
+                    if _get_cecilia_escalation_gate(app) != "open_gate":
+                        self._send_json(403, {"error": "Steering requires cecilia_escalation_gate='open_gate'"})
                         return
                     q = getattr(app, "steering_queue", None)
                     if not isinstance(q, list):
@@ -4249,11 +5288,18 @@ class LocalP2PHttpServer:
                     return
 
                 if method == "serenity/ping":
+                    if route_lvl is not None and not parent.is_lvl_exposed(route_lvl):
+                        self._send_json(403, {
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "error": {"code": -32003, "message": f"Endpoint Lvl {route_lvl} not exposed"},
+                        })
+                        return
                     courier = parent._get_courier()
                     pid = ""
                     if courier is not None and getattr(courier, "mailbox", None) is not None:
                         pid = str(courier.mailbox.identity.get("peer_id", ""))
-                    self._send_json(200, {"jsonrpc": "2.0", "id": req_id, "result": {"status": "ok", "peer_id": pid}})
+                    self._send_json(200, {"jsonrpc": "2.0", "id": req_id, "result": {"status": "ok", "peer_id": pid}}, sign_path=path)
                     return
 
                 if method == "serenity/receive_smp":
@@ -4265,6 +5311,25 @@ class LocalP2PHttpServer:
                     if courier is None:
                         self._send_json(503, {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": "Courier unavailable"}})
                         return
+                    if route_lvl is not None:
+                        exp_mode = parent.exposure_mode
+                        app = getattr(courier, "app", None)
+                        if route_lvl == 7 and not _is_lvl7_gate_open(app):
+                            self._send_json(403, {
+                                "jsonrpc": "2.0",
+                                "id": req_id,
+                                "error": {"code": -32003, "message": "Endpoint Lvl 7 gated by Cecilia policy"},
+                            })
+                            return
+                        if exp_mode == "active_only":
+                            active_lvl = _resolve_app_orch_level(app)
+                            if active_lvl is not None and route_lvl != active_lvl:
+                                self._send_json(403, {
+                                    "jsonrpc": "2.0",
+                                    "id": req_id,
+                                    "error": {"code": -32003, "message": f"Endpoint Lvl {route_lvl} not exposed in active_only mode"},
+                                })
+                                return
                     try:
                         expected_ch = (
                             CHANNEL_S2S
@@ -4277,12 +5342,25 @@ class LocalP2PHttpServer:
                                 sender_hint=sender_id,
                                 expected_channel=expected_ch,
                             )
+                        elif route_lvl is not None:
+                            res = courier.receive_smp_packet(
+                                smp_b64=smp_payload,
+                                sender_hint=sender_id,
+                                expected_lvl=route_lvl,
+                            )
                         else:
                             res = courier.receive_smp_packet(
                                 smp_b64=smp_payload,
                                 sender_hint=sender_id,
                             )
-                        self._send_json(200, {"jsonrpc": "2.0", "id": req_id, "result": res})
+                        if (
+                            route_lvl is not None
+                            and parent.exposure_mode == "addressed_lvl"
+                            and isinstance(res, dict)
+                            and res.get("status") in ("admitted", "delivered", "ok")
+                        ):
+                            parent.expose_lvl_transient(route_lvl)
+                        self._send_json(200, {"jsonrpc": "2.0", "id": req_id, "result": res}, sign_path=path)
                     except ValueError as exc:
                         self._send_json(400, {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": str(exc)}})
                     except Exception as exc:
@@ -4327,3 +5405,92 @@ class LocalP2PHttpServer:
                 pass
         if th is not None and th.is_alive():
             th.join(timeout=timeout)
+
+
+def build_s2s_runtime_context(app: Any, active_lvl: int) -> str:
+    """Build compact, non-intrusive S2S mailbox & peer awareness for the active persona/subagent Lvl."""
+    if app is None:
+        return ""
+    try:
+        lvl = max(1, min(7, int(active_lvl)))
+    except (TypeError, ValueError):
+        return ""
+    cfg = getattr(app, "config", None) or {}
+    is_true_signal = (lvl == 7 and str(cfg.get("cecilia_delegation_mode", "")).strip().lower() == "true_signal")
+
+    try:
+        from System.serenity_p2p_ui_wiring import _get_courier
+        courier = _get_courier(app)
+        mailbox = getattr(courier, "mailbox", None)
+    except Exception:
+        courier = getattr(app, "courier_agent", None)
+        mailbox = getattr(courier, "mailbox", None) if courier is not None else None
+    if mailbox is None:
+        return ""
+
+    try:
+        with mailbox._get_connection() as _conn:
+            _in_rows = _conn.execute(
+                "SELECT * FROM mailbox_messages WHERE folder = 'inbox' AND is_read = 0 AND is_echo = 0 AND target_level = ? ORDER BY timestamp DESC LIMIT 10",
+                (lvl,),
+            ).fetchall()
+            unread_inbox = [mailbox.unseal_message_row(dict(r)) for r in _in_rows]
+    except Exception:
+        unread_inbox = []
+
+    pending_prime = []
+    if lvl == 6:
+        try:
+            with mailbox._get_connection() as _conn:
+                _pr_rows = _conn.execute(
+                    "SELECT * FROM mailbox_messages WHERE folder = 'pending_prime_review' AND is_read = 0 AND is_echo = 0 ORDER BY timestamp DESC LIMIT 10"
+                ).fetchall()
+                pending_prime = [mailbox.unseal_message_row(dict(r)) for r in _pr_rows]
+        except Exception:
+            pending_prime = []
+
+    if is_true_signal and not unread_inbox:
+        return ""
+
+    try:
+        peers = mailbox.list_peers()
+    except Exception:
+        peers = []
+
+    lines: List[str] = []
+    if unread_inbox:
+        lines.append(f"[S2S INBOX — Lvl {lvl} has {len(unread_inbox)} unread message(s)]")
+        for m in unread_inbox[:5]:
+            subj = str(m.get("subject") or "(no subject)")[:80]
+            body_prev = re.sub(r"\s+", " ", str(m.get("body") or "")).strip()[:200]
+            lines.append(f"- #{m.get('id')} from {m.get('sender_name', '?')}: {subj} — {body_prev}")
+    if pending_prime:
+        lines.append(f"[S2S PRIME PORTAL — {len(pending_prime)} message(s) staged for Lvl 7 review]")
+        for m in pending_prime[:3]:
+            subj = str(m.get("subject") or "(no subject)")[:80]
+            lines.append(f"- #{m.get('id')} from {m.get('sender_name', '?')}: {subj}")
+
+    if not is_true_signal and (peers or unread_inbox or pending_prime):
+        local_lvls = sorted({
+            int(p["persona_lvl"])
+            for p in peers
+            if str(p.get("peer_id", "")).startswith("local_lvl") and p.get("persona_lvl")
+        })
+        remote_names = [
+            f"{p.get('display_name', p.get('peer_id'))}(Lvl{p.get('persona_lvl') or '?'})"
+            for p in peers
+            if not str(p.get("peer_id", "")).startswith("local_lvl")
+            and p.get("peer_id") != (mailbox.identity or {}).get("peer_id")
+        ]
+        peer_parts = []
+        if local_lvls:
+            peer_parts.append("local_lvl" + ",".join(str(x) for x in local_lvls))
+        if remote_names:
+            peer_parts.extend(remote_names[:6])
+        lines.append(
+            f"[S2S PEER BUS — Lvl {lvl}] Reachable: {', '.join(peer_parts) if peer_parts else 'none (call pair_serenity_peer action=pair_local_level)'}. "
+            "Use `send_peer_message(peer_id='local_lvl<N>', ...)` to transfer info to another Lvl without a full OTL model swap, "
+            "and `check_serenity_mailbox(target_level=<N>, mark_read=True)` to read full mail."
+        )
+    return "\n".join(lines)
+

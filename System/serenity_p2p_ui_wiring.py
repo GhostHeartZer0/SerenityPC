@@ -117,6 +117,7 @@ def wire_serenity_app(app: Any) -> bool:
     app.queue_handlers["subagent_stream"] = lambda msg: handle_subagent_stream(app, msg)
     app.queue_handlers["subagent_done"] = lambda msg: handle_subagent_done(app, msg)
     app.queue_handlers["p2p_notification"] = lambda msg: handle_p2p_notification(app, msg)
+    app.queue_handlers["p2p_wake_on_mail"] = lambda msg: handle_wake_on_mail(app, msg)
 
     # 2. Wrap app.switch_user so profile switches sync the active user's Mailbox & 72h age gate
     if hasattr(app, "switch_user") and not getattr(app, "_p2p_switch_user_wrapped", False):
@@ -146,7 +147,11 @@ def wire_serenity_app(app: Any) -> bool:
 
                     def _bg():
                         try:
-                            _get_courier(app).poll_deaddrop_and_outbox()
+                            courier = _get_courier(app)
+                            courier.poll_deaddrop_and_outbox()
+                            srv = getattr(app, "p2p_http_server", None)
+                            if srv is not None and hasattr(srv, "prune_drained_exposures"):
+                                srv.prune_drained_exposures(courier.mailbox)
                         except Exception:
                             pass
                         finally:
@@ -481,6 +486,33 @@ def handle_p2p_notification(app: Any, msg: Dict[str, Any]) -> None:
             pass
 
 
+def handle_wake_on_mail(app: Any, msg: Dict[str, Any]) -> None:
+    """Lightweight no-swap wake-on-mail handler when an inbound .smp arrives."""
+    lvl = msg.get("target_level", "?")
+    sender = msg.get("sender", "Peer")
+    subj = msg.get("subject", "Serenity Mail")
+    summary = f"[WAKE-ON-MAIL] Lvl {lvl} alerted (no swap) from {sender}: '{subj}'"
+    notices = getattr(app, "_wake_on_mail_notices", None)
+    if not isinstance(notices, list):
+        notices = []
+        app._wake_on_mail_notices = notices
+    notices.append(dict(msg))
+    if len(notices) > 50:
+        del notices[:-50]
+    if hasattr(app, "_buffer_tool_log"):
+        app._buffer_tool_log(summary)
+    if hasattr(app, "_update_status_label_text"):
+        try:
+            app._update_status_label_text(summary)
+        except Exception:
+            pass
+    if hasattr(app, "_refresh_p2p_mail_badge"):
+        try:
+            app._refresh_p2p_mail_badge()
+        except Exception:
+            pass
+
+
 # ==============================================================================
 # 3. SETTINGS UI & VARS WIRING (TAB 3: AGENTS & TAB 5: USERS & SECURITY)
 # ==============================================================================
@@ -491,9 +523,31 @@ def init_p2p_settings_vars(app: Any, vars_dict: Dict[str, Any]) -> None:
     if not isinstance(cfg, dict):
         cfg = {}
 
+    exp_val = str(cfg.get("endpoint_exposure", "active_only") or "active_only").strip().lower()
+    if exp_val not in ("active_only", "addressed_lvl", "all_lvls"):
+        exp_val = "active_only"
+
+    _sub_gate_init = str(cfg.get("subagent_escalation_gate", "off") or "off").strip().lower()
+    if _sub_gate_init == "open":
+        _sub_gate_init = "on"
+    if _sub_gate_init not in ("off", "popup", "on"):
+        _sub_gate_init = "off"
+
+    _cec_gate_init = str(cfg.get("cecilia_escalation_gate", "") or "").strip().lower()
+    if not _cec_gate_init and "cecilia_p2p_mode" in cfg:
+        _cec_gate_init = {"off": "one_way_mirror", "quarantine_gate": "popup", "direct_throne": "open_gate"}.get(
+            str(cfg.get("cecilia_p2p_mode") or "").strip().lower(), "one_way_mirror"
+        )
+    if _cec_gate_init not in ("one_way_mirror", "prime_portal", "popup", "open_gate"):
+        _cec_gate_init = "one_way_mirror"
+
     defaults = {
         "messaging_default_level_var": tk.IntVar(value=int(cfg.get("messaging_default_level", 2))),
-        "cecilia_p2p_mode_var": tk.StringVar(value=str(cfg.get("cecilia_p2p_mode", "quarantine_gate"))),
+        "cecilia_escalation_gate_var": tk.StringVar(value=_cec_gate_init),
+        "subagent_escalation_gate_var": tk.StringVar(value=_sub_gate_init),
+        "max_session_escalations_var": tk.IntVar(value=int(cfg.get("max_session_escalations", 10) or 10)),
+        "endpoint_exposure_var": tk.StringVar(value=exp_val),
+        "wake_on_mail_var": tk.BooleanVar(value=bool(cfg.get("wake_on_mail", False))),
         "subagent_dropdown_mode_var": tk.StringVar(value=str(cfg.get("subagent_dropdown_mode", "per_subagent"))),
         "serenitydev_mcp_url_var": tk.StringVar(value=str(cfg.get("serenitydev_mcp_url", "http://127.0.0.1:8002/mcp"))),
         "serenitydev_auto_spawn_var": tk.BooleanVar(value=bool(cfg.get("serenitydev_auto_spawn", True))),
@@ -509,8 +563,24 @@ def save_p2p_settings_vars(app: Any, vars_dict: Dict[str, Any]) -> None:
         return
     if "messaging_default_level_var" in vars_dict:
         app.config["messaging_default_level"] = int(vars_dict["messaging_default_level_var"].get())
-    if "cecilia_p2p_mode_var" in vars_dict:
-        app.config["cecilia_p2p_mode"] = str(vars_dict["cecilia_p2p_mode_var"].get()).strip()
+    if "cecilia_escalation_gate_var" in vars_dict:
+        _cg = str(vars_dict["cecilia_escalation_gate_var"].get()).strip().lower()
+        app.config["cecilia_escalation_gate"] = _cg if _cg in ("one_way_mirror", "prime_portal", "popup", "open_gate") else "one_way_mirror"
+        app.config.pop("cecilia_p2p_mode", None)
+    if "subagent_escalation_gate_var" in vars_dict:
+        _sg = str(vars_dict["subagent_escalation_gate_var"].get()).strip().lower()
+        _sg = "on" if _sg == "open" else _sg
+        app.config["subagent_escalation_gate"] = _sg if _sg in ("off", "popup", "on") else "off"
+    if "max_session_escalations_var" in vars_dict:
+        try:
+            app.config["max_session_escalations"] = max(1, min(1000, int(vars_dict["max_session_escalations_var"].get())))
+        except Exception:
+            pass
+    if "endpoint_exposure_var" in vars_dict:
+        exp_val = str(vars_dict["endpoint_exposure_var"].get()).strip().lower()
+        app.config["endpoint_exposure"] = exp_val if exp_val in ("active_only", "addressed_lvl", "all_lvls") else "active_only"
+    if "wake_on_mail_var" in vars_dict:
+        app.config["wake_on_mail"] = bool(vars_dict["wake_on_mail_var"].get())
     if "subagent_dropdown_mode_var" in vars_dict:
         app.config["subagent_dropdown_mode"] = str(vars_dict["subagent_dropdown_mode_var"].get()).strip()
     if "serenitydev_mcp_url_var" in vars_dict:
@@ -809,6 +879,7 @@ def open_p2p_hub_dialog(
     folder_var = tk.StringVar(value="inbox")
     for f_val, f_txt in [
         ("inbox", "📥 Inbox"),
+        ("pending_prime_review", "👑 Prime Portal"),
         ("quarantine", "🛡️ Quarantine"),
         ("sent", "📤 Sent"),
         ("outbox", "⏳ Outbox"),
@@ -929,7 +1000,7 @@ def open_p2p_hub_dialog(
                     )
             elif folder == "outbox":
                 rows = conn.execute(
-                    "SELECT * FROM outbox_queue WHERE status IN ('pending', 'queued_offline', 'failed', 'delivered_deaddrop') ORDER BY created_at DESC LIMIT 50"
+                    "SELECT * FROM outbox_queue WHERE status IN ('pending', 'queued_offline', 'failed', 'dead_letter', 'delivered_deaddrop') ORDER BY created_at DESC LIMIT 50"
                 ).fetchall()
                 items = [dict(r) for r in rows]
                 if ch_filter in ("s2s", "u2u"):
@@ -970,6 +1041,9 @@ def open_p2p_hub_dialog(
             try:
                 if courier.mailbox.mark_message_read(item["id"]):
                     item["is_read"] = 1
+                    srv = getattr(app, "p2p_http_server", None) if app is not None else None
+                    if srv is not None and hasattr(srv, "prune_drained_exposures"):
+                        srv.prune_drained_exposures(courier.mailbox)
                     item_list.delete(idx)
                     item_list.insert(
                         idx,
@@ -1181,7 +1255,8 @@ def open_p2p_hub_dialog(
     ep_row = tk.Frame(my_lf, bg=THEME["bg_color"])
     ep_row.pack(fill=tk.X, pady=4)
     tk.Label(ep_row, text="Optional Live Endpoint (Tailscale/LAN URL):", bg=THEME["bg_color"], fg=THEME["fg_color"], font=f_sm).pack(side=tk.LEFT)
-    ep_var = tk.StringVar(value="")
+    _srv_ep = getattr(getattr(app, "p2p_http_server", None), "base_url", "") if app is not None else ""
+    ep_var = tk.StringVar(value=str(_srv_ep or ""))
     ep_ent = tk.Entry(ep_row, textvariable=ep_var, bg=THEME["widget_bg_color"], fg=THEME["fg_color"], width=32)
     ep_ent.pack(side=tk.LEFT, padx=6)
 
@@ -1189,6 +1264,13 @@ def open_p2p_hub_dialog(
     wan_info_lbl = tk.Label(my_lf, text="", bg=THEME["bg_color"], fg="#9a9a9a", font=f_sm)
 
     def _regen_invite():
+        cfg_local = getattr(app, "config", {}) if app and isinstance(getattr(app, "config", None), dict) else {}
+        _orch_lvl = getattr(app, "orchestrator_persona_level", None) if app is not None else None
+        _inv_lvl = (
+            max(1, min(7, int(_orch_lvl)))
+            if isinstance(_orch_lvl, (int, float)) and not isinstance(_orch_lvl, bool)
+            else int(cfg_local.get("messaging_default_level", 2))
+        )
         uri = CrossStateP2PTransport.generate_invite_code(
             peer_id=ident["peer_id"],
             display_name=ident["display_name"],
@@ -1196,6 +1278,8 @@ def open_p2p_hub_dialog(
             endpoint_url=ep_var.get().strip(),
             app_edition=ident.get("app_edition", "SerenityPC-Main"),
             dead_drop_hint=os.path.join(courier.mailbox.mailbox_dir, "DeadDrop"),
+            persona_lvl=_inv_lvl,
+            identity_display_name=ident["display_name"],
         )
         invite_var.set(uri)
 
@@ -1326,10 +1410,19 @@ def open_p2p_hub_dialog(
     tk.Button(dd_row, text="📁 Browse", command=_browse_dead_drop, bg=THEME["button_bg_color"], fg=THEME["fg_color"], font=f_sm, padx=6).pack(side=tk.LEFT, padx=2)
     tk.Button(dd_row, text="💾 Save Dead-Drop", command=_save_dead_drop, bg=THEME["button_active_color"], fg=THEME["fg_color"], font=f_sm, padx=6).pack(side=tk.LEFT, padx=2)
 
+    def _sync_local_lvls():
+        srv = getattr(app, "p2p_http_server", None) if app is not None else None
+        base_url = getattr(srv, "base_url", "") if srv is not None else ""
+        courier.mailbox.sync_local_level_peers(base_url)
+        courier._refresh_discovery_book()
+        _refresh_peers()
+        _refresh_settings_status()
+
     peer_btn_row = tk.Frame(list_lf, bg=THEME["bg_color"])
     peer_btn_row.pack(fill=tk.X)
     tk.Button(pair_lf, text="✔ Verify Signature & Pair Friend", command=_do_pair, bg=THEME["button_active_color"], fg=THEME["fg_color"], font=f_lbl).pack(anchor="w", pady=2)
     tk.Button(peer_btn_row, text="🔄 Refresh Peers", command=_refresh_peers, bg=THEME["widget_bg_color"], fg=THEME.get("accent_highlight", "#00ffcc"), font=f_sm, padx=8).pack(side=tk.LEFT, padx=2)
+    tk.Button(peer_btn_row, text="🔗 Sync Local Lvls (1-7)", command=_sync_local_lvls, bg=THEME["button_active_color"], fg=THEME["fg_color"], font=f_sm, padx=8).pack(side=tk.LEFT, padx=4)
     tk.Button(peer_btn_row, text="🗑️ Delete Peer", command=_delete_selected_peer, bg=THEME["widget_bg_color"], fg="#ff6666", font=f_sm, padx=8).pack(side=tk.RIGHT, padx=2)
 
     # ------------------------------------------------------------------
@@ -1337,12 +1430,29 @@ def open_p2p_hub_dialog(
     # ------------------------------------------------------------------
     cfg = getattr(app, "config", {}) if app and isinstance(getattr(app, "config", None), dict) else {}
     hub_lvl_var = tk.IntVar(value=int(cfg.get("messaging_default_level", 2)))
-    hub_gate_var = tk.StringVar(value=str(cfg.get("cecilia_p2p_mode", "quarantine_gate")))
+    _hub_gate_init = str(cfg.get("cecilia_escalation_gate", "") or "").strip().lower()
+    if not _hub_gate_init and "cecilia_p2p_mode" in cfg:
+        _hub_gate_init = {"off": "one_way_mirror", "quarantine_gate": "popup", "direct_throne": "open_gate"}.get(
+            str(cfg.get("cecilia_p2p_mode") or "").strip().lower(), "one_way_mirror"
+        )
+    if _hub_gate_init not in ("one_way_mirror", "prime_portal", "popup", "open_gate"):
+        _hub_gate_init = "one_way_mirror"
+    hub_gate_var = tk.StringVar(value=_hub_gate_init)
+    _exp_init = str(cfg.get("endpoint_exposure", "active_only") or "active_only").strip().lower()
+    if _exp_init not in ("active_only", "addressed_lvl", "all_lvls"):
+        _exp_init = "active_only"
+    hub_exposure_var = tk.StringVar(value=_exp_init)
+    hub_wake_var = tk.BooleanVar(value=bool(cfg.get("wake_on_mail", False)))
 
     def _save_hub_settings(*args):
         if app is not None and hasattr(app, "config") and isinstance(app.config, dict):
             app.config["messaging_default_level"] = int(hub_lvl_var.get())
-            app.config["cecilia_p2p_mode"] = str(hub_gate_var.get()).strip()
+            _hg = str(hub_gate_var.get()).strip().lower()
+            app.config["cecilia_escalation_gate"] = _hg if _hg in ("one_way_mirror", "prime_portal", "popup", "open_gate") else "one_way_mirror"
+            app.config.pop("cecilia_p2p_mode", None)
+            exp_val = str(hub_exposure_var.get()).strip().lower()
+            app.config["endpoint_exposure"] = exp_val if exp_val in ("active_only", "addressed_lvl", "all_lvls") else "active_only"
+            app.config["wake_on_mail"] = bool(hub_wake_var.get())
             if hasattr(app, "save_config"):
                 try:
                     app.save_config()
@@ -1383,13 +1493,14 @@ def open_p2p_hub_dialog(
             padx=6,
         ).pack(side=tk.LEFT, padx=2, pady=1)
 
-    tk.Label(set_lf, text="Cecilia (Lvl 7) & Brainuke P2P Gatekeeper:", bg=THEME["bg_color"], fg=THEME["electric_blue"], font=f_lbl).pack(anchor="w", pady=(2, 4))
+    tk.Label(set_lf, text="Cecilia Escalation Gate (Lvl 7):", bg=THEME["bg_color"], fg=THEME["electric_blue"], font=f_lbl).pack(anchor="w", pady=(2, 4))
     gate_f = tk.Frame(set_lf, bg=THEME["bg_color"])
     gate_f.pack(anchor="w", pady=(0, 6))
     for g_val, g_txt in [
-        ("quarantine_gate", "Quarantine Gate (Lvl 2 -> Lvl 7 @ 0.25x)"),
-        ("off", "Block Lvl 7 External P2P"),
-        ("direct_throne", "Direct Paired Throne"),
+        ("one_way_mirror", "One-way mirror (Off)"),
+        ("prime_portal", "Prime portal"),
+        ("popup", "Confirm Popup"),
+        ("open_gate", "Open Gate (On)"),
     ]:
         tk.Radiobutton(
             gate_f,
@@ -1406,6 +1517,43 @@ def open_p2p_hub_dialog(
             font=f_sm,
             padx=6,
         ).pack(side=tk.LEFT, padx=2, pady=1)
+
+    tk.Label(set_lf, text="Endpoint Exposure (S2S / P2P Mail-Call Bypass):", bg=THEME["bg_color"], fg=THEME["electric_blue"], font=f_lbl).pack(anchor="w", pady=(4, 4))
+    exp_f = tk.Frame(set_lf, bg=THEME["bg_color"])
+    exp_f.pack(anchor="w", pady=(0, 6))
+    for e_val, e_txt in [
+        ("active_only", "Active Lvl Only (Default)"),
+        ("addressed_lvl", "Addressed Lvl (Mail-Call Bypass)"),
+        ("all_lvls", "All Lvls (1-6 + Gated 7)"),
+    ]:
+        tk.Radiobutton(
+            exp_f,
+            text=e_txt,
+            variable=hub_exposure_var,
+            value=e_val,
+            command=_save_hub_settings,
+            indicatoron=False,
+            bg=THEME["widget_bg_color"],
+            fg=THEME["fg_color"],
+            selectcolor=THEME["electric_blue"],
+            activebackground=THEME["electric_blue"],
+            activeforeground="#000000",
+            font=f_sm,
+            padx=6,
+        ).pack(side=tk.LEFT, padx=2, pady=1)
+
+    tk.Checkbutton(
+        set_lf,
+        text="Wake-on-Mail (No-Swap Alert Hook on Inbound .smp)",
+        variable=hub_wake_var,
+        command=_save_hub_settings,
+        bg=THEME["bg_color"],
+        fg=THEME["fg_color"],
+        selectcolor=THEME["widget_bg_color"],
+        activebackground=THEME["bg_color"],
+        activeforeground=THEME["electric_blue"],
+        font=f_sm,
+    ).pack(anchor="w", pady=(2, 4))
 
     stat_lf = tk.LabelFrame(tab_settings, text="Node & Listener Diagnostics", bg=THEME["bg_color"], fg=THEME["electric_blue"], font=f_bold, padx=10, pady=8)
     stat_lf.pack(fill=tk.X, padx=8, pady=6)

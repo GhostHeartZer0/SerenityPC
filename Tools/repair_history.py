@@ -144,6 +144,16 @@ def repair_file_messages(
                     changes += 1
                     logs.append(f"Turn {idx}: stripped leading 'You:' prefix from prompt")
 
+        # 5. Whitespace normalization: collapse 3+ consecutive newlines and
+        # strip content edges (fixes excess blank padding between turns).
+        if isinstance(entry.get("content"), str):
+            content = entry["content"]
+            normalized = re.sub(r"\n{3,}", "\n\n", content).strip()
+            if normalized != content:
+                entry["content"] = normalized
+                changes += 1
+                logs.append(f"Turn {idx}: normalized excess whitespace/newlines")
+
         repaired.append(entry)
 
     return repaired, changes, logs

@@ -152,6 +152,7 @@ System/tests/test_history_out.txt
 # ==============================================================================
 # Plans, Ledgers, Handoffs & Provenance Documents (non-critical, locally-authored)
 # ==============================================================================
+Docs/delegation_handoff_refactor_plan.md
 System/PATCH_MANIFEST.json
 System/prime_handoff*.md
 System/signal_ledger.md

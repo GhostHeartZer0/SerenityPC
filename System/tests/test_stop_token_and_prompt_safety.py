@@ -414,16 +414,17 @@ class TestStopTokenAndPromptSafety(unittest.TestCase):
             [("run_terminal_command", {"command": "dir /b", "cwd": target_dir})],
         )
 
-        # 5. Schema exposes cwd and handler forwards target_cwd
+        # 5. Schema exposes cwd (with PowerShell guidance) and handler forwards target_cwd
         term_def = next(t["function"] for t in tr.get_definitions(level=2) if t["function"]["name"] == "run_terminal_command")
         self.assertIn("cwd", term_def["parameters"]["properties"])
+        self.assertIn("PowerShell", term_def["description"])
         repo_cwd = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
         app._confirm_terminal_command = MagicMock(return_value=True)
         app.run_terminal_drawer_command = MagicMock(return_value="tool_registry.py")
-        out = tr.execute("run_terminal_command", {"command": "dir /b", "cwd": repo_cwd})
+        out = tr.execute("run_terminal_command", {"command": "Get-ChildItem -Name", "cwd": repo_cwd})
         self.assertEqual(out, "tool_registry.py")
-        app._confirm_terminal_command.assert_called_once_with("dir /b", repo_cwd)
-        app.run_terminal_drawer_command.assert_called_once_with("dir /b", cwd=repo_cwd)
+        app._confirm_terminal_command.assert_called_once_with("Get-ChildItem -Name", repo_cwd)
+        app.run_terminal_drawer_command.assert_called_once_with("Get-ChildItem -Name", cwd=repo_cwd)
 
     def test_list_directory_header_and_ellipsis_path_recovery(self):
         """list_directory prepends Directory header and read_file resolves '.../file.json' safely against listed dirs."""

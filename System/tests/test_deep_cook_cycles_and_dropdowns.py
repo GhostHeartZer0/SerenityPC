@@ -146,10 +146,8 @@ class TestDeepCookCyclesAndDropdowns(unittest.TestCase):
         vars_dict = {
             "delegation_enabled_var": tk.BooleanVar(value=True),
             "delegation_model_mode_var": tk.StringVar(value="lvl6_7_model"),
-            "subagent_density_var": tk.StringVar(value="minimal"),
             "cecilia_mode_var": tk.StringVar(value="shadow_wizard"),
-            "delegation_mode_var": tk.StringVar(value="Subagent Chain (ordered preset DAG)"),
-            "chain_preset_var": tk.StringVar(value="standard"),
+            "delegation_routing_var": tk.StringVar(value="orchestrator"),
             "delegation_custom_workflow_var": tk.StringVar(value="verify_adjust_implement"),
             "deep_cook_cycles_var": tk.StringVar(value="4"),
             "deep_cook_coop_var": tk.StringVar(value="otl_per_step"),

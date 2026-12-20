@@ -213,8 +213,8 @@ def test_mail_and_courier_crypto_fail_closed_and_quarantine(tmp_path):
     finally:
         disable_offline_mode()
 
-    # resolve_quarantine_item clamps target_lvl=7 -> 2 under cecilia_p2p_mode='quarantine_gate'
-    app = _make_tool_app(tmp_path, {"username": "Bob", "cecilia_p2p_mode": "quarantine_gate"})
+    # resolve_quarantine_item clamps target_lvl=7 -> 2 under cecilia_escalation_gate='popup'
+    app = _make_tool_app(tmp_path, {"username": "Bob", "cecilia_escalation_gate": "popup"})
     app.vault_manager = MagicMock()
     app.vault_manager.has_full_repo_read_access.return_value = True
     app.vault_manager.is_lock_enabled.return_value = True

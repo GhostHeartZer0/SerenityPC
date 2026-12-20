@@ -390,3 +390,53 @@ def test_build_partial_moe_exps_override_and_swa_kv_estimate(tmp_path):
     assert is_moe is True
     assert use_mmap_val is False
     assert overrides == main.ChatbotApp._build_partial_moe_exps_override(30, 5)
+
+
+def test_gemma4_swa_array_head_count_kv_and_moe_cache_bridge(monkeypatch):
+    # Gemma 4 26B A4B has array head_count_kv (attn_layer_count=30, max=8) AND sliding_window=1024.
+    # SWA branch must win over non-SWA sparse-attention branch so KV estimate matches real ~534 MiB (not 10,800 MiB).
+    kv_g4 = main.ChatbotApp._estimate_kv_cache_vram_mb(
+        81920,
+        sliding_window=1024,
+        k_fmt="q4_0",
+        v_fmt="q4_0",
+        n_ubatch=512,
+        swa_full=False,
+        arch="gemma4",
+        block_count=30,
+        head_count_kv=8,
+        key_length=512,
+        value_length=512,
+        attn_layer_count=30,
+    )
+    assert 500.0 <= kv_g4 <= 570.0
+
+    # _create_llama_instance bridges moe_cache_mib -> cparams.moe_cache_size (bytes) + moe_cache_cpu_share
+    from llama_cpp import _internals as lcpp_internals
+    import llama_cpp as lcpp_mod
+
+    seen = {}
+
+    class _FakeCtxParams:
+        def __init__(self):
+            self.moe_cache_size = 0
+            self.moe_cache_cpu_share = 0.0
+
+    def _fake_lc_init(self_lc, *args, **kwargs):
+        p = kwargs.get("params")
+        seen["moe_cache_size"] = getattr(p, "moe_cache_size", 0)
+        seen["moe_cache_cpu_share"] = getattr(p, "moe_cache_cpu_share", 0.0)
+
+    class _FakeLlama:
+        def __init__(self, **kwargs):
+            p = _FakeCtxParams()
+            lcpp_internals.LlamaContext.__init__(object.__new__(lcpp_internals.LlamaContext), params=p)
+
+    monkeypatch.setattr(lcpp_internals, "LlamaContext", type("LlamaContext", (), {"__init__": _fake_lc_init}))
+    monkeypatch.setattr(lcpp_mod, "Llama", _FakeLlama)
+    monkeypatch.setattr(main, "llama_cpp", lcpp_mod)
+    monkeypatch.setattr(main, "Llama", _FakeLlama)
+
+    main.ChatbotApp._create_llama_instance(model_path="moe.gguf", moe_cache_mib=742, moe_cache_cpu_share=0.90)
+    assert seen["moe_cache_size"] == 742 * 1024 * 1024
+    assert abs(seen["moe_cache_cpu_share"] - 0.90) < 1e-6

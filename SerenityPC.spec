@@ -9,7 +9,11 @@ if os.path.exists(changelog_path):
     try:
         with open(changelog_path, "r", encoding="utf-8") as f:
             _cl_text = f.read()
-            match = re.search(r"##\s*Current Version:\s*\n+###\s*Version\s+([^\s\n]+)", _cl_text) or re.search(r"^###\s*Version\s+([^\s\n]+)\s*\(Release\)", _cl_text, re.MULTILINE)
+            match = (
+                re.search(r"##\s*Current Version:\s*\[?v?([^\s\]\n]+)\]?", _cl_text)
+                or re.search(r"##\s*Current Version:\s*\n+###\s*Version\s+([^\s\n]+)", _cl_text)
+                or re.search(r"^###\s*Version\s+([^\s\n]+)\s*\(Release\)", _cl_text, re.MULTILINE)
+            )
             if match:
                 app_version = match.group(1).strip()
     except Exception:
@@ -17,14 +21,37 @@ if os.path.exists(changelog_path):
 
 exe_name = f"SerenityPC v{app_version}"
 
+def _collect_clean_system_datas():
+    """Allowlist static code/assets under System/ and exclude live user DBs, keys, configs, and logs."""
+    out = []
+    skip_dirs = {"Logs", "vault", "research", "tests", "__pycache__"}
+    allowed_exts = {".py", ".ico", ".png", ".svg", ".md", ".txt"}
+    allowed_json = {"serenity_config.json", "subagents.json"}
+    blocked_names = {
+        "config.json", "vault_state.json", "rlhf_logs.json",
+        "dmn_backbone.json", "rgb_state.json",
+    }
+    for root, dirs, files in os.walk("System"):
+        dirs[:] = [d for d in dirs if d not in skip_dirs and not d.startswith(".")]
+        for fname in files:
+            low = fname.lower()
+            if low in blocked_names or low.startswith(".env"):
+                continue
+            if low.endswith((".db", ".sqlite", ".sqlite3", ".dpapi", ".encz", ".bak", ".log", ".smp")):
+                continue
+            _, ext = os.path.splitext(low)
+            if ext in allowed_exts or low in allowed_json:
+                src = os.path.join(root, fname)
+                out.append((src, root))
+    return out
+
+
 datas = [
-    ('System', 'System'),
-    ('Users', 'Users'),
     ('Media', 'Media'),
     ('Docs', 'Docs'),
     ('Tools', 'Tools'),
     ('serenity_resources.py', '.'),
-]
+] + _collect_clean_system_datas()
 
 if os.path.exists('Models/For More Models....txt'):
     datas.append(('Models/For More Models....txt', 'Models'))
@@ -91,6 +118,13 @@ a = Analysis(
         'System.media_generator',
         'System.skills_registry',
         'System.tool_registry',
+        'System.autonomy_core',
+        'System.autonomous_research_loop',
+        'System.autonomy_ui_wiring',
+        'System.budget_limits',
+        'System.dflash_draft_model',
+        'System.mtp_combo_scanner',
+        'System.settings_tabs',
         'sqlite3',
         '_sqlite3',
         '_cffi_backend',

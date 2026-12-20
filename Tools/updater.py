@@ -284,6 +284,39 @@ def _collect_standalone_to_onedir_ops(src_root: Path, dst_root: Path) -> Tuple[L
     return ops, warnings
 
 
+def _safe_extract_zip(
+    zf: zipfile.ZipFile,
+    dest_dir: Path,
+    max_total_bytes: int = 2 * 1024 * 1024 * 1024,
+) -> None:
+    """Safely extract zip members, rejecting zip-slip, symlinks, and oversized payloads."""
+    dest_real = dest_dir.resolve()
+    total_bytes = 0
+    for info in zf.infolist():
+        name = info.filename
+        if not name or name.startswith(("/", "\\")):
+            raise ValueError(f"Unsafe zip member path (absolute): {name}")
+        norm = name.replace("\\", "/")
+        parts = [p for p in norm.split("/") if p]
+        if any(p == ".." for p in parts) or (parts and ":" in parts[0]):
+            raise ValueError(f"Unsafe zip member path (traversal/drive): {name}")
+        unix_mode = (info.external_attr >> 16) & 0o170000
+        if unix_mode == 0o120000:
+            raise ValueError(f"Unsafe zip symlink rejected: {name}")
+        total_bytes += max(0, int(info.file_size or 0))
+        if total_bytes > max_total_bytes:
+            raise ValueError("Zip archive exceeds maximum uncompressed size limit.")
+        target = (dest_real / norm).resolve()
+        if target != dest_real and dest_real not in target.parents:
+            raise ValueError(f"Unsafe zip member escapes destination: {name}")
+        if info.is_dir():
+            target.mkdir(parents=True, exist_ok=True)
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with zf.open(info, "r") as src_f, open(target, "wb") as dst_f:
+            shutil.copyfileobj(src_f, dst_f)
+
+
 def run_update(
     source: Path,
     target: Path,
@@ -293,14 +326,29 @@ def run_update(
     include_wheels: bool = False,
     run_setup: bool = False,
     force: bool = False,
+    expected_sha256: str = "",
 ) -> Dict[str, object]:
     """Scan versions and apply update from source (dir/zip) to target (onedir/standalone)."""
     tmp_ctx = None
     try:
         if source.is_file() and source.suffix.lower() == ".zip":
+            import hashlib
+            sha_expected = (expected_sha256 or "").strip().lower()
+            sidecar = Path(str(source) + ".sha256")
+            if not sha_expected and sidecar.is_file():
+                sha_expected = sidecar.read_text(encoding="utf-8").strip().split()[0].lower()
+            if sha_expected:
+                h = hashlib.sha256()
+                with open(source, "rb") as zfp:
+                    for chunk in iter(lambda: zfp.read(65536), b""):
+                        h.update(chunk)
+                if h.hexdigest().lower() != sha_expected:
+                    raise ValueError(f"Archive SHA-256 mismatch for {source.name}")
+            elif run_setup:
+                raise ValueError("Refusing --setup on unverified zip archive without expected_sha256 or .sha256 sidecar.")
             tmp_ctx = tempfile.TemporaryDirectory(prefix="serenity_upd_")
             with zipfile.ZipFile(source, "r") as zf:
-                zf.extractall(tmp_ctx.name)
+                _safe_extract_zip(zf, Path(tmp_ctx.name))
             src_root = _resolve_zip_root(Path(tmp_ctx.name))
         else:
             src_root = source

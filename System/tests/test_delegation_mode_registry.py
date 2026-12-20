@@ -1,8 +1,5 @@
 # System/tests/test_delegation_mode_registry.py
-# Part B — delegation mode registry + settings persistence unit tests.
-# Verifies: canonical KEY/label round-trips, legacy display-string migration,
-# the seeded 7-step verify_adjust_implement workflow, and that the settings
-# save path persists KEYS (never labels) and the custom workflow overlay.
+# Subagent Routing registry + custom workflow persistence unit tests.
 
 import sys
 import os
@@ -12,15 +9,9 @@ import tkinter as tk
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
 
 from serenity_resources import (
-    DELEGATION_MODES,
-    DELEGATION_MODE_LABELS,
-    DELEGATION_CHAIN_PRESET_LABELS,
-    delegation_mode_label,
-    delegation_mode_key,
-    delegation_preset_label,
-    delegation_preset_key,
-    resolve_delegation_mode_key,
-    resolve_delegation_preset_key,
+    DELEGATION_ROUTING_MODES,
+    DEFAULT_CUSTOM_WORKFLOWS,
+    resolve_delegation_routing_key,
     get_custom_workflow_steps,
 )
 
@@ -43,22 +34,16 @@ class TestDelegationModeRegistry(unittest.TestCase):
         except Exception:
             pass
 
-    def test_label_key_roundtrip(self):
-        for key in ("direct_strike", "chain", "custom"):
-            self.assertEqual(delegation_mode_key(delegation_mode_label(key)), key)
-        for key in ("standard", "audit_pair", "deep_proof", "dynamic"):
-            self.assertEqual(delegation_preset_key(delegation_preset_label(key)), key)
-
-    def test_legacy_display_strings_migrate(self):
-        self.assertEqual(
-            resolve_delegation_mode_key("", "direct_strike (L2 Search -> L6/7 Approve)"),
-            "direct_strike",
-        )
-        self.assertEqual(resolve_delegation_preset_key("dynamic_utility"), "dynamic")
-        self.assertEqual(delegation_mode_key("Subagent Chain (ordered preset DAG)"), "chain")
-        self.assertEqual(delegation_preset_key("standard (L2 Search -> L3 Store -> L5 Reason -> L6/7 Approve)"), "standard")
+    def test_routing_modes_and_legacy_migration(self):
+        self.assertEqual(set(DELEGATION_ROUTING_MODES.keys()), {"orchestrator", "custom"})
+        self.assertEqual(resolve_delegation_routing_key("orchestrator"), "orchestrator")
+        self.assertEqual(resolve_delegation_routing_key("custom"), "custom")
+        self.assertEqual(resolve_delegation_routing_key("", "custom"), "custom")
+        self.assertEqual(resolve_delegation_routing_key("", "chain"), "orchestrator")
+        self.assertEqual(resolve_delegation_routing_key("", "direct_strike"), "orchestrator")
 
     def test_custom_workflow_seed_seven_steps(self):
+        self.assertIn("verify_adjust_implement", DEFAULT_CUSTOM_WORKFLOWS)
         steps = get_custom_workflow_steps("verify_adjust_implement")
         self.assertEqual(len(steps), 7)
         self.assertEqual(
@@ -70,43 +55,31 @@ class TestDelegationModeRegistry(unittest.TestCase):
 
     def test_unknown_workflow_falls_back_to_seed(self):
         steps = get_custom_workflow_steps("no_such_workflow")
-        self.assertEqual([s.get("role") for s in steps], [s["role"] for s in get_custom_workflow_steps("verify_adjust_implement")])
+        self.assertEqual(
+            [s.get("role") for s in steps],
+            [s["role"] for s in get_custom_workflow_steps("verify_adjust_implement")],
+        )
 
-    def test_persist_delegation_settings_stores_keys(self):
+    def test_persist_delegation_settings_stores_routing_and_custom_key(self):
         from System.settings_ui import persist_delegation_settings
         app = FakeApp()
+        app.config["delegation_mode"] = "chain"
+        app.config["delegation_chain_preset"] = "standard"
         vars_dict = {
-            "delegation_mode_var": tk.StringVar(value=delegation_mode_label("custom")),
-            "chain_preset_var": tk.StringVar(value=delegation_preset_label("deep_proof")),
-            "delegation_custom_workflow_var": tk.StringVar(value="verify_adjust_implement"),
-            "custom_workflow_steps": get_custom_workflow_steps("verify_adjust_implement"),
+            "delegation_routing_var": tk.StringVar(value="custom"),
+            "delegation_custom_workflow_var": tk.StringVar(value="my_flow"),
+            "custom_workflow_steps": [{"lvl": 2, "role": "search", "brief": "Find files"}],
         }
         persist_delegation_settings(app, vars_dict)
-        self.assertEqual(app.config["delegation_mode"], "custom")
-        self.assertEqual(app.config["delegation_chain_preset"], "deep_proof")
-        self.assertEqual(app.config["delegation_custom_workflow"], "verify_adjust_implement")
+        self.assertEqual(app.config["delegation_routing"], "custom")
+        self.assertEqual(app.config["delegation_custom_workflow"], "my_flow")
+        self.assertNotIn("delegation_mode", app.config)
+        self.assertNotIn("delegation_chain_preset", app.config)
+        self.assertNotIn("delegation_handoff_target", app.config)
         wf_overlay = app.config.get("delegation_custom_workflows")
         self.assertIsInstance(wf_overlay, dict)
-        self.assertIn("verify_adjust_implement", wf_overlay)
-        self.assertEqual(len(wf_overlay["verify_adjust_implement"]), 7)
-
-    def test_persist_legacy_direct_strike_label_selects_mode(self):
-        from System.settings_ui import persist_delegation_settings
-        app = FakeApp()
-        vars_dict = {"chain_preset_var": tk.StringVar(value="direct_strike (L2 Search -> L6/7 Approve)")}
-        persist_delegation_settings(app, vars_dict)
-        self.assertEqual(app.config["delegation_mode"], "direct_strike")
-
-    def test_handoff_target_is_dead(self):
-        """The dead delegation_handoff_target key is never resurrected by the save path."""
-        from System.settings_ui import persist_delegation_settings
-        app = FakeApp()
-        vars_dict = {
-            "delegation_mode_var": tk.StringVar(value=delegation_mode_label("chain")),
-            "chain_preset_var": tk.StringVar(value=delegation_preset_label("standard")),
-        }
-        persist_delegation_settings(app, vars_dict)
-        self.assertNotIn("delegation_handoff_target", app.config)
+        self.assertIn("my_flow", wf_overlay)
+        self.assertEqual(len(wf_overlay["my_flow"]), 1)
 
 
 if __name__ == "__main__":

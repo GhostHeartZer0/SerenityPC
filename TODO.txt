@@ -1,21 +1,20 @@
 # SerenityPC TODO List
 
-## 0. Release Hygiene & Repo Sync (v1.10.x -> Pre-V2.0)
-- [ ] Commit `1.10.2-u` working tree (2026-12-12..14 budget/subagent/UI changes) via explicit paths once Serenity Prime finishes & approved (push tag `v1.10.1` when ready).
-- [ ] Confirm GitHub CodeQL Alert #1 closed on `main` (`0654c89` already pushed to `origin/main`; `Legacy` branch `b3e06fa` is pre-PQC).
+- [ ] Allow multiple Serenity instances (e.g. Lvl 1_1, Lvl 1_2) with task-specific context save/load from disk (separate ownership & contexts).
 
---- 
+### 0b. Delegation & Escalation Refactor (`Docs/delegation_handoff_refactor_plan.md`)
+- [ ] **Part E — Escalation Gates** (`subagent_escalation_gate` 3-way, `cecilia_escalation_gate` 4-way, `request_escalation` choke point, `BudgetTracker` escalation cap, `System/Logs/escalation_ledger.jsonl`, `cecilia_p2p_mode` migration & 5 test migrations) — awaits approval where persona/prompt/Lvl 7 gating is touched, then lockstep port to `Legacy`.
+- [ ] **S2S Pairing Completion** (live `serenity_mailbox.db` peer backfill, stale `dead_drop_path` fix, re-issued invites, S2S matrix, Legacy `build_exe.bat` check).
 
-## 1. High-Priority Fixes (From Offline Workathon Logs)
+## High-Priority Fixes (From Offline Workathon Logs)
 
-### 1a. Inference, KV Cache & Context Auto-Scale
+### 1. Inference, KV Cache & Context Auto-Scale
 - [ ] **Fix KV-cache prefix wipes at max context (`n_ctx=262144`)**: Investigate why consecutive Qwen4-35B-A3B turns re-prefill ~244k–258k tokens from scratch (~19–21 min/turn) with `graph reallocs` climbing +500/turn and decode dropping from 25.8 to 7.8 t/s. Ensure system prompt/history prefix stability and prevent silent KV invalidation on tool-chain turns.
-- [ ] **Fix `[CTX AUTO-SCALE]` 32k step thrashing**: Replace small 32k `FIT` increments (`163840 -> 196608 -> 229376 -> 262144`, each triggering full 30 GiB disk reload + 12–18 min re-prefill and breaching the 500 MB VRAM floor) with jump-to-target or coarser step sizing + headroom buffer; ensure context is retained cleanly through `[CTX AUTO-SCALE]` and verify tool budget.
 - [ ] **Fix duplicated `[Tool Chain Step N Thought]` blocks & runaway blocking inference**: Investigate back-to-back near-verbatim thought duplication across paired tool-chain steps (`main.py:11285`), cap/guard circular 50k–90k char reasoning loops, and tighten tag cleanup for `<tool_call>` / `<|channel>thought` leaks.
 - [ ] **Rename blocking inference log**: Rename `"Starting blocking inference (Standard)"` to `"Block dumping content due to [reason]"`.
 - [ ] **Self-Analysis log link**: Emit clickable file link right after `[SELF-ANALYSIS] Diagnosis report` in the log.
 
-### 1b. Subagent Log, Execution & Lvl 3 Bottlenecks
+### 2. Subagent Log, Execution & Lvl 3 Bottlenecks
 - [ ] **Fix Subagent Log truncation & add collapsible Reasoning / Response sections (`main.py:9964-9982`, `13289-13310`)**:
   - Stop appending `\n` per streamed token chunk in `_buffer_subagent_log` (1 token = 1 line trips the 4,000-line trim and deletes live output).
   - Remove/lift hard line-deletion cap in `subagent_log` (no subagent truncation; spill older history to disk if needed).
@@ -25,29 +24,30 @@
 - [ ] **[Realization] Lvl 3 Bookkeeper role alignment**: Refine Lvl 3 prompt/tooling as the bookkeeper — processes and sorts relevant data, maintains ledger integrity, preserves truth, and assists grand design (give read-only ledger/search tools where safe instead of `context_slice`-only blind mode).
 - [ ] Need full subagent delegation prompt (Orchestrator to Subagent) in Agentic Actions before model responds.
 
-### 1c. Tooling, Shell & Security Filter QoL
+### 3. Tooling, Shell & Security Filter QoL
 - [ ] **Fix `read_file` silent parameter drop (`System/tool_registry.py:1104`)**: Honor `start`/`end` directly inside `read_file` (delegating to `read_file_range`) or return a clear schema error when unknown params like `start` are passed so models stop looping 10+ times reading lines 1–400.
-- [ ] **Fix Windows `cmd.exe` `;` command chaining**: Warn or auto-translate `;` to `&&` (or route through PowerShell explicitly) in `run_terminal_command` so chained commands aren't passed as literal args to `git`/CLI tools.
-- [ ] **Refine security filter false positives**: Stop blocking read-only inspection commands (`Get-NetFirewallRule`, `git ls-files | findstr`, read-only SQLite `SELECT` on `serenity_mailbox.db` metadata) under destructive-OS or secret-exfiltration rules.
+- [x] **Fix Windows `cmd.exe` `;` command chaining**: Migrated `handle_run_terminal_command` and `run_terminal_drawer_command` to direct PowerShell execution (`shell=False`, UTF-8) via `run_shell_command()`, removed `; -> &&` mutation, fixed drawer `cd` `else:` branch, and added quote-aware segment `cd` sandbox checks (`System/tool_registry.py`, `main.py`).
+- [x] **Refine security filter false positives**: Honed `_is_sandboxed_path` and `_evaluate_shell_security` by intent (`Format-Table`, `git grep`, `$obj.key`, `.env.example`, non-vault `.sqlite`, scoped workspace cleanup, loopback offline allowed; `*.dpapi`, `config.json.bak`, secrets, and OS wipes blocked).
 - [ ] **Fix TurboVec `semantic_vault.db` schema mismatch**: Resolve `[TURBOVEC] Failed to parse archive ...\semantic_vault.db: no such column: insight_text` (add migration or schema-aware column fallback).
 - Expand support to other endpoints
 
 ---
 
-## 2. S2S / P2P Overhaul & Ecosystem Networking
+## S2S / P2P Overhaul & Ecosystem Networking
 - [ ] **Audit & fix S2S / P2P logic (`System/serenity_mail_courier.py`, `System/serenity_p2p_ui_wiring.py`)**:
   - Wire `cecilia_p2p_mode == "direct_throne"` in `serenity_mail_courier.py` (currently only a UI label; courier only checks `"off"` and `"quarantine_gate"`).
   - Fix `dest_lvl = target_level or courier_lvl` clamping outbound Cecilia messages to `target_level=2` when omitted; infer default `target_level` from peer role/profile (`SerenityPC-Lvl7` -> `7`).
   - Standardize ecosystem port mapping & health checks (`8002` SerenityDev, `8006` Serenity Prime, `8007` Cecilia/local peer, `8443` Brainuke Throne HTTPS) with clear UI status indicators (online / offline / dead-drop fallback).
-  - Auto-validate `dead_drop_path` on startup/send and surface missing paths clearly (fix stale `HUB_SERENITIES_MISSING` paths).
+  - [x] Auto-validate `dead_drop_path` on startup/send and surface missing paths clearly (fix stale `HUB_SERENITIES_MISSING` paths). — 2026-12-17: `repair_stale_dead_drops()` self-heal (segment-aware `\Hub\Serenities\` re-anchor under current Users root + makedirs), `_log_dead_drop_once()` session dedupe, bounded backoff + dead-letter for endpoint-less rows (see `EDITLOG/2026-12-17_deaddrop_selfheal_dedupe_backoff.md`).
   - Verify P2P PQC v2 envelope/signature/replay/nonce logic and offline store-and-forward (`queued_offline` / DeadDrop) end-to-end between two live peers.
 - [ ] **U2S messaging**: Set up User-to-Serenity (U2S) messaging flow.
-- [ ] **Wake-on-Mail setting**: Add setting to wake The Helper (or addressed Lvl) when incoming mail arrives for them.
+- [x] **Wake-on-Mail setting**: Added `wake_on_mail` toggle + no-swap `p2p_wake_on_mail` hook on inbound `.smp` store (Part D).
+- [ ] **Refactor Plan Part E & Part F (`Docs/delegation_handoff_refactor_plan.md`)**: Complete Part E escalation gates (`subagent_escalation_gate`, `cecilia_escalation_gate` ladder, `request_escalation` popup/audit) and Part F live S2S backfill + matrix + Legacy `build_exe.bat` check.
 - [ ] **Message Archiver**: Auto-archive/prune non-priority messages past a configurable count/age threshold.
 
 ---
 
-## 3. Brainuke <-> SerenityPC Remote Bridge & Steering
+## Brainuke <-> SerenityPC Remote Bridge & Steering
 - [ ] **PC & Android Remote Connection Settings (Brainuke <-> SerenityPC)**:
   - Add SerenityPC remote target settings in Brainuke PC Throne & Android `brainuke_extension` (`SerenityPC URL/Host`, PQC v2 pairing, connection mode: **Via Brainuke PC Relay** vs. **Direct to SerenityPC**).
   - Add optional **DMN Insight Transfer** toggle (sync selected Simmer/Bake insights between Brainuke DMN and SerenityPC `dmn_backbone.json` / `semantic_vault.db` on demand or schedule).
@@ -60,17 +60,18 @@
 
 ---
 
-## 4. UI / Settings QoL
+## UI / Settings QoL
 - [ ] **Settings Search Bar**: Add a live filter/search bar at the top of the Settings window.
 - [ ] **Quick Settings Tool & Permission Controls**: Expose per-tool checkboxes + permission levels in Quick Settings (Settings tab checkboxes already done).
-- [ ] **Review Tooltips**: Audit tooltips across Settings and main UI; replace unclear or missing ones with concise descriptions.
+- [ ] **Review Tooltips**: Additional Settings, Quick Settings, and Agents autonomy tooltips polished for v1.10.3; audit remaining tabs (Models, Inference, Users, Personalize) and main UI.
 - [ ] Ctx window display shows 59/163.8k, which must be wrong (too small)
 
 ---
 
-## 5. Pending Verification
+## Pending Verification
 
 ### Manual / Hardware Verification Queue
+- [ ] **DMN/Research Toggle, Quick Settings Tool Guard & UI Virtualization**: Verify Quick Settings 2–3 row layout + screen-edge clamp, `Off`/`DMN`/`Research` + `Depth` (`light`/`standard`/`deep`) + `Closed-Loop` toggle, `DMN Center` in Additional Settings, `Tool Guard` columns, `⬆ Load older turns` in long chats, clickable `NVMe Spool` load in Subagent Log, and Legacy `tool_guard_*` Budget & Limits widgets.
 - [ ] **DeadDrop**: Verify DeadDrop sync works cleanly between two peers.
 - [ ] **Android Hardware PQC v2**: Launch `SerenityDroid` & `Brainuke/brainuke_extension` on real Android hardware over ADB to verify `AndroidKeystoreVault.kt` TEE/StrongBox wrapping key (`serenity_droid_pqc_master_v2`).
 - [ ] **System Prompt Editor**: Settings -> `Agents & Deep Cook` -> verify per-user editing/resetting of Standalone Personas (1–6), Orchestrator & Synthesis (Lvl 6), Subagents (1–6), Deep Cook phases, and locked-by-default Cecilia (Lvl 7) override.
@@ -97,7 +98,7 @@
 
 ---
 
-## 6. Version Roadmap
+## Version Roadmap
 - **V2.0.0 — Stable, Polished & Verified Release (Manual Verification)**
   - Lvl 2 Refactor.
   - Tier 2 `main.py` modular extraction (~6,400 lines across 7 `System/` controllers) & trim codebase bloat.
@@ -123,7 +124,7 @@
 
 ---
 
-## 7. Backburner & Future Ideas
+## Backburner & Future Ideas
 - Quick Settings addons: Cecilia Mode, Subagents Enabled, MTP, Thinking, Dynamic Auto-Offload, Tool Call Toggle.
 - Troubleshoot Serenity Lvls on smaller models (Cecilia fine, Serenity needs refining).
 - Test Dynamic Parameter Auto-Adjustment (Coding/Math/Creative/Factual; user config + Settings toggle).

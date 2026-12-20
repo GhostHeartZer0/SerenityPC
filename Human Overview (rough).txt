@@ -1,0 +1,19 @@
+7 levels 
+
+1 for speed 
+
+2 for search, mail and help 
+
+3 for collaboration &amp; bookkeeping 
+
+4 for venting/emotional shit 
+
+5 for intelligence 
+
+6 can subsgent any of the 5 or do heavy long-form tasks itself 
+
+7 Cecilia, truth-seeking fallen angel. 
+
+Runs .gguf AIs via llama.cpp. 
+
+History options, ghost mode, deep-cook iterative processing, ExPERT workflow, autosave on close/end manual or off, voice input, photo, audio, video, file attachments (if the ai supports it, mmproj multimedia projector may be required), halt &amp; send buttons, last-prompt retreival, media generation, backend logs (r-l self-analysis, lock &amp; logout, clear log, subagent log, thought log, tool lig, error/chat template log, diag log), quick settings, settings: .gguf selection, parameters (gpu layers, ctx size, batch size, temp and other sampling parameters), dynamic parameter auto-tune, param templates, tutorial walkthrough, MOE attention offload, repeat guard, reasoning strengths, response headroom depth, overfill behavior, ctx auto scaling, halt options, streaming behavior, deep cook mode toggle/oneshot, sliding attention offload, k and v cache formats, history lookup turbovec/keyword/off, history usage all/window/off, lookup scope, history filename schema, history trim proposals, Lvls 1-5 as subagents for Lvls 6 &amp; 7, subagents minimum/many, hide Lvl 7, subagent delegation presets &amp; handoff reporting, deep cook cycle target &amp; OTL nemory / model handling, formatting settings, system prompt editor, tool selections &amp; generation caps, offline mode, autonomy mode only when offline on, dynamic (auto) gpu layer offload, loading benchmark, scroll lock toggle, cmd terminal, expanded file access toggle, kiwix zim archive searching, MTP speculative decoding, reasoning toggle, telemetry tracking, hover tips, waiting on tool calls toggle, response length, media rendering placement, STT device/language, DMN toggle/timeout, VRAM target, video processing chunk size, GenAI options, quick settings, loading bar &amp; status area config, user profiles with PQC vault encryption, callsign, addressing style, default/public profiles, P2P &amp; S2S messaging, 8 themes &amp; dark mode, font selections &amp; sizes, marquee toggle, scaling center, color overrides, speed &amp; size info dropdowns in response window, access to read &amp; patch local files with permission levels and risky call allow/deny popup, run terminal commands, view system stats, time grounding, Legacy fork for older devices &amp; CPU only mode, Environment M fork for autonomous research / long-form custom work &amp; deep dives (pause/resumable, DMN replacement) &amp; GGUForge model editor / trainer linked with Unsloth Desktop, feature Lab where I test ideas, ongoing integration with Serenity Ecosystem (messages/deaddrops for SerenityDev, Brainuke &amp; other Serenity instances), avatar in corner that reflects the current state of Serenity, Wringer &amp; Debate testing frameworks, Training Station with auto-imports from Gamerenity, DMN insights, SerenityDev logs, &amp; research material to turn into training frameworks, custom wringer datasets, new system-sensing setup.

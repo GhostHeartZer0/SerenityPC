@@ -25,7 +25,12 @@ Author: Serenity Prime (Lvl 6) — 2026-12-12 port request from Chris.
 
 from __future__ import annotations
 
+import hashlib
+import os
+import re
+import tempfile
 import threading
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 # --- Defaults (match the EnvM boxes Chris quoted) ---------------------------
@@ -39,10 +44,12 @@ DEFAULT_LIMITS: Dict[str, int] = {
 
 # Generous sanity caps — "absurdly high" is allowed, unbounded is not.
 SANITY_CAPS: Dict[str, int] = {
-    "max_tokens_per_step": 262144,      # 256K tok / step
+    # 256K sanity caps raised: the app ctx ceiling now tracks the model's real n_ctx_train
+    # (bounded by KVManager.APP_CTX_CEILING = 10,485,760 — highest openly-available window).
+    "max_tokens_per_step": 1048576,    # 1M tok / step (was 256K)
     "max_tokens_per_cycle": 1048576,   # 1M tok / cycle
     "max_session_tokens": 100000000,   # 100M tok / session
-    "tool_output_token_cap": 262144,   # 256K tok / tool obs
+    "tool_output_token_cap": 1048576,  # 1M tok / tool obs (was 256K)
     "compact_trigger_pct": 99,
 }
 
@@ -57,8 +64,72 @@ FLOORS: Dict[str, int] = {
 # Tools gated by the SerenityDev exposure toggle.
 SERENITYDEV_TOOLS: Tuple[str, ...] = ("delegate_to_serenitydev", "control_serenitydev")
 
+# Default per-session escalation cap for Part E escalation gates.
+DEFAULT_MAX_SESSION_ESCALATIONS = 10
+
 # Hard floor for tool-output truncation (chars). ~1024 tokens.
 _TOOL_CHAR_FLOOR = 4096
+
+# --- Per-tool-call output guard (60/40 head+tail + temp spill) --------------
+_GUARD_CHAR_FLOOR = 2000
+_GUARD_CHAR_CEILING = 500000
+
+DEFAULT_TOOL_OUTPUT_GUARD: Dict[str, Any] = {
+    "enabled": True,
+    "max_chars_per_call": 12000,
+    "head_ratio": 0.6,
+    "tail_ratio": 0.4,
+    "spill_to_temp_file": True,
+    "per_tool_overrides": {
+        "read_file": 24000,
+        "read_file_range": 24000,
+        "run_terminal_command": 12000,
+        "list_directory": 10000,
+    },
+}
+
+
+def load_tool_output_guard(cfg: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Return normalized tool_output_guard settings from cfg."""
+    cfg = cfg if isinstance(cfg, dict) else {}
+    raw = cfg.get("tool_output_guard")
+    raw = raw if isinstance(raw, dict) else {}
+
+    enabled = bool(raw.get("enabled", DEFAULT_TOOL_OUTPUT_GUARD["enabled"]))
+    spill = bool(raw.get("spill_to_temp_file", DEFAULT_TOOL_OUTPUT_GUARD["spill_to_temp_file"]))
+
+    try:
+        max_chars = int(float(str(raw.get("max_chars_per_call", DEFAULT_TOOL_OUTPUT_GUARD["max_chars_per_call"])).strip()))
+    except Exception:
+        max_chars = int(DEFAULT_TOOL_OUTPUT_GUARD["max_chars_per_call"])
+    max_chars = max(_GUARD_CHAR_FLOOR, min(_GUARD_CHAR_CEILING, max_chars))
+
+    try:
+        head_ratio = float(raw.get("head_ratio", DEFAULT_TOOL_OUTPUT_GUARD["head_ratio"]))
+    except Exception:
+        head_ratio = float(DEFAULT_TOOL_OUTPUT_GUARD["head_ratio"])
+    head_ratio = max(0.1, min(0.9, head_ratio))
+    tail_ratio = round(1.0 - head_ratio, 2)
+
+    overrides: Dict[str, int] = dict(DEFAULT_TOOL_OUTPUT_GUARD["per_tool_overrides"])
+    for key_name in ("per_tool_max_chars", "per_tool_overrides"):
+        raw_ovr = raw.get(key_name)
+        if isinstance(raw_ovr, dict):
+            for k, v in raw_ovr.items():
+                try:
+                    ov = int(float(str(v).strip()))
+                    overrides[str(k)] = max(_GUARD_CHAR_FLOOR, min(_GUARD_CHAR_CEILING, ov))
+                except Exception:
+                    pass
+
+    return {
+        "enabled": enabled,
+        "max_chars_per_call": max_chars,
+        "head_ratio": head_ratio,
+        "tail_ratio": tail_ratio,
+        "spill_to_temp_file": spill,
+        "per_tool_overrides": overrides,
+    }
 
 
 def clamp_int(val: Any, lo: int, hi: int) -> int:
@@ -172,6 +243,47 @@ def save_budget_vars(app: Any, vars_dict: Dict[str, Any], writeback: bool = True
             cfg["hud_budget_metrics"] = picked
             applied["hud_budget_metrics"] = list(picked)
 
+    # Persist tool_output_guard settings if any guard UI vars are present.
+    tg_en_var = vars_dict.get("tool_guard_enabled_var")
+    tg_max_var = vars_dict.get("tool_guard_max_chars_var")
+    tg_spill_var = vars_dict.get("tool_guard_spill_var")
+    if any(v is not None for v in (tg_en_var, tg_max_var, tg_spill_var)):
+        guard_cfg = cfg.get("tool_output_guard")
+        if not isinstance(guard_cfg, dict):
+            guard_cfg = dict(DEFAULT_TOOL_OUTPUT_GUARD)
+            guard_cfg["per_tool_overrides"] = dict(DEFAULT_TOOL_OUTPUT_GUARD["per_tool_overrides"])
+        else:
+            guard_cfg = dict(guard_cfg)
+        if tg_en_var is not None:
+            try:
+                guard_cfg["enabled"] = bool(tg_en_var.get())
+            except Exception:
+                pass
+        if tg_spill_var is not None:
+            try:
+                guard_cfg["spill_to_temp_file"] = bool(tg_spill_var.get())
+            except Exception:
+                pass
+        if tg_max_var is not None:
+            try:
+                gmax = int(float(str(tg_max_var.get()).strip()))
+            except Exception:
+                gmax = int(DEFAULT_TOOL_OUTPUT_GUARD["max_chars_per_call"])
+            gmax = clamp_int(gmax, _GUARD_CHAR_FLOOR, _GUARD_CHAR_CEILING)
+            guard_cfg["max_chars_per_call"] = gmax
+            if writeback:
+                try:
+                    if str(tg_max_var.get()) != str(gmax):
+                        _SYNC_STATE.active = True
+                        try:
+                            tg_max_var.set(str(gmax))
+                        finally:
+                            _SYNC_STATE.active = False
+                except Exception:
+                    pass
+        cfg["tool_output_guard"] = guard_cfg
+        applied["tool_output_guard"] = dict(guard_cfg)
+
     # Live-apply to the running tracker (if present).
     tracker = getattr(app, "budget_tracker", None)
     if tracker is not None:
@@ -211,6 +323,109 @@ def filter_definitions(defs: List[Dict[str, Any]], cfg: Optional[Dict[str, Any]]
     return out
 
 
+def guard_tool_output(
+    output: Any,
+    tool_name: str = "tool",
+    max_chars: int = 12000,
+    head_ratio: float = 0.6,
+    spill_to_file: bool = True,
+) -> str:
+    """Clamp oversized tool output using a 60/40 head+tail split and optional temp-file spill."""
+    s = "" if output is None else str(output)
+    if not s or len(s) <= max_chars:
+        return s
+
+    total_chars = len(s)
+    total_lines = s.count("\n") + 1
+    est_tokens = total_chars // 4
+
+    hr = max(0.1, min(0.9, float(head_ratio)))
+    head_len = max(1, int(max_chars * hr))
+    tail_len = max(0, max_chars - head_len)
+
+    head = s[:head_len].rstrip()
+    tail = s[-tail_len:].lstrip() if tail_len > 0 else ""
+
+    spill_path = ""
+    spill_note = ""
+    if spill_to_file:
+        try:
+            safe_tool = re.sub(r"[^a-zA-Z0-9_-]", "_", str(tool_name or "tool"))[:40] or "tool"
+            fd, tmp_name = tempfile.mkstemp(prefix=f"serenity_tool_{safe_tool}_", suffix=".txt", dir=tempfile.gettempdir())
+            with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as tf:
+                tf.write(s)
+            if os.name != "nt":
+                try:
+                    os.chmod(tmp_name, 0o600)
+                except OSError:
+                    pass
+            spill_path = tmp_name
+            spill_note = f"\nFull output saved to: {tmp_name} (use targeted search/slice instead of dumping the whole file)."
+        except Exception:
+            spill_path = ""
+            spill_note = ""
+
+    if s.lstrip()[:1] in ("{", "["):
+        import json as _json
+        guarded = _json.dumps({
+            "status": "truncated_by_tool_output_guard",
+            "tool_name": str(tool_name),
+            "max_chars": int(max_chars),
+            "original_length": total_chars,
+            "original_lines": total_lines,
+            "est_tokens": est_tokens,
+            "spill_file": spill_path,
+            "head_preview": head,
+            "tail_preview": tail,
+            "note": "Narrow your command filters (e.g., exclude .venv/node_modules or pipe to Select-Object -First N).",
+        })
+    else:
+        banner = (
+            f"\n\n... [TOOL OUTPUT TRUNCATED BY GUARD: {total_lines:,} lines / "
+            f"{total_chars:,} chars (~{est_tokens:,} tokens) exceeded {max_chars:,} char limit.{spill_note} "
+            f"Narrow your command filters (e.g., exclude .venv/node_modules or pipe to Select-Object -First N).] ...\n\n"
+        )
+        guarded = f"{head}{banner}{tail}"
+
+    spill_tag = f" (spilled to {spill_path})" if spill_path else ""
+    print(f"[TOOL GUARD] Clamped {tool_name}: {total_chars} -> {len(guarded)} chars{spill_tag}", flush=True)
+    return guarded
+
+
+def apply_tool_output_guard(text: Any, tool_name: str, cfg: Optional[Dict[str, Any]]) -> str:
+    """Apply per-tool-call output guard from config (runs before [CTX AUTO-SCALE])."""
+    s = "" if text is None else str(text)
+    g = load_tool_output_guard(cfg)
+    if not g["enabled"]:
+        return s
+
+    base_max = int(g["max_chars_per_call"])
+    raw_guard = cfg.get("tool_output_guard") if isinstance(cfg, dict) else None
+    raw_ovr: Dict[str, Any] = {}
+    if isinstance(raw_guard, dict):
+        if isinstance(raw_guard.get("per_tool_max_chars"), dict):
+            raw_ovr.update(raw_guard["per_tool_max_chars"])
+        if isinstance(raw_guard.get("per_tool_overrides"), dict):
+            raw_ovr.update(raw_guard["per_tool_overrides"])
+
+    if tool_name in raw_ovr:
+        eff_max = int(g["per_tool_overrides"].get(tool_name, base_max))
+    elif tool_name in ("read_file", "read_file_range"):
+        eff_max = min(_GUARD_CHAR_CEILING, max(base_max, base_max * 2))
+    elif tool_name == "list_directory":
+        eff_max = min(base_max, 10000)
+    else:
+        eff_max = base_max
+
+    return guard_tool_output(
+        s,
+        tool_name=tool_name,
+        max_chars=eff_max,
+        head_ratio=g["head_ratio"],
+        spill_to_file=g["spill_to_temp_file"],
+    )
+
+
 def enforce_tool_cap(text: Any, cfg: Optional[Dict[str, Any]]) -> str:
     """
     Truncate tool output to tool_output_token_cap (approx 4 chars/token).
@@ -242,7 +457,7 @@ def enforce_tool_cap(text: Any, cfg: Optional[Dict[str, Any]]) -> str:
 
 
 # --- Token / Context fill tracking----------
-_PERSONA_CTX_FALLBACK = {1: 8192, 2: 16384, 3: 32768, 4: 32768, 5: 65536, 6: 131072, 7: 262144}
+_PERSONA_CTX_FALLBACK = {1: 8192, 2: 16384, 3: 32768, 4: 32768, 5: 65536, 6: 131072, 7: 1048576}
 
 
 class BudgetTracker:
@@ -264,6 +479,7 @@ class BudgetTracker:
         self.steps_recorded: int = 0
         self.live_prompt_tokens: int = 0
         self.prefill_pct: float = 0.0
+        self.escalation_count: int = 0
         self._limits: Dict[str, int] = dict(DEFAULT_LIMITS)
         if app is not None:
             try:
@@ -294,6 +510,14 @@ class BudgetTracker:
             else:
                 self.prefill_pct = 0.0
 
+    def set_live_prompt_tokens(self, tokens: Any) -> None:
+        try:
+            val = max(0, int(tokens or 0))
+        except Exception:
+            val = 0
+        with self._lock:
+            self.live_prompt_tokens = val
+
     def reset_session(self) -> None:
         with self._lock:
             self.session_tokens = 0
@@ -301,6 +525,24 @@ class BudgetTracker:
             self.steps_recorded = 0
             self.live_prompt_tokens = 0
             self.prefill_pct = 0.0
+            self.escalation_count = 0
+
+    def max_escalations(self, cfg: Optional[Dict[str, Any]] = None) -> int:
+        if cfg is None and self.app is not None:
+            cfg = getattr(self.app, "config", None)
+        raw = (cfg or {}).get("max_session_escalations", DEFAULT_MAX_SESSION_ESCALATIONS) if isinstance(cfg, dict) else DEFAULT_MAX_SESSION_ESCALATIONS
+        return clamp_int(raw, 1, 1000)
+
+    def can_escalate(self, cfg: Optional[Dict[str, Any]] = None) -> Tuple[bool, int, int]:
+        cap = self.max_escalations(cfg)
+        with self._lock:
+            cnt = int(self.escalation_count)
+        return (cnt < cap, cnt, cap)
+
+    def record_escalation(self) -> int:
+        with self._lock:
+            self.escalation_count += 1
+            return int(self.escalation_count)
 
     def session_pct(self) -> float:
         cap = int(self._limits.get("max_session_tokens", DEFAULT_LIMITS["max_session_tokens"]) or 0)
@@ -315,6 +557,7 @@ class BudgetTracker:
         if app is None:
             return (0, 0)
         used = 0
+        mdl = getattr(app, "model", None)
         try:
             with self._lock:
                 live_pt = int(self.live_prompt_tokens)
@@ -322,16 +565,35 @@ class BudgetTracker:
             est = 0
             for m in msgs[-120:]:
                 if isinstance(m, dict):
-                    est += max(1, len(str(m.get("content", "") or "")) // 4)
-            used = max(live_pt, est)
+                    c_len = len(str(m.get("content", "") or ""))
+                    r_val = m.get("reasoning_content")
+                    r_len = len(r_val) if isinstance(r_val, str) else 0
+                    tot_len = c_len + r_len
+                    if tot_len > 0 or m.get("content", None) is not None:
+                        est += max(1, tot_len // 4)
+            mdl_nt = 0
+            if mdl is not None:
+                raw_nt = getattr(mdl, "n_tokens", None)
+                if isinstance(raw_nt, int) and not isinstance(raw_nt, bool) and raw_nt > 0:
+                    mdl_nt = raw_nt
+            if not msgs and live_pt == 0:
+                used = 0
+            else:
+                used = max(live_pt, mdl_nt, est)
         except Exception:
             used = 0
         size = 0
         try:
+            if mdl is not None:
+                _n_ctx_fn = getattr(mdl, "n_ctx", None)
+                _raw_ctx = _n_ctx_fn() if callable(_n_ctx_fn) else getattr(mdl, "_n_ctx", 0)
+                if isinstance(_raw_ctx, int) and not isinstance(_raw_ctx, bool) and _raw_ctx > 0:
+                    size = _raw_ctx
             tier = str(getattr(app, "current_model_tier", "") or "")
-            overrides = getattr(app, "session_context_overrides", None) or {}
-            if isinstance(overrides, dict) and tier and int(overrides.get(tier, 0) or 0) > 0:
-                size = int(overrides[tier])
+            if size <= 0:
+                overrides = getattr(app, "session_context_overrides", None) or {}
+                if isinstance(overrides, dict) and tier and int(overrides.get(tier, 0) or 0) > 0:
+                    size = int(overrides[tier])
             if size <= 0:
                 kv_mgr = getattr(app, "kv_manager", None)
                 if kv_mgr is not None and getattr(kv_mgr, "max_context", 0):
@@ -461,3 +723,112 @@ class BudgetTracker:
             f"Cmp {m['trig']}%"
         )
         return f"{base}\n{caps}"
+
+
+def estimate_escalation_cost(app: Any, to_lvl: int) -> str:
+    """Return a CPU-safe human-readable cost/swap estimate for an escalation prompt."""
+    if app is None or getattr(app, "is_cpu_only", False) or getattr(app, "gpu_handle", None) is None:
+        return "CPU / RAM mode"
+    try:
+        import pynvml as _nvml
+        info = _nvml.nvmlDeviceGetMemoryInfo(app.gpu_handle)
+        vram_gb = float(info.total) / (1024.0 ** 3)
+        if vram_gb <= 0:
+            return "CPU / RAM mode"
+        return f"GPU swap/inference impact (~{vram_gb:.1f} GB VRAM device, target Lvl {int(to_lvl)})"
+    except Exception:
+        return "CPU / RAM mode"
+
+
+DEFAULT_SUBAGENT_TOKEN_CAPS: Dict[str, Any] = {
+    "l1_l4_floor": 6144,
+    "l5_plus_floor": 8192,
+    "per_level": {
+        "1": 6144,
+        "2": 6144,
+        "3": 6144,
+        "4": 8192,
+        "5": 16384,
+        "6": 16384,
+    },
+}
+
+
+def get_subagent_max_tokens(
+    level: int,
+    profile: Optional[Dict[str, Any]] = None,
+    cfg: Optional[Dict[str, Any]] = None,
+) -> int:
+    """Resolve subagent generation max_tokens from Budget & Limits + tier floors (6144 L1-4, 8192+ L5+)."""
+    lvl = max(1, int(level or 1))
+    caps_cfg = {}
+    if isinstance(cfg, dict):
+        bl = cfg.get("budget_limits")
+        if isinstance(bl, dict) and isinstance(bl.get("subagent_token_caps"), dict):
+            caps_cfg = bl["subagent_token_caps"]
+        elif isinstance(cfg.get("subagent_token_caps"), dict):
+            caps_cfg = cfg["subagent_token_caps"]
+
+    l1_l4_floor = int(caps_cfg.get("l1_l4_floor", DEFAULT_SUBAGENT_TOKEN_CAPS["l1_l4_floor"]))
+    l5_floor = int(caps_cfg.get("l5_plus_floor", DEFAULT_SUBAGENT_TOKEN_CAPS["l5_plus_floor"]))
+    tier_floor = l1_l4_floor if lvl <= 4 else l5_floor
+
+    per_lvl = dict(DEFAULT_SUBAGENT_TOKEN_CAPS["per_level"])
+    if isinstance(caps_cfg.get("per_level"), dict):
+        per_lvl.update(caps_cfg["per_level"])
+
+    cfg_lvl_cap = int(per_lvl.get(str(lvl), tier_floor) or tier_floor)
+    prof_cap = int((profile or {}).get("max_tokens", cfg_lvl_cap) or cfg_lvl_cap)
+    resolved = max(tier_floor, cfg_lvl_cap, prof_cap)
+    return clamp_int(resolved, tier_floor, SANITY_CAPS["max_tokens_per_step"])
+
+
+def spill_aged_tool_outputs(
+    messages: List[Dict[str, Any]],
+    spill_dir: Any,
+    keep_recent_turns: int = 6,
+    min_chars: int = 2000,
+) -> Tuple[List[Dict[str, Any]], int]:
+    """Losslessly spill aged role=='tool' payloads to disk, leaving recent turns full-fidelity."""
+    if not messages:
+        return [], 0
+    keep_n = max(1, int(keep_recent_turns or 6))
+    threshold = max(256, int(min_chars or 2000))
+    cutoff = max(0, len(messages) - keep_n)
+    out: List[Dict[str, Any]] = []
+    spilled = 0
+    spill_root = Path(spill_dir) if spill_dir else Path(tempfile.gettempdir()) / "serenity_aged_tools"
+
+    for idx, msg in enumerate(messages):
+        if not isinstance(msg, dict):
+            out.append(msg)
+            continue
+        cloned = dict(msg)
+        role = str(cloned.get("role", "")).lower()
+        content = cloned.get("content")
+        if (
+            idx < cutoff
+            and role == "tool"
+            and isinstance(content, str)
+            and len(content) > threshold
+            and not content.startswith("[Cached: ")
+        ):
+            try:
+                spill_root.mkdir(parents=True, exist_ok=True)
+                raw_name = str(cloned.get("name") or cloned.get("tool_call_id") or "tool")
+                safe_name = re.sub(r"[^a-zA-Z0-9_-]", "_", raw_name)[:32] or "tool"
+                fname = f"turn_{idx}_{safe_name}.txt"
+                fpath = spill_root / fname
+                fpath.write_text(content, encoding="utf-8", errors="replace")
+                if os.name != "nt":
+                    try:
+                        os.chmod(fpath, 0o600)
+                    except OSError:
+                        pass
+                kb = len(content.encode("utf-8", errors="replace")) / 1024.0
+                cloned["content"] = f"[Cached: {fname}, {kb:.1f} KB — readable via file tool ({fpath})]"
+                spilled += 1
+            except Exception:
+                pass
+        out.append(cloned)
+    return out, spilled

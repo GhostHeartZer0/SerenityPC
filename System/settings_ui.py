@@ -5,9 +5,7 @@ import tkinter as tk
 from tkinter import messagebox, filedialog, ttk, simpledialog
 from serenity_resources import (
     THEME, THEMES,
-    resolve_delegation_mode_key, resolve_delegation_preset_key,
-    delegation_mode_label, delegation_mode_key,
-    delegation_preset_label, delegation_preset_key,
+    resolve_delegation_routing_key,
 )
 try:
     from System.serenity_utils import ToolTip, TutorialOverlay, bind_entry_limit
@@ -16,14 +14,13 @@ except ImportError:
 
 
 def _persist_custom_workflow_steps(app, vars_dict):
-    """Part B: persist the edited custom workflow step list (if the Agents tab
-    built one) to config under delegation_custom_workflows[key]."""
+    """Persist the edited custom workflow step list to config under delegation_custom_workflows[key]."""
     try:
         steps = vars_dict.get("custom_workflow_steps")
         if not isinstance(steps, list):
             return
         wf_key = "verify_adjust_implement"
-        key_var = vars_dict.get("custom_workflow_key_var")
+        key_var = vars_dict.get("delegation_custom_workflow_var") or vars_dict.get("custom_workflow_key_var")
         if key_var is not None and hasattr(key_var, "get"):
             wf_key = str(key_var.get() or "").strip() or wf_key
         wfs = app.config.get("delegation_custom_workflows")
@@ -36,28 +33,27 @@ def _persist_custom_workflow_steps(app, vars_dict):
 
 
 def persist_delegation_settings(app, vars_dict):
-    """Part B: single persistence path for the Delegation Mode controls.
-    Comboboxes DISPLAY labels; config stores canonical KEYS. Also migrates
-    legacy display strings (e.g. 'direct_strike (L2 Search -> L6/7 Approve)')
-    and persists the custom workflow step list. `delegation_handoff_target`
-    is dead: it is no longer read or written here."""
+    """Persist Subagent Routing ('orchestrator' | 'custom') and custom workflow step list."""
     try:
         cfg = app.config
-        preset_raw = ""
-        if "chain_preset_var" in vars_dict and hasattr(vars_dict["chain_preset_var"], "get"):
-            preset_raw = str(vars_dict["chain_preset_var"].get() or "")
-        # Mode: prefer the mode combo; fall back to config + legacy preset migration.
-        mode_key = None
-        if "delegation_mode_var" in vars_dict and hasattr(vars_dict["delegation_mode_var"], "get"):
-            mode_key = delegation_mode_key(vars_dict["delegation_mode_var"].get())
-        if not mode_key:
-            mode_key = resolve_delegation_mode_key(cfg.get("delegation_mode", ""), preset_raw)
-        # Legacy preset display strings implying direct_strike still select that mode.
-        if preset_raw.strip().lower().startswith("direct_strike") and mode_key != "custom":
-            mode_key = "direct_strike"
-        cfg["delegation_mode"] = mode_key
-        if preset_raw:
-            cfg["delegation_chain_preset"] = delegation_preset_key(preset_raw)
+        routing_key = None
+        if "delegation_routing_var" in vars_dict and hasattr(vars_dict["delegation_routing_var"], "get"):
+            routing_key = resolve_delegation_routing_key(vars_dict["delegation_routing_var"].get())
+        if not routing_key:
+            routing_key = resolve_delegation_routing_key(
+                cfg.get("delegation_routing", ""),
+                cfg.get("delegation_mode", ""),
+                cfg.get("delegation_architecture", ""),
+            )
+        cfg["delegation_routing"] = routing_key
+        for _dead in (
+            "delegation_mode",
+            "delegation_chain_preset",
+            "subagent_selection_mode",
+            "delegation_architecture",
+            "delegation_handoff_target",
+        ):
+            cfg.pop(_dead, None)
         if "delegation_custom_workflow_var" in vars_dict and hasattr(vars_dict["delegation_custom_workflow_var"], "get"):
             _wf = str(vars_dict["delegation_custom_workflow_var"].get() or "").strip()
             cfg["delegation_custom_workflow"] = _wf or "verify_adjust_implement"
@@ -504,13 +500,13 @@ def open_settings_window(app, is_generating=None):
             "reasoning_var": tk.StringVar(value=init_reasoning),
             "delegation_enabled_var": tk.BooleanVar(value=app.config.get("delegation_enabled", True)),
             "delegation_model_mode_var": tk.StringVar(value=app.config.get("delegation_model_mode", "lvl6_7_model")),
-            "subagent_density_var": tk.StringVar(value=app.config.get("subagent_selection_mode", "minimal")),
             "cecilia_mode_var": tk.StringVar(value=app.config.get("cecilia_delegation_mode", "shadow_wizard")),
-            "delegation_arch_var": tk.StringVar(value=app.config.get("delegation_architecture", "tool_driven")),
             "show_cecilia_slider_var": tk.BooleanVar(value=app.config.get("show_cecilia_slider", False)),
-            # Part B: labels displayed, canonical keys persisted (see persist_delegation_settings).
-            "delegation_mode_var": tk.StringVar(value=delegation_mode_label(app.config.get("delegation_mode", "chain"))),
-            "chain_preset_var": tk.StringVar(value=delegation_preset_label(app.config.get("delegation_chain_preset", "standard"))),
+            "delegation_routing_var": tk.StringVar(value=resolve_delegation_routing_key(
+                app.config.get("delegation_routing", ""),
+                app.config.get("delegation_mode", ""),
+                app.config.get("delegation_architecture", ""),
+            )),
             "delegation_custom_workflow_var": tk.StringVar(value=str(app.config.get("delegation_custom_workflow", "verify_adjust_implement") or "verify_adjust_implement")),
             "deep_cook_cycles_var": tk.StringVar(value=str(app.config.get("deep_cook_cycles", "3")).lower()),
             "deep_cook_coop_var": tk.StringVar(value=str(app.config.get("deep_cook_agent_coop", "otl_per_step"))),
@@ -540,6 +536,17 @@ def open_settings_window(app, is_generating=None):
             "stt_lang_var": tk.StringVar(value=app.config.get("stt_language", "en-US")),
             "multimedia_handling_var": tk.StringVar(value=app.config.get("multimedia_handling", app.config.get("image_handling", "auto"))),
             "dmn_enabled_var": tk.BooleanVar(value=app.config.get("dmn_enabled", True)),
+            "dmn_mode_var": tk.StringVar(value=str(app.config.get("dmn_mode", "dmn"))),
+            "dmn_depth_var": tk.StringVar(value=str(app.config.get("dmn_depth", "standard"))),
+            "dmn_consolidation_passes_var": tk.StringVar(value=str(app.config.get("dmn_consolidation_passes", 2))),
+            "dmn_step_workspace_peek_var": tk.BooleanVar(value=bool(app.config.get("dmn_step_workspace_peek", True))),
+            "dmn_step_llm_distill_var": tk.BooleanVar(value=bool(app.config.get("dmn_step_llm_distill", True))),
+            "dmn_step_consolidate_var": tk.BooleanVar(value=bool(app.config.get("dmn_step_consolidate", True))),
+            "dmn_step_dream_harvest_var": tk.BooleanVar(value=bool(app.config.get("dmn_step_dream_harvest", False))),
+            "dmn_step_closed_loop_var": tk.BooleanVar(value=bool(app.config.get("dmn_step_closed_loop", False))),
+            "dmn_skip_unchanged_var": tk.BooleanVar(value=bool(app.config.get("dmn_skip_unchanged", True))),
+            "dmn_save_tools_var": tk.BooleanVar(value=bool(app.config.get("dmn_save_tool_traces", False))),
+            "dmn_save_reason_var": tk.BooleanVar(value=bool(app.config.get("dmn_save_reasoning_traces", False))),
             "sc_val": tk.IntVar(value=getattr(app, 'sub_chunk_size', 8)),
             "scroll_lock_var": tk.BooleanVar(value=app.config.get("scroll_lock_enabled", False)),
             "status_mode_var": tk.StringVar(value=app.config.get("status_bar_mode", "hybrid")),
@@ -577,6 +584,8 @@ def open_settings_window(app, is_generating=None):
             "qs_headroom_var": tk.BooleanVar(value=("headroom" in app.config.get("quick_settings_items", ["reasoning_strength", "response_length", "kv_cache", "headroom"]))),
             "qs_history_var": tk.BooleanVar(value=("history_mode" in app.config.get("quick_settings_items", ["reasoning_strength", "response_length", "kv_cache", "headroom"]))),
             "qs_media_var": tk.BooleanVar(value=("media_gen_mode" in app.config.get("quick_settings_items", ["reasoning_strength", "response_length", "kv_cache", "headroom"]))),
+            "qs_tool_guard_var": tk.BooleanVar(value=("tool_output_guard" in app.config.get("quick_settings_items", ["reasoning_strength", "response_length", "kv_cache", "headroom"]))),
+            "qs_autonomy_research_var": tk.BooleanVar(value=("autonomy_research" in app.config.get("quick_settings_items", ["reasoning_strength", "response_length", "kv_cache", "headroom"]))),
             "media_gen_mode_var": tk.StringVar(value=app.config.get("media_gen_mode", "off")),
             "media_gen_backend_var": tk.StringVar(value=app.config.get("media_gen_backend", "sd_cpp")),
             "media_gen_res_var": tk.StringVar(value=app.config.get("media_gen_resolution", "768x768")),
@@ -587,6 +596,11 @@ def open_settings_window(app, is_generating=None):
         }
         vars_dict["budget_recovery_var"] = vars_dict["overfill_behavior_var"]
         vars_dict["turbovec_mode_var"] = vars_dict["history_mode_var"]
+        try:
+            from System.autonomy_ui_wiring import init_autonomy_settings_vars
+            init_autonomy_settings_vars(app, vars_dict)
+        except Exception as _aut_init_err:
+            print(f"[SETTINGS] Autonomy vars skipped: {_aut_init_err}")
         try:
             from System.serenity_p2p_ui_wiring import init_p2p_settings_vars
             init_p2p_settings_vars(app, vars_dict)
@@ -870,6 +884,8 @@ def open_settings_window(app, is_generating=None):
                 ("qs_headroom_var", "headroom"),
                 ("qs_history_var", "history_mode"),
                 ("qs_media_var", "media_gen_mode"),
+                ("qs_tool_guard_var", "tool_output_guard"),
+                ("qs_autonomy_research_var", "autonomy_research"),
             ]
             if any(k in vars_dict for k, _ in qs_map):
                 selected_qs = [item_id for k, item_id in qs_map if k in vars_dict and bool(vars_dict[k].get())]
@@ -935,10 +951,41 @@ def open_settings_window(app, is_generating=None):
             app.config["reasoning_strength"] = vars_dict["reasoning_var"].get()
             app.config["muse_reasoning_strength"] = vars_dict["reasoning_var"].get()
             app.config["response_length"] = vars_dict["resp_len_var"].get()
-            app.config["dmn_enabled"] = vars_dict["dmn_enabled_var"].get()
+            if "dmn_mode_var" in vars_dict:
+                _dm = str(vars_dict["dmn_mode_var"].get() or "dmn").strip().lower()
+                app.config["dmn_mode"] = _dm if _dm in ("off", "dmn", "research") else "dmn"
+                app.config["dmn_enabled"] = (app.config["dmn_mode"] != "off")
+            else:
+                app.config["dmn_enabled"] = vars_dict["dmn_enabled_var"].get()
+            if "dmn_depth_var" in vars_dict:
+                app.config["dmn_depth"] = str(vars_dict["dmn_depth_var"].get() or "standard").strip().lower()
+            if "dmn_consolidation_passes_var" in vars_dict:
+                try:
+                    app.config["dmn_consolidation_passes"] = max(1, min(4, int(vars_dict["dmn_consolidation_passes_var"].get())))
+                except Exception:
+                    pass
+            for _dk_var, _dk_cfg in [
+                ("dmn_step_workspace_peek_var", "dmn_step_workspace_peek"),
+                ("dmn_step_llm_distill_var", "dmn_step_llm_distill"),
+                ("dmn_step_consolidate_var", "dmn_step_consolidate"),
+                ("dmn_step_dream_harvest_var", "dmn_step_dream_harvest"),
+                ("dmn_step_closed_loop_var", "dmn_step_closed_loop"),
+                ("dmn_skip_unchanged_var", "dmn_skip_unchanged"),
+            ]:
+                if _dk_var in vars_dict:
+                    app.config[_dk_cfg] = bool(vars_dict[_dk_var].get())
+            try:
+                from System.autonomy_core import normalize_dmn_config
+                normalize_dmn_config(app.config)
+            except Exception:
+                pass
 
             dmn_val = vars_dict["dmn_ent"].get().strip() if "dmn_ent" in vars_dict else "05:00"
             app.config["dmn_timeout"] = dmn_val
+            if "dmn_save_tools_var" in vars_dict:
+                app.config["dmn_save_tool_traces"] = bool(vars_dict["dmn_save_tools_var"].get())
+            if "dmn_save_reason_var" in vars_dict:
+                app.config["dmn_save_reasoning_traces"] = bool(vars_dict["dmn_save_reason_var"].get())
 
             app.config["stt_device_index"] = dev_id_map.get(vars_dict["stt_dev_var"].get(), None)
             app.config["stt_language"] = vars_dict["stt_lang_var"].get()
@@ -1053,8 +1100,6 @@ def open_settings_window(app, is_generating=None):
 
             app.config["delegation_enabled"] = vars_dict["delegation_enabled_var"].get()
             app.config["cecilia_delegation_mode"] = vars_dict["cecilia_mode_var"].get()
-            if "delegation_arch_var" in vars_dict:
-                app.config["delegation_architecture"] = vars_dict["delegation_arch_var"].get()
             if "color_override_vars" in vars_dict:
                 app.config["color_overrides"] = {
                     k: v.get().strip() for k, v in vars_dict["color_override_vars"].items() if v.get().strip()
@@ -1065,10 +1110,7 @@ def open_settings_window(app, is_generating=None):
                     app.depth_slider.config(to=7)
                 elif app.active_persona_level <= 6:
                     app.depth_slider.config(to=6)
-            app.config["subagent_selection_mode"] = vars_dict["subagent_density_var"].get()
             app.config["delegation_model_mode"] = vars_dict["delegation_model_mode_var"].get()
-            # Part B: mode/preset/workflow keys persisted via the canonical path
-            # (delegation_handoff_target is dead — removed from UI and persistence).
             persist_delegation_settings(app, vars_dict)
             # --- Budget & Limits + Tool Exposure save (EnvM port, 2026-12-12) ---
             try:
@@ -1078,6 +1120,11 @@ def open_settings_window(app, is_generating=None):
                 pass
             if "allow_cecilia_override_var" in vars_dict:
                 app.config["allow_cecilia_prompt_override"] = bool(vars_dict["allow_cecilia_override_var"].get())
+            try:
+                from System.autonomy_ui_wiring import save_autonomy_settings_vars
+                save_autonomy_settings_vars(app, vars_dict)
+            except Exception as _aut_save_err:
+                print(f"[SETTINGS] Autonomy save skipped: {_aut_save_err}")
             try:
                 from System.serenity_p2p_ui_wiring import save_p2p_settings_vars
                 save_p2p_settings_vars(app, vars_dict)
@@ -1196,19 +1243,20 @@ def open_settings_window(app, is_generating=None):
                 if "allow_cecilia_override_var" in vars_dict:
                     app.config["allow_cecilia_prompt_override"] = bool(vars_dict["allow_cecilia_override_var"].get())
                 try:
+                    from System.autonomy_ui_wiring import save_autonomy_settings_vars
+                    save_autonomy_settings_vars(app, vars_dict)
+                except Exception:
+                    pass
+                try:
                     from System.serenity_p2p_ui_wiring import save_p2p_settings_vars
                     save_p2p_settings_vars(app, vars_dict)
                 except Exception:
                     pass
-                if "subagent_density_var" in vars_dict:
-                    app.config["subagent_selection_mode"] = vars_dict["subagent_density_var"].get()
                 if "cecilia_mode_var" in vars_dict:
                     app.config["cecilia_delegation_mode"] = vars_dict["cecilia_mode_var"].get()
-                if "delegation_arch_var" in vars_dict:
-                    app.config["delegation_architecture"] = vars_dict["delegation_arch_var"].get()
                 if "show_cecilia_slider_var" in vars_dict:
                     app.config["show_cecilia_slider"] = bool(vars_dict["show_cecilia_slider_var"].get())
-                if "chain_preset_var" in vars_dict or "delegation_mode_var" in vars_dict or "delegation_custom_workflow_var" in vars_dict:
+                if "delegation_routing_var" in vars_dict or "delegation_custom_workflow_var" in vars_dict:
                     persist_delegation_settings(app, vars_dict)
                 # --- Budget & Limits + Tool Exposure save (EnvM port, 2026-12-12) ---
                 # writeback=False: this runs on every trace-write/keystroke; echoing
@@ -1268,6 +1316,27 @@ def open_settings_window(app, is_generating=None):
                     app.config["show_terminal_drawer"] = bool(vars_dict["show_terminal_drawer_var"].get())
                     if hasattr(app, "apply_terminal_drawer_visibility"):
                         app.apply_terminal_drawer_visibility()
+                if "dmn_mode_var" in vars_dict:
+                    _dm_ls = str(vars_dict["dmn_mode_var"].get() or "dmn").strip().lower()
+                    app.config["dmn_mode"] = _dm_ls if _dm_ls in ("off", "dmn", "research") else "dmn"
+                    app.config["dmn_enabled"] = (app.config["dmn_mode"] != "off")
+                if "dmn_depth_var" in vars_dict:
+                    app.config["dmn_depth"] = str(vars_dict["dmn_depth_var"].get() or "standard").strip().lower()
+                if "dmn_consolidation_passes_var" in vars_dict:
+                    try:
+                        app.config["dmn_consolidation_passes"] = max(1, min(4, int(vars_dict["dmn_consolidation_passes_var"].get())))
+                    except Exception:
+                        pass
+                for _dk_var, _dk_cfg in [
+                    ("dmn_step_workspace_peek_var", "dmn_step_workspace_peek"),
+                    ("dmn_step_llm_distill_var", "dmn_step_llm_distill"),
+                    ("dmn_step_consolidate_var", "dmn_step_consolidate"),
+                    ("dmn_step_dream_harvest_var", "dmn_step_dream_harvest"),
+                    ("dmn_step_closed_loop_var", "dmn_step_closed_loop"),
+                    ("dmn_skip_unchanged_var", "dmn_skip_unchanged"),
+                ]:
+                    if _dk_var in vars_dict:
+                        app.config[_dk_cfg] = bool(vars_dict[_dk_var].get())
                 qs_map = [
                     ("qs_reasoning_var", "reasoning_strength"),
                     ("qs_length_var", "response_length"),
@@ -1275,10 +1344,17 @@ def open_settings_window(app, is_generating=None):
                     ("qs_headroom_var", "headroom"),
                     ("qs_history_var", "history_mode"),
                     ("qs_media_var", "media_gen_mode"),
+                    ("qs_tool_guard_var", "tool_output_guard"),
+                    ("qs_autonomy_research_var", "autonomy_research"),
                 ]
                 if any(k in vars_dict for k, _ in qs_map):
                     selected_qs = [item_id for k, item_id in qs_map if k in vars_dict and bool(vars_dict[k].get())]
                     app.config["quick_settings_items"] = selected_qs or ["reasoning_strength", "response_length", "kv_cache", "headroom"]
+                if hasattr(app, "_refresh_budget_bar"):
+                    try:
+                        app._refresh_budget_bar()
+                    except Exception:
+                        pass
                 if hasattr(app, "save_config"):
                     app.save_config()
             except Exception as sync_err:
@@ -1290,6 +1366,13 @@ def open_settings_window(app, is_generating=None):
                     _vv.trace_add("write", _live_sync_var)
                 except Exception:
                     pass
+            elif _vk in ("hud_budget_metric_vars", "tool_exposure_vars") and isinstance(_vv, dict):
+                for _sub_v in _vv.values():
+                    if hasattr(_sub_v, "trace_add"):
+                        try:
+                            _sub_v.trace_add("write", _live_sync_var)
+                        except Exception:
+                            pass
 
         # Top Action Buttons
         save_close_btn = tk.Button(btn_frame, text="Save & Close", command=lambda: _apply_settings(True),

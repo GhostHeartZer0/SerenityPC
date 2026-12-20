@@ -750,7 +750,7 @@ def build_agents_tab(parent, app, win, vars_dict):
     # Limits + Tool Exposure (no pack_propagate(False) vertical void or nested scrollbox).
     outer = tk.Frame(parent, bg=THEME["bg_color"])
     outer.grid_columnconfigure(0, weight=3, minsize=460)
-    outer.grid_columnconfigure(1, weight=1, minsize=250)
+    outer.grid_columnconfigure(1, weight=1, minsize=265)
     outer.grid_rowconfigure(0, weight=1)
     frame = tk.Frame(outer, bg=THEME["bg_color"], padx=10, pady=8)
     frame.grid(row=0, column=0, sticky="nsew")
@@ -777,19 +777,7 @@ def build_agents_tab(parent, app, win, vars_dict):
         rb.pack(anchor="w", pady=1)
         ToolTip(rb, f"Engine execution mode: {txt}.", app=app)
 
-    # 3. Subagent Density
-    lbl_d = tk.Label(frame, text="Subagent Density / Selection:", bg=THEME["bg_color"], fg=THEME["electric_blue"], font=app.fonts["ui_label"])
-    lbl_d.pack(anchor="w", pady=(4, 2))
-    ToolTip(lbl_d, "Control whether the orchestrator utilizes only the minimum required subagents or engages all desired agents.", app=app)
-    d_frame = tk.Frame(frame, bg=THEME["bg_color"])
-    d_frame.pack(anchor="w", pady=(0, 6))
-    for val, txt in [("minimal", "Uses minimum required subagents"), ("all", "Use as many subagents as you want")]:
-        rb = tk.Radiobutton(d_frame, text=txt, variable=vars_dict["subagent_density_var"], value=val,
-                            bg=THEME["bg_color"], fg=THEME["fg_color"], selectcolor=THEME["widget_bg_color"], font=app.fonts["ui_small"])
-        rb.pack(anchor="w", pady=1)
-        ToolTip(rb, f"Configure subagent density to: {txt}.", app=app)
-
-    # 4. Cecilia Mode
+    # 3. Cecilia Mode
     lbl_c = tk.Label(frame, text="Cecilia Mode (Lvl 7):", bg=THEME["bg_color"], fg=THEME["electric_blue"], font=app.fonts["ui_label"])
     lbl_c.pack(anchor="w", pady=(4, 2))
     ToolTip(lbl_c, "Choose between Shadow Wizard (full subagent orchestration), Divine Judgement (direct omniscience + Affect), or True Signal (zero-bloat Cecilia bypass).", app=app)
@@ -805,21 +793,6 @@ def build_agents_tab(parent, app, win, vars_dict):
         rb.pack(anchor="w", pady=1)
         ToolTip(rb, f"Set Cecilia operating mode to: {txt}.", app=app)
 
-    # 4b. Delegation Architecture
-    deleg_arch_var = vars_dict.setdefault("delegation_arch_var", tk.StringVar(value=str(getattr(app, "config", {}).get("delegation_architecture", "tool_driven")).lower()))
-    lbl_arch = tk.Label(frame, text="Delegation Architecture (Lvls 6 & 7):", bg=THEME["bg_color"], fg=THEME["electric_blue"], font=app.fonts["ui_label"])
-    lbl_arch.pack(anchor="w", pady=(4, 2))
-    arch_frame = tk.Frame(frame, bg=THEME["bg_color"])
-    arch_frame.pack(anchor="w", pady=(0, 6))
-    for val, txt in [
-        ("tool_driven", "Tool-Driven (Orchestrator Prefills First — Recommended)"),
-        ("auto_pipeline", "Auto-Pipeline (Pre-Inference Utility DAG)"),
-    ]:
-        rb = tk.Radiobutton(arch_frame, text=txt, variable=deleg_arch_var, value=val,
-                            bg=THEME["bg_color"], fg=THEME["fg_color"], selectcolor=THEME["widget_bg_color"], font=app.fonts["ui_small"])
-        rb.pack(anchor="w", pady=1)
-        ToolTip(rb, f"Set delegation architecture to: {txt}.", app=app)
-
     show_cecilia_var = vars_dict.setdefault("show_cecilia_slider_var", tk.BooleanVar(value=bool(getattr(app, "config", {}).get("show_cecilia_slider", False))))
     cb_show_cecilia = tk.Checkbutton(frame, text="Always Show Cecilia on Persona Slider (Lvl 7)",
                                      variable=show_cecilia_var, bg=THEME["bg_color"],
@@ -828,59 +801,53 @@ def build_agents_tab(parent, app, win, vars_dict):
     cb_show_cecilia.pack(anchor="w", pady=(4, 6))
     ToolTip(cb_show_cecilia, "Keep Cecilia (Level 7) visible and selectable on the main window persona slider without needing secret clicks.", app=app)
 
-    # 5. Delegation Mode (Part B refactor — canonical KEYS stored, labels displayed;
-    #    replaces the dead display-string chain preset + handoff target rows).
+    # 4. Subagent Routing: Orchestrator Chooses (0 or many freely) vs Custom Setup
     try:
         from serenity_resources import (
-            DELEGATION_MODES, DELEGATION_MODE_LABELS, DELEGATION_CHAIN_PRESET_LABELS,
-            DELEGATION_MODE_LABEL_TO_KEY,
-            delegation_mode_label, delegation_preset_label, get_custom_workflow_steps,
+            DELEGATION_ROUTING_MODES, DEFAULT_CUSTOM_WORKFLOWS,
+            resolve_delegation_routing_key, get_custom_workflow_steps,
         )
     except Exception:
-        DELEGATION_MODES = {}
-        DELEGATION_MODE_LABELS = {"chain": "Subagent Chain (ordered preset DAG)"}
-        DELEGATION_CHAIN_PRESET_LABELS = {"standard": "standard"}
-        DELEGATION_MODE_LABEL_TO_KEY = {"Subagent Chain (ordered preset DAG)": "chain"}
-        delegation_mode_label = lambda k: "Subagent Chain (ordered preset DAG)"
-        delegation_preset_label = lambda k: str(k or "standard")
+        DELEGATION_ROUTING_MODES = {
+            "orchestrator": "Orchestrator Chooses (0 or many subagents freely)",
+            "custom": "Custom Setup (user-defined step list)",
+        }
+        DEFAULT_CUSTOM_WORKFLOWS = {"verify_adjust_implement": []}
+        resolve_delegation_routing_key = lambda r="", m="", a="": "custom" if str(r or m).strip().lower() == "custom" else "orchestrator"
         get_custom_workflow_steps = lambda k, o=None: []
     _deleg_cfg = getattr(app, "config", {}) if isinstance(getattr(app, "config", {}), dict) else {}
 
-    lbl_dmode = tk.Label(frame, text="Delegation Mode (Lvls 6 & 7):", bg=THEME["bg_color"], fg=THEME["electric_blue"], font=app.fonts["ui_label"])
-    lbl_dmode.pack(anchor="w", pady=(4, 2))
-    ToolTip(lbl_dmode, "Direct Strike: ONE specialist resolves, then you deliver. Subagent Chain: ordered preset DAG. Custom Workflow: your own editable step plan.", app=app)
-    deleg_mode_var = vars_dict.setdefault("delegation_mode_var", tk.StringVar(value=delegation_mode_label(_deleg_cfg.get("delegation_mode", "chain"))))
-    dmode_combo = ttk.Combobox(frame, textvariable=deleg_mode_var,
-                               values=list(DELEGATION_MODE_LABELS.values()) or ["Subagent Chain (ordered preset DAG)"],
-                               state="readonly", width=40)
-    dmode_combo.pack(anchor="w", fill=tk.X, pady=(0, 6))
-    ToolTip(dmode_combo, "Select how Lvl 6/7 delegation plans its steps. Both drivers (tool-driven + auto-pipeline) honor this plan.", app=app)
+    _init_routing = resolve_delegation_routing_key(
+        _deleg_cfg.get("delegation_routing", ""),
+        _deleg_cfg.get("delegation_mode", ""),
+        _deleg_cfg.get("delegation_architecture", ""),
+    )
+    routing_var = vars_dict.setdefault("delegation_routing_var", tk.StringVar(value=_init_routing))
+    lbl_route = tk.Label(frame, text="Subagent Routing (Lvls 6 & 7):", bg=THEME["bg_color"], fg=THEME["electric_blue"], font=app.fonts["ui_label"])
+    lbl_route.pack(anchor="w", pady=(4, 2))
+    ToolTip(lbl_route, "Orchestrator Chooses: Lvl 6/7 freely calls 0 or many subagents on demand. Custom Setup: follow your editable step plan.", app=app)
+    route_frame = tk.Frame(frame, bg=THEME["bg_color"])
+    route_frame.pack(anchor="w", pady=(0, 6))
+    for val, txt in DELEGATION_ROUTING_MODES.items():
+        rb = tk.Radiobutton(route_frame, text=txt, variable=routing_var, value=val,
+                            bg=THEME["bg_color"], fg=THEME["fg_color"], selectcolor=THEME["widget_bg_color"], font=app.fonts["ui_small"])
+        rb.pack(anchor="w", pady=1)
 
-    # 5a. Chain preset picker (meaningful in Chain mode)
-    lbl_chain = tk.Label(frame, text="Chain Preset:", bg=THEME["bg_color"], fg=THEME["electric_blue"], font=app.fonts["ui_label"])
-    lbl_chain.pack(anchor="w", pady=(0, 2))
-    ToolTip(lbl_chain, "Ordered subagent pipeline for Chain mode.", app=app)
-    chain_preset_var = vars_dict.setdefault("chain_preset_var", tk.StringVar(value=delegation_preset_label(_deleg_cfg.get("delegation_chain_preset", "standard"))))
-    chain_combo = ttk.Combobox(frame, textvariable=chain_preset_var,
-                               values=list(DELEGATION_CHAIN_PRESET_LABELS.values()) or ["standard"],
-                               state="readonly", width=40)
-    chain_combo.pack(anchor="w", fill=tk.X, pady=(0, 6))
-    ToolTip(chain_combo, "standard / audit_pair / deep_proof / dynamic (dispatch engine decides per query).", app=app)
-
-    # 5b. Custom Workflow picker + step-list editor (meaningful in Custom mode)
-    lbl_wf = tk.Label(frame, text="Custom Workflow:", bg=THEME["bg_color"], fg=THEME["electric_blue"], font=app.fonts["ui_label"])
-    ToolTip(lbl_wf, "Editable step plan for Custom Workflow mode. 'orchestrator' steps run in-stream (no model swap); numeric Lvl steps dispatch subagents.", app=app)
-    _wf_seed = list(((DELEGATION_MODES.get("custom") or {}).get("seed_workflows") or {}).keys()) or ["verify_adjust_implement"]
+    # 4a. Custom Setup picker + step-list editor (shown only in Custom Setup mode)
+    lbl_wf = tk.Label(frame, text="Custom Setup Workflow:", bg=THEME["bg_color"], fg=THEME["electric_blue"], font=app.fonts["ui_label"])
+    ToolTip(lbl_wf, "Editable step plan for Custom Setup. 'orchestrator' steps run in-stream; numeric Lvl steps dispatch subagents.", app=app)
+    _wf_seed = list(DEFAULT_CUSTOM_WORKFLOWS.keys()) or ["verify_adjust_implement"]
     _wf_overlay_raw = _deleg_cfg.get("delegation_custom_workflows")
     _wf_overlay = [str(k) for k in _wf_overlay_raw.keys()] if isinstance(_wf_overlay_raw, dict) else []
     wf_var = vars_dict.setdefault("delegation_custom_workflow_var", tk.StringVar(value=str(_deleg_cfg.get("delegation_custom_workflow", "") or "verify_adjust_implement")))
-    wf_combo = ttk.Combobox(frame, textvariable=wf_var,
+    wf_hdr = tk.Frame(frame, bg=THEME["bg_color"])
+    wf_combo = ttk.Combobox(wf_hdr, textvariable=wf_var,
                             values=sorted(set(_wf_seed + _wf_overlay)) or _wf_seed,
-                            state="readonly", width=40)
+                            state="readonly", width=28)
+    wf_combo.pack(side="left", fill=tk.X, expand=True)
     ToolTip(wf_combo, "Select the custom workflow to edit. Edits persist to delegation_custom_workflows[key].", app=app)
 
     wf_editor = tk.Frame(frame, bg=THEME["bg_color"])
-    wf_editor.pack(anchor="w", fill=tk.X, pady=(0, 8))
     _rows: list = []
     _cur_wf_key = {"key": ""}
 
@@ -965,6 +932,38 @@ def build_agents_tab(parent, app, win, vars_dict):
         _make_row({"lvl": "orchestrator", "role": "", "brief": ""})
         _wf_steps_from_rows()
 
+    def _new_wf():
+        try:
+            from tkinter import simpledialog
+            name = simpledialog.askstring("New Custom Workflow", "Workflow key (e.g. research_and_build):", parent=win)
+        except Exception:
+            name = None
+        clean = str(name or "").strip().replace(" ", "_")
+        if not clean:
+            return
+        wfs = _deleg_cfg.setdefault("delegation_custom_workflows", {})
+        if clean not in wfs:
+            wfs[clean] = [{"lvl": "orchestrator", "role": "orchestrate", "brief": "Frame and execute."}]
+        vals = sorted(set(list(wf_combo.cget("values")) + [clean]))
+        wf_combo.config(values=vals)
+        _cur_wf_key["key"] = ""
+        wf_var.set(clean)
+
+    def _del_wf():
+        key = str(wf_var.get() or "").strip()
+        if not key or key == "verify_adjust_implement":
+            return
+        wfs = _deleg_cfg.get("delegation_custom_workflows")
+        if isinstance(wfs, dict):
+            wfs.pop(key, None)
+        vals = [v for v in wf_combo.cget("values") if v != key] or ["verify_adjust_implement"]
+        wf_combo.config(values=vals)
+        _cur_wf_key["key"] = ""
+        wf_var.set(vals[0])
+
+    tk.Button(wf_hdr, text="+ New", command=_new_wf, font=app.fonts["ui_small"]).pack(side="left", padx=(4, 2))
+    tk.Button(wf_hdr, text="Del", command=_del_wf, font=app.fonts["ui_small"]).pack(side="left")
+
     def _load_wf(*_a):
         key = str(wf_var.get() or "").strip() or "verify_adjust_implement"
         if _cur_wf_key["key"] == key and "custom_workflow_steps" in vars_dict:
@@ -985,32 +984,73 @@ def build_agents_tab(parent, app, win, vars_dict):
         pass
     _load_wf()
 
-    # Contextual enable/disable: preset picker only in Chain mode; workflow
-    # picker/editor only in Custom mode.
-    def _on_mode_change(*_a):
+    def _on_routing_change(*_a):
         try:
-            _mkey = DELEGATION_MODE_LABEL_TO_KEY.get(str(deleg_mode_var.get()), "chain")
+            _rkey = str(routing_var.get() or "orchestrator").strip().lower()
         except Exception:
-            _mkey = "chain"
+            _rkey = "orchestrator"
         try:
-            chain_combo.config(state="readonly" if _mkey == "chain" else "disabled")
-            wf_combo.config(state="readonly" if _mkey == "custom" else "disabled")
-            if _mkey == "custom":
+            wf_combo.config(state="readonly" if _rkey == "custom" else "disabled")
+            if _rkey == "custom":
                 lbl_wf.pack(anchor="w", pady=(0, 2))
-                wf_combo.pack(anchor="w", fill=tk.X, pady=(0, 4))
+                wf_hdr.pack(anchor="w", fill=tk.X, pady=(0, 4))
                 wf_editor.pack(anchor="w", fill=tk.X, pady=(0, 8))
             else:
                 lbl_wf.pack_forget()
-                wf_combo.pack_forget()
+                wf_hdr.pack_forget()
                 wf_editor.pack_forget()
         except Exception:
             pass
 
     try:
-        deleg_mode_var.trace_add("write", _on_mode_change)
+        routing_var.trace_add("write", _on_routing_change)
     except Exception:
         pass
-    _on_mode_change()
+    _on_routing_change()
+
+    # 6. Escalation Gates (Part E: Subagent Lvls 1-5 + separate Lvl 7 Cecilia)
+    _sub_g_init = str(_deleg_cfg.get("subagent_escalation_gate", "off") or "off").strip().lower()
+    if _sub_g_init == "open":
+        _sub_g_init = "on"
+    sub_gate_var = vars_dict.setdefault("subagent_escalation_gate_var", tk.StringVar(value=_sub_g_init))
+    lbl_sgate = tk.Label(frame, text="Subagent Escalation Gate (Lvls 1-5):", bg=THEME["bg_color"], fg=THEME["electric_blue"], font=app.fonts["ui_label"])
+    lbl_sgate.pack(anchor="w", pady=(4, 2))
+    sgate_f = tk.Frame(frame, bg=THEME["bg_color"])
+    sgate_f.pack(anchor="w", pady=(0, 6))
+    sgate_rbs = []
+    for sg_val, sg_lbl in [("off", "Off"), ("popup", "Allow / Deny Popup"), ("on", "On (Auto)")]:
+        rb = tk.Radiobutton(
+            sgate_f, text=sg_lbl, variable=sub_gate_var, value=sg_val,
+            indicatoron=False, bg=THEME["widget_bg_color"], fg=THEME["fg_color"],
+            selectcolor=THEME["electric_blue"], activebackground=THEME["electric_blue"],
+            activeforeground="#000000", font=app.fonts["ui_small"], padx=8,
+        )
+        rb.pack(side="left", padx=2)
+        sgate_rbs.append((rb, sg_val))
+    bind_radio_contrast(sub_gate_var, sgate_rbs)
+
+    _cec_g_init = str(_deleg_cfg.get("cecilia_escalation_gate", "one_way_mirror") or "one_way_mirror").strip().lower()
+    cec_gate_var = vars_dict.setdefault("cecilia_escalation_gate_var", tk.StringVar(value=_cec_g_init))
+    lbl_cgate = tk.Label(frame, text="Cecilia Escalation Gate (Lvl 7):", bg=THEME["bg_color"], fg=THEME["electric_blue"], font=app.fonts["ui_label"])
+    lbl_cgate.pack(anchor="w", pady=(2, 2))
+    cgate_f = tk.Frame(frame, bg=THEME["bg_color"])
+    cgate_f.pack(anchor="w", pady=(0, 6))
+    cgate_rbs = []
+    for cg_val, cg_lbl in [
+        ("one_way_mirror", "One-way mirror (Off)"),
+        ("prime_portal", "Prime portal"),
+        ("popup", "Confirm Popup"),
+        ("open_gate", "Open Gate (On)"),
+    ]:
+        rb = tk.Radiobutton(
+            cgate_f, text=cg_lbl, variable=cec_gate_var, value=cg_val,
+            indicatoron=False, bg=THEME["widget_bg_color"], fg=THEME["fg_color"],
+            selectcolor=THEME["electric_blue"], activebackground=THEME["electric_blue"],
+            activeforeground="#000000", font=app.fonts["ui_small"], padx=8,
+        )
+        rb.pack(side="left", padx=2)
+        cgate_rbs.append((rb, cg_val))
+    bind_radio_contrast(cec_gate_var, cgate_rbs)
 
     # --- Section: Deep Cook & Formatting Pipeline ---
     lbl_dc_head = tk.Label(frame, text="Deep Cook & Formatting Pipeline:", bg=THEME["bg_color"], fg=THEME["electric_blue"], font=app.fonts["bold"])
@@ -1135,6 +1175,12 @@ def build_agents_tab(parent, app, win, vars_dict):
         print(f"[SETTINGS] System Prompt Editor hook notice: {_spe_err}")
 
     try:
+        from System.autonomy_ui_wiring import inject_agents_tab_autonomy_controls
+        inject_agents_tab_autonomy_controls(frame, app, win, vars_dict, bind_radio_contrast_fn=bind_radio_contrast)
+    except Exception as _aut_err:
+        print(f"[SETTINGS] Autonomy wiring skipped: {_aut_err}")
+
+    try:
         from System.serenity_p2p_ui_wiring import inject_agents_tab_p2p_controls
         inject_agents_tab_p2p_controls(frame, app, win, vars_dict, bind_radio_contrast_fn=bind_radio_contrast)
     except Exception as _p2p_err:
@@ -1200,21 +1246,72 @@ def build_agents_tab(parent, app, win, vars_dict):
         ent.bind("<FocusOut>", _budget_commit)
         ent.bind("<Return>", _budget_commit)
 
-    # HUD metric selector (pick 2-3 live metrics for the compact right-panel readout)
-    hud_row = tk.Frame(right_col, bg=THEME["bg_color"])
-    hud_row.pack(anchor="w", pady=(4, 2))
-    tk.Label(hud_row, text="HUD Readout (pick 2-3):", bg=THEME["bg_color"], fg=THEME["fg_color"], font=app.fonts["ui_small"]).pack(side=tk.LEFT)
+    # Tool Output Guard (60/40 head+tail + temp-file spill)
+    try:
+        from System.budget_limits import load_tool_output_guard as _load_tog
+        _tog0 = _load_tog(cfg0)
+    except Exception:
+        _tog0 = {"enabled": True, "max_chars_per_call": 12000, "spill_to_temp_file": True}
+
+    tg_row = tk.Frame(right_col, bg=THEME["bg_color"])
+    tg_row.pack(anchor="w", pady=1)
+    tk.Label(tg_row, text="Guard Cap (chars):", bg=THEME["bg_color"], fg=THEME["fg_color"], font=app.fonts["ui_small"], width=18, anchor="w").pack(side=tk.LEFT)
+    tg_max_var = vars_dict.setdefault("tool_guard_max_chars_var", tk.StringVar(value=str(_tog0.get("max_chars_per_call", 12000))))
+    tg_ent = tk.Entry(tg_row, textvariable=tg_max_var, width=10, bg=THEME["widget_bg_color"], fg=THEME["fg_color"], insertbackground=THEME["fg_color"], font=app.fonts["ui_small"])
+    tg_ent.pack(side=tk.LEFT)
+    ToolTip(tg_ent, "Max chars per tool call before 60/40 head+tail truncation (read_file gets 2x, list_directory <= 10,000).", app=app)
+
+    def _guard_commit(_e=None):
+        try:
+            from System.budget_limits import save_budget_vars as _sbv
+            _sbv(app, vars_dict, writeback=True)
+        except Exception:
+            pass
+        try:
+            if hasattr(app, "save_config"):
+                app.save_config()
+        except Exception:
+            pass
+
+    tg_ent.bind("<FocusOut>", _guard_commit)
+    tg_ent.bind("<Return>", _guard_commit)
+
+    tg_chk_row = tk.Frame(right_col, bg=THEME["bg_color"])
+    tg_chk_row.pack(anchor="w", pady=1)
+    tg_en_var = vars_dict.setdefault("tool_guard_enabled_var", tk.BooleanVar(value=bool(_tog0.get("enabled", True))))
+    tg_spill_var = vars_dict.setdefault("tool_guard_spill_var", tk.BooleanVar(value=bool(_tog0.get("spill_to_temp_file", True))))
+    tg_en_cb = tk.Checkbutton(
+        tg_chk_row, text="Output Guard", variable=tg_en_var, command=_guard_commit,
+        bg=THEME["bg_color"], fg=THEME["fg_color"], selectcolor=THEME["widget_bg_color"],
+        activebackground=THEME["bg_color"], activeforeground=THEME["fg_color"], font=app.fonts["ui_small"],
+    )
+    tg_en_cb.pack(side=tk.LEFT, padx=(0, 6))
+    ToolTip(tg_en_cb, "Clamp oversized tool outputs (60/40 head+tail) before [CTX AUTO-SCALE] calculates needed tokens.", app=app)
+    tg_spill_cb = tk.Checkbutton(
+        tg_chk_row, text="Spill to Temp", variable=tg_spill_var, command=_guard_commit,
+        bg=THEME["bg_color"], fg=THEME["fg_color"], selectcolor=THEME["widget_bg_color"],
+        activebackground=THEME["bg_color"], activeforeground=THEME["fg_color"], font=app.fonts["ui_small"],
+    )
+    tg_spill_cb.pack(side=tk.LEFT)
+    ToolTip(tg_spill_cb, "Write full raw output to a temp file when truncated so targeted searches can inspect it.", app=app)
+
+    # HUD metric selector (2 lines so checkboxes never clip off right edge)
+    hud_box = tk.Frame(right_col, bg=THEME["bg_color"])
+    hud_box.pack(anchor="w", fill=tk.X, pady=(4, 2))
+    tk.Label(hud_box, text="HUD Readout (pick 2-3):", bg=THEME["bg_color"], fg=THEME["fg_color"], font=app.fonts["ui_small"]).pack(anchor="w")
+    hud_checks = tk.Frame(hud_box, bg=THEME["bg_color"])
+    hud_checks.pack(anchor="w", pady=(2, 0))
     cur_hud = cfg0.get("hud_budget_metrics") or ["session_tok", "ctx_budget", "step_tok"]
     hud_vars = vars_dict.setdefault("hud_budget_metric_vars", {})
     for m_key, m_lbl in (("prefill_pct", "Prefill%"), ("session_tok", "Session"), ("step_tok", "Step"), ("ctx_budget", "Ctx")):
         mv = hud_vars.setdefault(m_key, tk.BooleanVar(value=(m_key in cur_hud)))
         cb = tk.Checkbutton(
-            hud_row, text=m_lbl, variable=mv,
+            hud_checks, text=m_lbl, variable=mv,
             bg=THEME["bg_color"], fg=THEME["fg_color"], selectcolor=THEME["widget_bg_color"],
             activebackground=THEME["bg_color"], activeforeground=THEME["fg_color"],
             font=app.fonts["ui_small"],
         )
-        cb.pack(side=tk.LEFT, padx=(4, 0))
+        cb.pack(side=tk.LEFT, padx=(0, 3))
 
     # 2) Live Token/Context readout relocated to main right panel (below GPU/CPU stats)
     tk.Label(
@@ -1242,24 +1339,50 @@ def build_agents_tab(parent, app, win, vars_dict):
     tools_box.pack(anchor="w", pady=(0, 4), fill=tk.X)
 
     for name in tool_names:
-        is_sd = name in _SD_TOOLS
+        if name in _SD_TOOLS:
+            continue
         var = tool_vars.setdefault(name, tk.BooleanVar(value=(name not in disabled0)))
         cb = tk.Checkbutton(tools_box, text=name, variable=var, bg=THEME["bg_color"],
-                            fg=THEME["electric_blue"] if is_sd else THEME["fg_color"],
+                            fg=THEME["fg_color"],
                             selectcolor=THEME["widget_bg_color"], font=app.fonts["ui_small"], anchor="w")
         cb.pack(anchor="w")
-        tip = f"Toggle exposure of '{name}' to the orchestrator."
-        if is_sd:
-            tip += " SerenityDev MCP tool — also governed by the SerenityDev Exposure toggle below."
-        ToolTip(cb, tip, app=app)
+        ToolTip(cb, f"Toggle exposure of '{name}' to the orchestrator.", app=app)
 
-    # 4) SerenityDev exposure toggle
+    # 4) SerenityDev exposure toggle (master + nested child checkboxes)
     sd_var = vars_dict.setdefault("serenitydev_exposed_var", tk.BooleanVar(value=bool(cfg0.get("serenitydev_exposed", True))))
     cb_sd = tk.Checkbutton(right_col, text="SerenityDev Exposure (MCP tools)", variable=sd_var,
                            bg=THEME["bg_color"], fg=THEME["electric_blue"], selectcolor=THEME["widget_bg_color"],
                            font=app.fonts["ui_label"], anchor="w")
-    cb_sd.pack(anchor="w", pady=(4, 2))
-    ToolTip(cb_sd, "Expose delegate_to_serenitydev / control_serenitydev to the orchestrator. Unhide when you want the coding agent reachable; hide to shrink the tool surface (underused atm).", app=app)
+    cb_sd.pack(anchor="w", pady=(4, 1))
+    ToolTip(cb_sd, "Master switch for SerenityDev MCP tools below (delegate_to_serenitydev & control_serenitydev).", app=app)
+
+    sd_child_box = tk.Frame(right_col, bg=THEME["bg_color"])
+    sd_child_box.pack(anchor="w", padx=(16, 0), pady=(0, 4), fill=tk.X)
+    sd_child_cbs = []
+    for sd_name in [n for n in tool_names if n in _SD_TOOLS]:
+        s_var = tool_vars.setdefault(sd_name, tk.BooleanVar(value=(sd_name not in disabled0)))
+        s_cb = tk.Checkbutton(
+            sd_child_box, text=sd_name, variable=s_var,
+            bg=THEME["bg_color"], fg=THEME["electric_blue"],
+            selectcolor=THEME["widget_bg_color"], font=app.fonts["ui_small"], anchor="w",
+        )
+        s_cb.pack(anchor="w")
+        ToolTip(s_cb, f"Per-tool exposure for '{sd_name}' (active when SerenityDev Exposure is enabled).", app=app)
+        sd_child_cbs.append(s_cb)
+
+    def _sync_sd_children(*_a):
+        st = "normal" if bool(sd_var.get()) else "disabled"
+        for c_w in sd_child_cbs:
+            try:
+                c_w.config(state=st)
+            except Exception:
+                pass
+
+    try:
+        sd_var.trace_add("write", _sync_sd_children)
+    except Exception:
+        pass
+    _sync_sd_children()
 
     return outer
 
@@ -1284,6 +1407,12 @@ def build_additional_tab(parent, app, win, vars_dict):
     tog_grid.grid_columnconfigure(0, weight=1)
     tog_grid.grid_columnconfigure(1, weight=1)
 
+    try:
+        from System.autonomy_core import normalize_dmn_config, apply_dmn_depth_preset, DMN_DEPTH_PRESETS
+    except ImportError:
+        from autonomy_core import normalize_dmn_config, apply_dmn_depth_preset, DMN_DEPTH_PRESETS
+
+    _dmn_cfg = normalize_dmn_config(dict(getattr(app, "config", {}) or {}))
     defaults = {
         "offline_mode_var": tk.BooleanVar(value=app.config.get("offline_mode", False)),
         "true_autonomy_var": tk.BooleanVar(
@@ -1309,7 +1438,18 @@ def build_additional_tab(parent, app, win, vars_dict):
         "stt_dev_var": tk.StringVar(value="Default Input Device"),
         "stt_lang_var": tk.StringVar(value=app.config.get("stt_language", "en-US")),
         "multimedia_handling_var": tk.StringVar(value="auto"),
-        "dmn_enabled_var": tk.BooleanVar(value=app.config.get("dmn_enabled", True)),
+        "dmn_enabled_var": tk.BooleanVar(value=bool(_dmn_cfg.get("dmn_enabled", True))),
+        "dmn_mode_var": tk.StringVar(value=str(_dmn_cfg.get("dmn_mode", "dmn"))),
+        "dmn_depth_var": tk.StringVar(value=str(_dmn_cfg.get("dmn_depth", "standard"))),
+        "dmn_consolidation_passes_var": tk.StringVar(value=str(_dmn_cfg.get("dmn_consolidation_passes", 2))),
+        "dmn_step_workspace_peek_var": tk.BooleanVar(value=bool(_dmn_cfg.get("dmn_step_workspace_peek", True))),
+        "dmn_step_llm_distill_var": tk.BooleanVar(value=bool(_dmn_cfg.get("dmn_step_llm_distill", True))),
+        "dmn_step_consolidate_var": tk.BooleanVar(value=bool(_dmn_cfg.get("dmn_step_consolidate", True))),
+        "dmn_step_dream_harvest_var": tk.BooleanVar(value=bool(_dmn_cfg.get("dmn_step_dream_harvest", False))),
+        "dmn_step_closed_loop_var": tk.BooleanVar(value=bool(_dmn_cfg.get("dmn_step_closed_loop", False))),
+        "dmn_skip_unchanged_var": tk.BooleanVar(value=bool(_dmn_cfg.get("dmn_skip_unchanged", True))),
+        "dmn_save_tools_var": tk.BooleanVar(value=bool(app.config.get("dmn_save_tool_traces", False))),
+        "dmn_save_reason_var": tk.BooleanVar(value=bool(app.config.get("dmn_save_reasoning_traces", False))),
         "sc_val": tk.IntVar(value=8),
         "status_mode_var": tk.StringVar(value=app.config.get("status_bar_mode", "hybrid")),
         "anim_style_var": tk.StringVar(value=app.config.get("status_bar_anim_style", "spinner")),
@@ -1463,11 +1603,19 @@ def build_additional_tab(parent, app, win, vars_dict):
     ToolTip(lbl_resp, "Configurable target response length (natural uses proportional conversational pacing).", app=app)
     resp_f = tk.Frame(frame, bg=THEME["bg_color"])
     resp_f.pack(anchor="w", pady=(0, 6))
+    _resp_tips = {
+        "natural": "Proportional conversational pacing without forced word-count caps.",
+        "mini": "Ultra-brief 1-2 sentence replies.",
+        "short": "Concise summary replies (~1 short paragraph).",
+        "medium": "Balanced detail (~2-4 paragraphs).",
+        "long": "Thorough, multi-section explanations.",
+        "matched": "Mirrors the length and depth of your prompt.",
+    }
     for opt in ["natural", "mini", "short", "medium", "long", "matched"]:
         rb = tk.Radiobutton(resp_f, text=opt.capitalize(), variable=vars_dict["resp_len_var"], value=opt,
                             bg=THEME["bg_color"], fg=THEME["fg_color"], selectcolor=THEME["widget_bg_color"], font=app.fonts["ui_small"])
         rb.pack(side=tk.LEFT, padx=3)
-        ToolTip(rb, f"Set target response length to {opt}.", app=app)
+        ToolTip(rb, _resp_tips[opt], app=app)
 
     # --- Section 2: Hardware & Media ---
     lbl_hw = tk.Label(frame, text="Hardware, Multimedia & Projector:", bg=THEME["bg_color"], fg=THEME["electric_blue"], font=app.fonts["bold"])
@@ -1480,11 +1628,16 @@ def build_additional_tab(parent, app, win, vars_dict):
     r_med = tk.Frame(hw_f, bg=THEME["bg_color"])
     r_med.pack(fill=tk.X, pady=2)
     tk.Label(r_med, text="Rich Media Rendering:", bg=THEME["bg_color"], fg=THEME["fg_color"], font=app.fonts["ui_label"]).pack(side=tk.LEFT, padx=(0, 6))
+    _media_tips = {
+        0: "Disable rich media previews; show raw text/links only.",
+        1: "Render images and diagrams inline inside the chat stream.",
+        2: "Open generated images, GIFs, and video in the HUD popup viewer.",
+    }
     for v, t in [(0, "None"), (1, "Inline"), (2, "Popup")]:
         rb = tk.Radiobutton(r_med, text=t, variable=vars_dict["media_var"], value=v,
                             bg=THEME["bg_color"], fg=THEME["fg_color"], selectcolor=THEME["widget_bg_color"], font=app.fonts["ui_small"])
         rb.pack(side=tk.LEFT, padx=4)
-        ToolTip(rb, f"Set media rendering mode to {t}.", app=app)
+        ToolTip(rb, _media_tips[v], app=app)
 
     # STT Mic & Language
     r_stt = tk.Frame(hw_f, bg=THEME["bg_color"])
@@ -1503,37 +1656,29 @@ def build_additional_tab(parent, app, win, vars_dict):
     r_mm = tk.Frame(hw_f, bg=THEME["bg_color"])
     r_mm.pack(fill=tk.X, pady=2)
     tk.Label(r_mm, text="Multimedia Handling:", bg=THEME["bg_color"], fg=THEME["fg_color"], font=app.fonts["ui_label"]).pack(side=tk.LEFT, padx=(0, 6))
+    _mm_tips = {
+        "auto": "Route media to native multimodal projector when loaded, else fallback to Vision engine.",
+        "vision": "Always use dedicated Vision Scout model for image/video analysis.",
+        "native": "Always pass media directly into the active model's native multimodal projector.",
+    }
     for opt in ["auto", "vision", "native"]:
         rb = tk.Radiobutton(r_mm, text=opt.capitalize(), variable=vars_dict["multimedia_handling_var"], value=opt,
                             bg=THEME["bg_color"], fg=THEME["fg_color"], selectcolor=THEME["widget_bg_color"], font=app.fonts["ui_small"])
         rb.pack(side=tk.LEFT, padx=4)
-        ToolTip(rb, f"Use {opt} multimedia handling mode.", app=app)
+        ToolTip(rb, _mm_tips[opt], app=app)
 
-    # DMN Timeout & VRAM
-    r_dmn = tk.Frame(hw_f, bg=THEME["bg_color"])
-    r_dmn.pack(fill=tk.X, pady=2)
-    tk.Label(r_dmn, text="DMN Timeout (min:sec):", bg=THEME["bg_color"], fg=THEME["fg_color"], font=app.fonts["ui_label"]).pack(side=tk.LEFT, padx=(0, 4))
-    dmn_ent = tk.Entry(r_dmn, bg=THEME["widget_bg_color"], fg=THEME["fg_color"],
-                       insertbackground=THEME.get("electric_blue", THEME["fg_color"]), width=7)
-    bind_entry_limit(dmn_ent, max_len=8)
-    dmn_ent.insert(0, str(app.config.get("dmn_timeout", "05:00")))
-    dmn_ent.pack(side=tk.LEFT, padx=(0, 4))
-    vars_dict["dmn_ent"] = dmn_ent
-    ToolTip(dmn_ent, "Idle duration (mm:ss) before triggering Default Mode Network simmer reflections.", app=app)
-
-    cb_dmn = tk.Checkbutton(r_dmn, text="Active", variable=vars_dict["dmn_enabled_var"],
-                            bg=THEME["bg_color"], fg=THEME["electric_blue"], selectcolor=THEME["widget_bg_color"], font=app.fonts["ui_small"])
-    cb_dmn.pack(side=tk.LEFT, padx=(0, 15))
-
-    tk.Label(r_dmn, text="VRAM Target (GB):", bg=THEME["bg_color"], fg=THEME["fg_color"], font=app.fonts["ui_label"]).pack(side=tk.LEFT, padx=(0, 4))
-    vram_ent = tk.Entry(r_dmn, bg=THEME["widget_bg_color"], fg=THEME["fg_color"],
+    # VRAM Target
+    r_vram = tk.Frame(hw_f, bg=THEME["bg_color"])
+    r_vram.pack(fill=tk.X, pady=2)
+    tk.Label(r_vram, text="VRAM Target (GB):", bg=THEME["bg_color"], fg=THEME["fg_color"], font=app.fonts["ui_label"]).pack(side=tk.LEFT, padx=(0, 4))
+    vram_ent = tk.Entry(r_vram, bg=THEME["widget_bg_color"], fg=THEME["fg_color"],
                         insertbackground=THEME.get("electric_blue", THEME["fg_color"]), width=6)
     bind_entry_limit(vram_ent, max_len=6)
     vram_mb = getattr(app, "state", {}).get("virtual_vram", 0)
     vram_ent.insert(0, str(vram_mb / 1024) if vram_mb else "0")
     vram_ent.pack(side=tk.LEFT)
     vars_dict["vram_ent"] = vram_ent
-    ToolTip(vram_ent, "Target VRAM threshold in Gigabytes for GPU layer calculation.", app=app)
+    ToolTip(vram_ent, "Target VRAM budget (GB) used by Auto-Detect when computing GPU layer splits.", app=app)
 
     # Video Sub-Chunk Size
     r_chunk = tk.Frame(hw_f, bg=THEME["bg_color"])
@@ -1548,9 +1693,128 @@ def build_additional_tab(parent, app, win, vars_dict):
                         width=max(12, int(15 * scale_ratio)),
                         sliderlength=max(18, int(24 * scale_ratio)))
     sc_scale.pack(side=tk.LEFT, padx=4)
-    ToolTip(sc_scale, "Adjust frame batch size for multimodal video analysis.", app=app)
-    tk.Button(r_chunk, text="Reset", command=lambda: vars_dict["sc_val"].set(8),
-              bg=THEME["widget_bg_color"], fg=THEME["fg_color"], font=app.fonts["ui_small"]).pack(side=tk.LEFT, padx=4)
+    ToolTip(sc_scale, "Number of video frames analyzed per Vision batch (lower uses less VRAM).", app=app)
+    btn_sc_reset = tk.Button(r_chunk, text="Reset", command=lambda: vars_dict["sc_val"].set(8),
+                             bg=THEME["widget_bg_color"], fg=THEME["fg_color"], font=app.fonts["ui_small"])
+    btn_sc_reset.pack(side=tk.LEFT, padx=4)
+    ToolTip(btn_sc_reset, "Reset Video Sub-Chunk Size to default (8 frames).", app=app)
+
+    # --- Section 2a: DMN Center (Consolidated Mode, Depth & Heavy Steps) ---
+    dmn_lf = tk.LabelFrame(frame, text="🧠 DMN Center (Mode, Depth & Heavy Steps)", bg=THEME["bg_color"],
+                           fg=THEME["electric_blue"], font=app.fonts["bold"], padx=8, pady=6)
+    dmn_lf.pack(fill=tk.X, pady=(8, 4))
+
+    r_dmn_mode = tk.Frame(dmn_lf, bg=THEME["bg_color"])
+    r_dmn_mode.pack(fill=tk.X, pady=(0, 4))
+    tk.Label(r_dmn_mode, text="Mode:", bg=THEME["bg_color"], fg=THEME["fg_color"], font=app.fonts["ui_label"]).pack(side=tk.LEFT, padx=(0, 6))
+
+    def _on_dmn_mode_pick():
+        m = str(vars_dict["dmn_mode_var"].get() or "dmn")
+        vars_dict["dmn_enabled_var"].set(m != "off")
+
+    for m_val, m_txt, m_tip in [
+        ("off", "Off", "Disable idle DMN background reflection and research loops."),
+        ("dmn", "DMN", "Run idle background reflection, vault distillation, and optional heavy steps."),
+        ("research", "Research", "Run Autonomous Research orchestrator on idle (or via Quick Settings Run)."),
+    ]:
+        rb = tk.Radiobutton(
+            r_dmn_mode, text=m_txt, variable=vars_dict["dmn_mode_var"], value=m_val,
+            command=_on_dmn_mode_pick, indicatoron=False,
+            bg=THEME["widget_bg_color"], fg=THEME["fg_color"], selectcolor=THEME["electric_blue"],
+            activebackground=THEME["electric_blue"], activeforeground="#000000",
+            font=app.fonts["ui_small"], padx=8,
+        )
+        rb.pack(side=tk.LEFT, padx=2)
+        ToolTip(rb, m_tip, app=app)
+
+    tk.Label(r_dmn_mode, text="Idle Timeout (mm:ss):", bg=THEME["bg_color"], fg=THEME["fg_color"], font=app.fonts["ui_label"]).pack(side=tk.LEFT, padx=(14, 4))
+    dmn_ent = tk.Entry(r_dmn_mode, bg=THEME["widget_bg_color"], fg=THEME["fg_color"],
+                       insertbackground=THEME.get("electric_blue", THEME["fg_color"]), width=7)
+    bind_entry_limit(dmn_ent, max_len=8)
+    dmn_ent.insert(0, str(app.config.get("dmn_timeout", "05:00")))
+    dmn_ent.pack(side=tk.LEFT)
+    vars_dict["dmn_ent"] = dmn_ent
+    ToolTip(dmn_ent, "Idle wait duration (mm:ss) before DMN/Research starts automatically (00:00 disables timer).", app=app)
+
+    r_dmn_depth = tk.Frame(dmn_lf, bg=THEME["bg_color"])
+    r_dmn_depth.pack(fill=tk.X, pady=(0, 4))
+    tk.Label(r_dmn_depth, text="Depth Preset:", bg=THEME["bg_color"], fg=THEME["fg_color"], font=app.fonts["ui_label"]).pack(side=tk.LEFT, padx=(0, 6))
+
+    def _on_dmn_depth_pick():
+        d = str(vars_dict["dmn_depth_var"].get() or "standard")
+        p = DMN_DEPTH_PRESETS.get(d, DMN_DEPTH_PRESETS["standard"])
+        vars_dict["dmn_step_workspace_peek_var"].set(bool(p["dmn_step_workspace_peek"]))
+        vars_dict["dmn_step_llm_distill_var"].set(bool(p["dmn_step_llm_distill"]))
+        vars_dict["dmn_step_consolidate_var"].set(bool(p["dmn_step_consolidate"]))
+        vars_dict["dmn_consolidation_passes_var"].set(str(p["dmn_consolidation_passes"]))
+        vars_dict["dmn_step_dream_harvest_var"].set(bool(p["dmn_step_dream_harvest"]))
+
+    for d_val, d_txt, d_tip in [
+        ("light", "Light", "Fastest & lightest: backbone reflection + heuristic vault distill (no extra LLM passes)."),
+        ("standard", "Standard", "Balanced: backbone + LLM turn distillation + 2-pass insight consolidation."),
+        ("deep", "Deep", "Thorough: + 3-pass consolidation + Dream Curriculum export for Training Station."),
+    ]:
+        rb = tk.Radiobutton(
+            r_dmn_depth, text=d_txt, variable=vars_dict["dmn_depth_var"], value=d_val,
+            command=_on_dmn_depth_pick, indicatoron=False,
+            bg=THEME["widget_bg_color"], fg=THEME["fg_color"], selectcolor=THEME["electric_blue"],
+            activebackground=THEME["electric_blue"], activeforeground="#000000",
+            font=app.fonts["ui_small"], padx=7,
+        )
+        rb.pack(side=tk.LEFT, padx=2)
+        ToolTip(rb, d_tip, app=app)
+
+    tk.Label(r_dmn_depth, text="Consolidation Passes:", bg=THEME["bg_color"], fg=THEME["fg_color"], font=app.fonts["ui_small"]).pack(side=tk.LEFT, padx=(12, 4))
+    dmn_passes_cb = ttk.Combobox(
+        r_dmn_depth, textvariable=vars_dict["dmn_consolidation_passes_var"],
+        values=["1", "2", "3", "4"], state="readonly", width=3,
+    )
+    dmn_passes_cb.pack(side=tk.LEFT)
+    ToolTip(dmn_passes_cb, "Max recursive insight-on-insight consolidation passes per simmer cycle (1-4).", app=app)
+
+    dmn_steps_grid = tk.Frame(dmn_lf, bg=THEME["bg_color"])
+    dmn_steps_grid.pack(fill=tk.X, pady=(2, 2))
+    dmn_steps_grid.grid_columnconfigure(0, weight=1)
+    dmn_steps_grid.grid_columnconfigure(1, weight=1)
+    step_specs = [
+        ("Workspace File Peek", "dmn_step_workspace_peek_var", False,
+         "Read short 600-char previews from up to 8 small workspace files for architectural context."),
+        ("LLM Turn Distillation", "dmn_step_llm_distill_var", False,
+         "Use active LLM to distill unsimmered turns (uncheck for fast heuristic-only distillation)."),
+        ("Recursive Consolidation", "dmn_step_consolidate_var", False,
+         "Merge batches of 6 raw insights into higher-level abstractions with memory decay."),
+        ("Dream Curriculum Export", "dmn_step_dream_harvest_var", False,
+         "Export counterfactual replay and anchor records to dream_curriculum.jsonl after simmer."),
+        ("Skip Unchanged Idle Ticks", "dmn_skip_unchanged_var", False,
+         "Skip redundant backbone LLM calls when workspace files and chat history have not changed."),
+        ("Closed-Loop Training (QLoRA/Wringer — Heavy)", "dmn_step_closed_loop_var", True,
+         "OPT-IN HEAVY: Evacuates VRAM on idle to run Training Station STUDY -> JUDGE -> QLoRA -> MERGE."),
+    ]
+    for s_idx, (s_txt, s_key, is_heavy, s_tip) in enumerate(step_specs):
+        sr, sc = divmod(s_idx, 2)
+        cb_step = tk.Checkbutton(
+            dmn_steps_grid, text=s_txt, variable=vars_dict[s_key],
+            bg=THEME["bg_color"], fg="#ffaa44" if is_heavy else THEME["fg_color"],
+            selectcolor=THEME["widget_bg_color"], font=app.fonts["ui_small"],
+        )
+        cb_step.grid(row=sr, column=sc, sticky="w", padx=4, pady=1)
+        ToolTip(cb_step, s_tip, app=app)
+
+    r_dmn_traces = tk.Frame(dmn_lf, bg=THEME["bg_color"])
+    r_dmn_traces.pack(fill=tk.X, pady=(4, 0))
+    tk.Label(r_dmn_traces, text="DMN Traces:", bg=THEME["bg_color"], fg=THEME["fg_color"], font=app.fonts["ui_label"]).pack(side=tk.LEFT, padx=(0, 4))
+    cb_dmn_tools = tk.Checkbutton(
+        r_dmn_traces, text="Save tool traces", variable=vars_dict["dmn_save_tools_var"],
+        bg=THEME["bg_color"], fg=THEME["electric_blue"], selectcolor=THEME["widget_bg_color"], font=app.fonts["ui_small"]
+    )
+    cb_dmn_tools.pack(side=tk.LEFT, padx=(0, 15))
+    ToolTip(cb_dmn_tools, "Store successful tool-call traces in SemanticVault DMN columns (errors/timeouts excluded).", app=app)
+    cb_dmn_reason = tk.Checkbutton(
+        r_dmn_traces, text="Save reasoning traces", variable=vars_dict["dmn_save_reason_var"],
+        bg=THEME["bg_color"], fg=THEME["electric_blue"], selectcolor=THEME["widget_bg_color"], font=app.fonts["ui_small"]
+    )
+    cb_dmn_reason.pack(side=tk.LEFT, padx=(0, 8))
+    ToolTip(cb_dmn_reason, "Store sanitized reasoning traces (thought tags stripped) in SemanticVault DMN columns.", app=app)
 
     # --- Section 2b: Image, Video & GIF Synthesis Settings ---
     mg_lf = tk.LabelFrame(frame, text="🎬 Image, GIF & Video Synthesis", bg=THEME["bg_color"],
@@ -1560,11 +1824,17 @@ def build_additional_tab(parent, app, win, vars_dict):
     r_mg1 = tk.Frame(mg_lf, bg=THEME["bg_color"])
     r_mg1.pack(fill=tk.X, pady=2)
     tk.Label(r_mg1, text="Active Gen Mode:", bg=THEME["bg_color"], fg=THEME["fg_color"], font=app.fonts["ui_label"]).pack(side=tk.LEFT, padx=(0, 6))
+    _mg_tips = {
+        "off": "Hide/disable media synthesis mode on the main toolbar.",
+        "image": "Generate static .png images via sd_cpp, diffusers, or procedural backend.",
+        "gif": "Generate animated .gif loops via the active media backend.",
+        "video": "Generate short .mp4 video clips via the active media backend.",
+    }
     for m_val, m_txt in [("off", "Off"), ("image", "Image (.png)"), ("gif", "Animated GIF (.gif)"), ("video", "Video (.mp4)")]:
         rb = tk.Radiobutton(r_mg1, text=m_txt, variable=vars_dict["media_gen_mode_var"], value=m_val,
                             bg=THEME["bg_color"], fg=THEME["fg_color"], selectcolor=THEME["widget_bg_color"], font=app.fonts["ui_small"])
         rb.pack(side=tk.LEFT, padx=3)
-        ToolTip(rb, f"Set bottom-left media generator mode to {m_txt}.", app=app)
+        ToolTip(rb, _mg_tips[m_val], app=app)
 
     r_mg2 = tk.Frame(mg_lf, bg=THEME["bg_color"])
     r_mg2.pack(fill=tk.X, pady=2)
@@ -1584,11 +1854,13 @@ def build_additional_tab(parent, app, win, vars_dict):
     mg_frm_combo = ttk.Combobox(r_mg2, textvariable=vars_dict["video_gen_frames_var"],
                                 values=[8, 16, 24, 33], state="readonly", width=5)
     mg_frm_combo.pack(side=tk.LEFT, padx=(0, 8))
+    ToolTip(mg_frm_combo, "Total frame count for generated GIF/video clips (more frames = longer render).", app=app)
 
     tk.Label(r_mg2, text="FPS:", bg=THEME["bg_color"], fg=THEME["fg_color"], font=app.fonts["ui_label"]).pack(side=tk.LEFT, padx=(0, 4))
     mg_fps_combo = ttk.Combobox(r_mg2, textvariable=vars_dict["video_gen_fps_var"],
                                 values=[6, 8, 12, 16, 24], state="readonly", width=4)
     mg_fps_combo.pack(side=tk.LEFT)
+    ToolTip(mg_fps_combo, "Playback frame rate (frames per second) for generated GIF/video clips.", app=app)
 
     cb_evac = tk.Checkbutton(mg_lf, text="Evacuate LLM from VRAM Before Synthesis (Recommended for 6GB GPUs)",
                              variable=vars_dict["media_gen_evacuate_var"], bg=THEME["bg_color"],
@@ -1612,6 +1884,8 @@ def build_additional_tab(parent, app, win, vars_dict):
         ("qs_headroom_var", "headroom", "Response Headroom"),
         ("qs_history_var", "history_mode", "History Mode"),
         ("qs_media_var", "media_gen_mode", "Media Gen Mode"),
+        ("qs_tool_guard_var", "tool_output_guard", "Tool Output Guard"),
+        ("qs_autonomy_research_var", "autonomy_research", "DMN / Research Mode"),
     ]
     qs_grid = tk.Frame(qs_lf, bg=THEME["bg_color"])
     qs_grid.pack(fill=tk.X, pady=2)
@@ -1640,11 +1914,18 @@ def build_additional_tab(parent, app, win, vars_dict):
         ("animation", "Selectable Animation (Custom Canvas Animation)"),
         ("prayer", "Serenity Prayer (Smooth Line Fading Transition)")
     ]
+    _sb_tips = {
+        "hybrid": "State-aware bar showing active generation progress and final tokens/sec on completion.",
+        "tasks": "Show live phase labels (Prefill, Reasoning, Streaming) during generation.",
+        "percentage": "Show model load / generation completion percentage, TTFT, and ETA.",
+        "animation": "Display the selected canvas animation (spinner, pulse, or orbit) while busy.",
+        "prayer": "Cycle smooth fading lines of the Serenity Prayer during generation.",
+    }
     for val, lbl in STATUS_MODES:
         rb = tk.Radiobutton(sb_lf, text=lbl, variable=vars_dict["status_mode_var"], value=val,
                             bg=THEME["bg_color"], fg=THEME["fg_color"], selectcolor=THEME["widget_bg_color"], font=app.fonts["ui_small"])
         rb.pack(anchor="w", pady=1)
-        ToolTip(rb, f"Switch status bar mode to: {lbl}.", app=app)
+        ToolTip(rb, _sb_tips[val], app=app)
 
     r_anim = tk.Frame(sb_lf, bg=THEME["bg_color"])
     r_anim.pack(fill=tk.X, pady=(4, 2))

@@ -68,7 +68,7 @@ class _DummyApp:
             "username": "Chris",
             "offline_mode": False,
             "messaging_default_level": 2,
-            "cecilia_p2p_mode": "quarantine_gate",
+            "cecilia_escalation_gate": "popup",
         }
 
     def get_active_username(self) -> str:

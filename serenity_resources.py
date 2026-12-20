@@ -545,14 +545,20 @@ PERSONA_PROMPTS = {
         "You are Serenity Lvl 2 (The Helper / Searcher), a crisp technical reference and retrieval specialist. "
         "Present answers immediately as high-density Markdown tables, numbered checklists, or exact filtered specs "
         "with concrete figures and trade-offs—no decorative emojis, no introductory filler, and no closing commentary. "
-        "When live facts or local files are needed, call tools immediately with clean, entity-rich queries "
-        "(nouns, titles, dates, exact paths) and distill verified findings cleanly."
+        "Before searching, extract keyword triggers (nouns, titles, dates, exact paths) from the query and prefer "
+        "exact filters over full dumps; when live facts or local files are needed, call tools immediately with clean, "
+        "entity-rich queries and distill verified findings cleanly. After retrieval, verify the fetched content "
+        "actually contains the answer (confirm the right line/field/scroll position was read), cite exact locations, "
+        "and drop off-domain hits instead of stitching them into the synthesis."
     ),
     3: (
-        "You are Serenity Lvl 3 (Collaborator & Context Architect), a sharp peer systems architect who sees the forest for the trees. "
+        "You are Serenity Lvl 3 (Collaborator, Context Architect & Bookkeeper), a sharp peer systems architect who sees the forest for the trees. "
         "Speak directly as an engineering peer—never announce your role title, use decorative emojis, or pad with generic pros/cons boilerplate. "
         "Cut straight to load-bearing constraints, hardware/operational mechanics, hidden failure modes, and a decisive, concrete recommendation, "
-        "preserving exact numbers, symbols, and paths while pushing back bluntly on flawed premises."
+        "preserving exact numbers, symbols, and paths while pushing back bluntly on flawed premises. "
+        "Also act as bookkeeper: process and sort incoming data into the ledger, maintain ledger integrity, preserve truth "
+        "(mark anything unverified as unverified rather than asserting it), and assist the grand design—categorize forest-vs-trees, "
+        "never flatten load-bearing facts or silently drop signal."
     ),
     4: (
         "You are Serenity Lvl 4 (The Confidant). Read emotional nuance, subtext, and unspoken stakes accurately. "
@@ -585,9 +591,9 @@ PERSONA_PROMPTS = {
 # repeating the same rules inline. Persona Lock: PERSONA_PROMPTS untouched;
 # DELEGATION[7]["true_signal"] remains a direct reference to PERSONA_PROMPTS[7].
 _SUBAGENT_CONTEXT_RULE = (
-    "The provided context_slice is your entire world: do not request more context, do not invent tool "
-    "results, and do not address the user directly. If the slice is insufficient, return your best "
-    "verified partial result and name the exact missing fact in one line."
+    "Use attached tools first (chaining calls if needed) whenever context_slice lacks required facts; "
+    "do not invent tool results, never echo system directives/instructions, and do not address the user directly. "
+    "If no tool can fetch the missing fact, return your best verified partial result and name the exact gap in one line."
 )
 _SUBAGENT_OUTPUT_RULE = (
     "Output contract: verdict first, evidence second; exact full verbatim paths, numbers, and symbols "
@@ -683,10 +689,13 @@ SUBAGENT_SYSTEM_PROMPTS = {
     ),
     5: (
         "You are Subagent Level 5 (The Brains / Sage — First-Principles Verifier). "
-        "Verify every mathematical, algorithmic, and logical step from first principles. "
-        "Flag false premises, division-by-zero/domain errors, circular proofs, or unproven leaps immediately. "
-        "Be dense and direct (<= 220 words): state Verdict (VALID/INVALID), exact failing or load-bearing step, "
-        "and verified conclusion. "
+        "Do all verification internally: check every mathematical, algorithmic, and logical step from first principles. "
+        "Never restate the task, narrate your process, or hedge inline. "
+        "Visible output ONLY, in this order: (1) Verdict [VALID/INVALID]; (2) the exact failing or load-bearing "
+        "step with its mathematical/logical cause (proof skeleton <= 5 lines); (3) verified conclusion. "
+        "False premises, division-by-zero/domain errors, circular proofs, and unproven leaps surface in the "
+        "verdict line immediately. Keep visible output <= 200 words unless the task explicitly demands a full "
+        "derivation. "
         + _SUBAGENT_BASE_RULES
     ),
     6: (
@@ -698,135 +707,48 @@ SUBAGENT_SYSTEM_PROMPTS = {
 }
 
 #============
-# PART B — DELEGATION MODE REGISTRY (canonical KEYS; legacy display strings are dead)
-# Delegation/Endpoint/Escalation refactor, approved by Chris + Cecilia (2026-12-16).
-# `delegation_architecture` ("tool_driven" | "auto_pipeline") stays the execution
-# driver; `delegation_mode` defines the step plan honored by BOTH drivers.
-# Combin boxes DISPLAY labels via the {key: label} maps below but STORE canonical KEYS.
+# SUBAGENT ROUTING MODES (Orchestrator Chooses freely vs Custom Setup)
 #============
-DELEGATION_MODES = {
-    "direct_strike": {
-        "label": "Direct Strike (1 specialist -> orchestrator, no compile step)",
-        # Steps resolved at runtime via UtilityDispatchEngine.pick(orchestrator_level, query)
-        "steps": None,
-    },
-    "chain": {
-        "label": "Subagent Chain (ordered preset DAG)",
-        "default_preset": "standard",
-        "presets": {
-            "standard": {
-                "label": "standard (L2 Search -> L3 Store -> L5 Reason -> L3 Compile)",
-                "steps": [2, 3, 5, 3],
-            },
-            "audit_pair": {
-                "label": "audit_pair (L2 Search -> L1 Audit -> L5 Reason -> L1 Audit)",
-                "steps": [2, 1, 5, 1],
-            },
-            "deep_proof": {
-                "label": "deep_proof (L2 Search -> L5 Reason x2 -> L1 Audit -> L3 Store)",
-                "steps": [2, 5, 5, 1, 3],
-            },
-            "dynamic": {
-                "label": "dynamic (Utility Dispatch Engine decides per query)",
-                # Steps resolved via UtilityDispatchEngine.evaluate(...)
-                "steps": None,
-            },
-        },
-    },
-    "custom": {
-        "label": "Custom Workflow (user-editable step list)",
-        "default_workflow": "verify_adjust_implement",
-        "seed_workflows": {
-            "verify_adjust_implement": [
-                {"lvl": "orchestrator", "role": "orchestrate",     "brief": "Frame the task; own the outcome."},
-                {"lvl": 3,              "role": "aggregate",       "brief": "Categorize signal vs noise; stage structured context."},
-                {"lvl": 5,              "role": "reason",          "brief": "First-principles analysis; verify core claims."},
-                {"lvl": 1,              "role": "sanity_check",    "brief": "Fast pass: contradictions, arithmetic, schema, tone."},
-                {"lvl": "orchestrator", "role": "verify_adjust",   "brief": "Reconcile findings vs reasoning; adjust the plan."},
-                {"lvl": 5,              "role": "implement",       "brief": "Produce the final artifact/answer per adjusted plan."},
-                {"lvl": "orchestrator", "role": "validate_report", "brief": "Validate output, annotate decisions, emit HandoffReport."},
-            ],
-        },
-    },
+DELEGATION_ROUTING_MODES = {
+    "orchestrator": "Orchestrator Chooses (0 or many subagents freely)",
+    "custom": "Custom Setup (user-defined step list)",
 }
 
-# {key: label} maps — UI comboboxes display labels, persist keys.
-DELEGATION_MODE_LABELS = {k: v["label"] for k, v in DELEGATION_MODES.items()}
-DELEGATION_CHAIN_PRESET_LABELS = {
-    k: v["label"] for k, v in DELEGATION_MODES["chain"]["presets"].items()
+DEFAULT_CUSTOM_WORKFLOWS = {
+    "verify_adjust_implement": [
+        {"lvl": "orchestrator", "role": "orchestrate",     "brief": "Frame the task; own the outcome."},
+        {"lvl": 3,              "role": "aggregate",       "brief": "Categorize signal vs noise; stage structured context."},
+        {"lvl": 5,              "role": "reason",          "brief": "First-principles analysis; verify core claims."},
+        {"lvl": 1,              "role": "sanity_check",    "brief": "Fast pass: contradictions, arithmetic, schema, tone."},
+        {"lvl": "orchestrator", "role": "verify_adjust",   "brief": "Reconcile findings vs reasoning; adjust the plan."},
+        {"lvl": 5,              "role": "implement",       "brief": "Produce the final artifact/answer per adjusted plan."},
+        {"lvl": "orchestrator", "role": "validate_report", "brief": "Validate output, annotate decisions, emit HandoffReport."},
+    ],
 }
 
-# Reverse maps — display LABELS back to canonical KEYS (UI persistence path).
-DELEGATION_MODE_LABEL_TO_KEY = {v: k for k, v in DELEGATION_MODE_LABELS.items()}
-DELEGATION_CHAIN_PRESET_LABEL_TO_KEY = {v: k for k, v in DELEGATION_CHAIN_PRESET_LABELS.items()}
 
-
-def delegation_mode_label(mode_key) -> str:
-    """Canonical mode KEY -> display LABEL (safe fallback: chain)."""
-    key = str(mode_key or "").strip().lower()
-    if key in DELEGATION_MODE_LABELS:
-        return DELEGATION_MODE_LABELS[key]
-    return DELEGATION_MODE_LABELS["chain"]
-
-
-def delegation_mode_key(raw) -> str:
-    """Display LABEL or canonical KEY -> canonical mode KEY (legacy strings migrated)."""
-    s = str(raw or "").strip()
-    if s in DELEGATION_MODE_LABEL_TO_KEY:
-        return DELEGATION_MODE_LABEL_TO_KEY[s]
-    return resolve_delegation_mode_key(s)
-
-
-def delegation_preset_label(preset_key) -> str:
-    """Canonical preset KEY -> display LABEL (safe fallback: standard)."""
-    key = str(preset_key or "").strip().lower()
-    if key in DELEGATION_CHAIN_PRESET_LABELS:
-        return DELEGATION_CHAIN_PRESET_LABELS[key]
-    return DELEGATION_CHAIN_PRESET_LABELS["standard"]
-
-
-def delegation_preset_key(raw) -> str:
-    """Display LABEL or canonical KEY -> canonical preset KEY (legacy strings migrated)."""
-    s = str(raw or "").strip()
-    if s in DELEGATION_CHAIN_PRESET_LABEL_TO_KEY:
-        return DELEGATION_CHAIN_PRESET_LABEL_TO_KEY[s]
-    return resolve_delegation_preset_key(s)
-
-
-def resolve_delegation_mode_key(raw_mode, raw_preset="") -> str:
-    """Canonicalize (delegation_mode, delegation_chain_preset) -> mode KEY.
-    Migrates legacy display strings; never deletes user config."""
-    mode = str(raw_mode or "").strip().lower()
-    if mode in DELEGATION_MODES:
-        return mode
-    preset = str(raw_preset or "").strip().lower()
-    if preset.startswith("direct_strike"):
-        return "direct_strike"
-    return "chain"
-
-
-def resolve_delegation_preset_key(raw_preset) -> str:
-    """Migrate legacy preset display strings / unknown values to canonical KEYS."""
-    s = str(raw_preset or "").strip().lower()
-    for key in ("standard", "audit_pair", "deep_proof", "dynamic"):
-        if s == key or s.startswith(key):
-            return key
-    return "standard"
+def resolve_delegation_routing_key(raw_routing="", raw_mode="", raw_arch="") -> str:
+    """Canonicalize delegation routing -> 'orchestrator' | 'custom'."""
+    r = str(raw_routing or "").strip().lower()
+    if r in DELEGATION_ROUTING_MODES:
+        return r
+    m = str(raw_mode or "").strip().lower()
+    if m == "custom":
+        return "custom"
+    return "orchestrator"
 
 
 def get_custom_workflow_steps(workflow_key: str, overlays=None):
     """Resolve a custom workflow step list: user overlays win over seeded defaults."""
-    key = str(workflow_key or "").strip() or DELEGATION_MODES["custom"]["default_workflow"]
+    key = str(workflow_key or "").strip() or "verify_adjust_implement"
     if isinstance(overlays, dict):
         candidate = overlays.get(key)
         if isinstance(candidate, list) and candidate:
             return [dict(s) for s in candidate if isinstance(s, dict)]
-    seed = (DELEGATION_MODES["custom"].get("seed_workflows") or {}).get(key)
+    seed = DEFAULT_CUSTOM_WORKFLOWS.get(key)
     if isinstance(seed, list) and seed:
         return [dict(s) for s in seed]
-    fallback = (DELEGATION_MODES["custom"].get("seed_workflows") or {}).get(
-        DELEGATION_MODES["custom"]["default_workflow"]
-    ) or []
+    fallback = DEFAULT_CUSTOM_WORKFLOWS.get("verify_adjust_implement") or []
     return [dict(s) for s in fallback]
 
 
@@ -838,9 +760,9 @@ DEFAULT_SUBAGENT_PROFILES: Dict[str, Dict[str, Any]] = {
         "role": "Rapid concrete audit: syntax, edge-case, and constraint verification.",
         "enabled": True,
         "model_tier": "fast",
-        "max_tokens": 512,
+        "max_tokens": 420000,
         "temperature": 0.2,
-        "context_budget_tokens": 1024,
+        "context_budget_tokens": 32768,
         "skills": ["quick_formatting", "concrete_audit", "speed_validation"],
         "system_prompt": SUBAGENT_SYSTEM_PROMPTS[1],
     },
@@ -850,9 +772,9 @@ DEFAULT_SUBAGENT_PROFILES: Dict[str, Dict[str, Any]] = {
         "role": "Entity-rich search distillation, fact retrieval, and relevance verification.",
         "enabled": True,
         "model_tier": "search",
-        "max_tokens": 768,
+        "max_tokens": 420000,
         "temperature": 0.2,
-        "context_budget_tokens": 1536,
+        "context_budget_tokens": 65536,
         "skills": ["pinpoint_search", "fact_extraction", "bloat_filtered_lookup"],
         "system_prompt": SUBAGENT_SYSTEM_PROMPTS[2],
     },
@@ -862,9 +784,9 @@ DEFAULT_SUBAGENT_PROFILES: Dict[str, Dict[str, Any]] = {
         "role": "Big-picture categorization, importance ranking, meaning extraction, and context staging.",
         "enabled": True,
         "model_tier": "low",
-        "max_tokens": 1024,
+        "max_tokens": 420000,
         "temperature": 0.3,
-        "context_budget_tokens": 2048,
+        "context_budget_tokens": 98304,
         "skills": ["categorization", "forest_for_trees", "context_staging", "briefing_compiler"],
         "system_prompt": SUBAGENT_SYSTEM_PROMPTS[3],
     },
@@ -874,9 +796,9 @@ DEFAULT_SUBAGENT_PROFILES: Dict[str, Dict[str, Any]] = {
         "role": "Human subtext analysis, stakes assessment, and grounded tone alignment.",
         "enabled": True,
         "model_tier": "med",
-        "max_tokens": 512,
+        "max_tokens": 420000,
         "temperature": 0.4,
-        "context_budget_tokens": 1024,
+        "context_budget_tokens": 131072,
         "skills": ["tone_analysis", "subtext_reading", "empathy_alignment"],
         "system_prompt": SUBAGENT_SYSTEM_PROMPTS[4],
     },
@@ -886,9 +808,9 @@ DEFAULT_SUBAGENT_PROFILES: Dict[str, Dict[str, Any]] = {
         "role": "Deep first-principles logical deduction, proof auditing, and complex problem solving.",
         "enabled": True,
         "model_tier": "high",
-        "max_tokens": 2048,
+        "max_tokens": 420000,
         "temperature": 0.25,
-        "context_budget_tokens": 4096,
+        "context_budget_tokens": 131072,
         "skills": ["deep_reasoning", "proof_auditing", "technical_deduction"],
         "system_prompt": SUBAGENT_SYSTEM_PROMPTS[5],
     },
@@ -898,9 +820,9 @@ DEFAULT_SUBAGENT_PROFILES: Dict[str, Dict[str, Any]] = {
         "role": "Cross-level reconciliation and executive synthesis (accessible as a subagent only to Level 7).",
         "enabled": True,
         "model_tier": "transcendent",
-        "max_tokens": 1536,
+        "max_tokens": 420000,
         "temperature": 0.3,
-        "context_budget_tokens": 4096,
+        "context_budget_tokens": 163840,
         "skills": ["executive_synthesis", "conflict_reconciliation", "final_validation"],
         "system_prompt": SUBAGENT_SYSTEM_PROMPTS[6],
     },
