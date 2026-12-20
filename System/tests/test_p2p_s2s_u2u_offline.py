@@ -77,7 +77,7 @@ class _DummyApp:
             "username": "Tester",
             "offline_mode": False,
             "messaging_default_level": 2,
-            "cecilia_p2p_mode": "quarantine_gate",
+            "cecilia_escalation_gate": "popup",
         }
 
     def get_active_username(self) -> str:
@@ -297,6 +297,124 @@ class TestDualIdentityAndOffline(unittest.TestCase):
         app._append_proxy_dropdown.assert_called_once_with("sa_block_sa_1", "  Working...")
         handle_subagent_done(app, {"subagent_id": "sa_1", "duration_ms": 250.0})
         app._close_proxy_dropdown.assert_called_once()
+
+
+class TestDeadDropRepairDedupeAndBackoff(unittest.TestCase):
+    """Regression tests for the 2026-12-17 dead-drop fix:
+    stale Hub-root dead_drop_path self-heal, session log dedupe, and
+    bounded backoff for endpoint-less packets with unavailable dead drops."""
+
+    def setUp(self):
+        self.tmp_dir = tempfile.mkdtemp(prefix="serenity_dd_fix_")
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmp_dir, ignore_errors=True)
+
+    def _make_vault(self, profile="Tester"):
+        db_path = os.path.join(self.tmp_dir, "Serenities", "Users", profile, "serenity_mailbox.db")
+        return SerenityMailboxVault(db_path=db_path)
+
+    def _add_peer(self, vault, peer_id):
+        import time as _time
+        with vault._get_connection() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO peers (peer_id, display_name, created_at) VALUES (?, ?, ?)",
+                (peer_id, "Peer-" + peer_id, int(_time.time() * 1000)),
+            )
+            conn.commit()
+
+    def test_reanchor_helper_is_segment_aware(self):
+        self.assertEqual(
+            SerenityMailboxVault._reanchor_legacy_hub_path(r"C:\a\Hub\Serenities\b\c"),
+            r"C:\a\Serenities\b\c",
+        )
+        self.assertEqual(SerenityMailboxVault._reanchor_legacy_hub_path(r"C:\a\MyHubSerenities\b"), "")
+        self.assertEqual(SerenityMailboxVault._reanchor_legacy_hub_path(r"C:\a\Hub\Other\b"), "")
+        self.assertEqual(SerenityMailboxVault._reanchor_legacy_hub_path(""), "")
+
+    def test_repair_reanchors_legacy_hub_stale_row(self):
+        vault = self._make_vault()
+        self._add_peer(vault, "peer_legacy")
+        self._add_peer(vault, "peer_other")
+        users_root = os.path.dirname(os.path.dirname(vault.db_path))
+        legacy = os.path.join(self.tmp_dir, "Hub", "Serenities", "Users", "Tester", "Mailbox", "DeadDrop")
+        other_missing = os.path.join(self.tmp_dir, "no_such_root", "DeadDrop")
+        self.assertFalse(os.path.isdir(legacy))
+        with vault._get_connection() as conn:
+            conn.execute("UPDATE peers SET dead_drop_path = ? WHERE peer_id = ?", (legacy, "peer_legacy"))
+            conn.execute("UPDATE peers SET dead_drop_path = ? WHERE peer_id = ?", (other_missing, "peer_other"))
+            conn.commit()
+
+        repaired = vault.repair_stale_dead_drops()
+        self.assertEqual(len(repaired), 1)
+        self.assertEqual(repaired[0]["peer_id"], "peer_legacy")
+        expected_new = os.path.join(users_root, "Tester", "Mailbox", "DeadDrop")
+        self.assertEqual(os.path.normcase(repaired[0]["new_path"]), os.path.normcase(expected_new))
+        self.assertTrue(os.path.isdir(expected_new))
+        row = vault.get_peer("peer_legacy")
+        self.assertEqual(os.path.normcase(str(row["dead_drop_path"])), os.path.normcase(expected_new))
+        # Non-legacy missing path must be left untouched (no blind re-anchoring)
+        self.assertEqual(vault.get_peer("peer_other")["dead_drop_path"], other_missing)
+
+    def test_dedupe_log_and_bounded_backoff(self):
+        import time as _time
+        vault = self._make_vault()
+        err_log = os.path.join(self.tmp_dir, "err.txt")
+        msg_log = os.path.join(self.tmp_dir, "msg.txt")
+        app = _DummyApp(os.path.join(self.tmp_dir, "app"))
+        with patch("System.serenity_mail_courier.is_offline_mode", return_value=False):
+            courier = Level2CourierAgent(
+                app, mailbox=vault, error_log_path=err_log, message_log_path=msg_log
+            )
+            self._add_peer(vault, "peer_nodd")
+            missing_dd = os.path.join(self.tmp_dir, "nowhere", "DeadDrop")
+            with vault._get_connection() as conn:
+                conn.execute(
+                    "UPDATE peers SET dead_drop_path = ?, endpoint_url = '' WHERE peer_id = ?",
+                    (missing_dd, "peer_nodd"),
+                )
+                conn.execute(
+                    "INSERT OR REPLACE INTO outbox_queue "
+                    "(packet_id, peer_id, smp_payload, smp_file_path, retry_count, status, created_at, next_retry_at, channel) "
+                    "VALUES (?, ?, ?, '', 0, 'pending', ?, 0, 's2s')",
+                    ("pkt_dd_1", "peer_nodd", "ZGlkLW5vdC1kZWxpdmVy", int(_time.time() * 1000)),
+                )
+                conn.commit()
+
+            courier.poll_deaddrop_and_outbox()
+            with vault._get_connection() as conn:
+                row1 = dict(conn.execute(
+                    "SELECT retry_count, status, next_retry_at FROM outbox_queue WHERE packet_id = 'pkt_dd_1'"
+                ).fetchone())
+            self.assertEqual(row1["retry_count"], 1)
+            self.assertEqual(row1["status"], "pending")
+            self.assertGreater(row1["next_retry_at"], 0)
+
+            # Second poll: row is held by backoff; log must contain exactly one DEAD_DROP_MISSING
+            courier.poll_deaddrop_and_outbox()
+            contents = ""
+            if os.path.exists(err_log):
+                with open(err_log, "r", encoding="utf-8") as f:
+                    contents = f.read()
+            self.assertEqual(contents.count("DEAD_DROP_MISSING"), 1)
+
+            # Near retry cap: next failure must dead-letter the packet
+            with vault._get_connection() as conn:
+                conn.execute(
+                    "UPDATE outbox_queue SET retry_count = 4, next_retry_at = 0 WHERE packet_id = 'pkt_dd_1'"
+                )
+                conn.commit()
+            courier.poll_deaddrop_and_outbox()
+            with vault._get_connection() as conn:
+                row2 = dict(conn.execute(
+                    "SELECT retry_count, status FROM outbox_queue WHERE packet_id = 'pkt_dd_1'"
+                ).fetchone())
+            self.assertEqual(row2["status"], "dead_letter")
+            self.assertEqual(row2["retry_count"], 5)
+            dl_dir = os.path.join(vault.mailbox_dir, "DeadLetter")
+            dl_files = [f for f in os.listdir(dl_dir) if f.endswith(".md")] if os.path.isdir(dl_dir) else []
+            self.assertEqual(len(dl_files), 1)
 
 
 if __name__ == "__main__":

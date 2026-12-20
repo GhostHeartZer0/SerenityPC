@@ -708,7 +708,7 @@ class VisionHandler:
         r'<channel\|>', r'<\/channel\|>', r'\[\/DRAFT\]',
         r'\[\/thinking\]', r'\[\/thought\]', r'\[\/reasoning\]',
         r'[\u27e7⟧]\s*<\/think>', r'[\u27e7⟧]',
-        r'<\|eom\|>', r'<\|start\|>assistant\s+to=user(?:<\|message\|>)?', r'to=user<\|message\|>',
+        r'<\|eom\|>', r'<\|start\|>assistant\s+to=(?!self\b)[\w.-]+(?:<\|message\|>)?', r'(?:<\|start\|>assistant\s+)?to=(?!self\b)[^<|\r\n]{1,120}<\|message\|>',
         r'\n(?:Final Output|Final Polish|Grandmaster Verdict|Final Answer|Execution complete)[\s:]+'
     ))
     _REMAINING_THOUGHT_RE = re.compile(
@@ -726,17 +726,17 @@ class VisionHandler:
         r'<\/think>|<\/thought>|<\/\|think\|>|<\/\|thought\|>|<\|think\|>|<\|thought\|>|<\/\|thought>|'
         r'<\|im_start\|?>thought|<\|im_end\|?>|\[\/DRAFT\]|\[\/thinking\]|\[\/thought\]|\[\/reasoning\]|'
         r'<\|channel>text|<\|channel>assistant|<channel\|>|<\/channel\|>|'
-        r'<\/?(?:tool_call|tool_response|tools|function_calls?|function|param(?:eter)?|arg_key|arg_value)[^>]*>|'
+        r'<\/?(?:(?:[a-zA-Z_][\w.-]*:)?(?:tool_call|tool_response|tools|function_calls?|function|invoke|param(?:eter)?|arg_key|arg_value))[^>]*>|'
         r'<\|tool_call>|<tool_call\|>|<\|tool_response>|<tool_response\|>|<\|tool>|<tool\|>|<ctrl42>|<\/ctrl42>|<\|?turn\|?>|'
-        r'<\|start\|>assistant\s+to=user(?:<\|message\|>)?|<\|start\|>assistant\s+to=self(?:<\|message\|>)?|'
-        r'to=self<\|message\|>|to=user<\|message\|>|<\|message\|>|<\|start\|>|<\|end\|>|<\|eom\|>|<\|eot\|>|'
+        r'<\|start\|>assistant\s+to=[^<|\r\n]{1,120}(?:<\|message\|>)?|'
+        r'to=[^<|\r\n]{1,120}<\|message\|>|<\|message\|>|<\|start\|>|<\|end\|>|<\|eom\|>|<\|eot\|>|'
         r'<｜(?:start|end)▁of▁sentence｜>|<\|(?:Bot|User|System|Tool)\|>[ \t]*|'
         r'<\|(?:system|user|assistant|tool)\|>[ \t]*|'
         r'\[TOOL_CALLS\]|'
         r'[\u27e6\u27e7⟦⟧]|here\'s a thinking process:?|here is a thinking process:?'
     )
     _TOOL_BLOCK_CLEAN_RE = re.compile(
-        r'(?i)<(?:tool_call|function_calls?|tools|functions)[\s\S]*?(?:<\/(?:tool_call|function_calls?|tools|functions)>|$)|\[TOOL_CALLS\][\s\S]*?(?=\n\n|$)|<function=[\w_]+>[\s\S]*?(?:<\/function>|$)'
+        r'(?i)<(?:[a-zA-Z_][\w.-]*:)?(?:tool_call|function_calls?|tools|functions)[\s\S]*?(?:<\/(?:[a-zA-Z_][\w.-]*:)?(?:tool_call|function_calls?|tools|functions)>|$)|\[TOOL_CALLS\][\s\S]*?(?=\n\n|$)|<function=[\w_]+>[\s\S]*?(?:<\/function>|$)'
     )
     _LEAD_THOUGHT_RE = re.compile(r'(?i)^thought\s+')
     _NEWLINE_MULTI_RE = re.compile(r'(?<![a-zA-Z0-9_:\\/])(?:/n)+(?![a-z][a-z0-9_]*)')
@@ -765,7 +765,7 @@ class VisionHandler:
             "to=self<|message|>", "<|start|>assistant to=self", "to=self",
             "here's a thinking process:", "here is a thinking process:", "\u27e6", "⟦"
         )
-        is_opener = any(op in t_lower for op in openers_exact) or t_raw_lower.startswith("thought") or t_raw_lower.startswith("here's a thinking process") or t_raw_lower.startswith("here is a thinking process")
+        is_opener = any(op in t_lower for op in openers_exact) or t_raw_lower.startswith(("thought", "here's a thinking process", "here is a thinking process", "<|message|>"))
 
         if not all_splits and is_opener:
             all_splits.append(len(raw_output))

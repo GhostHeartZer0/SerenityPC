@@ -91,268 +91,12 @@ def patch_llama_deallocator():
     except Exception:
         pass
 
-class BatchRelativeScoresView:
-    """
-    Maps absolute [n_past : n_past + n_tokens] slices and [idx] lookups into a fixed (n_batch, n_vocab) buffer.
-    Prevents ValueError broadcast shape crashes during speculative decoding (e.g. LlamaPromptLookupDecoding
-    or GgufDraftModel) where eval() decodes [last_token] + draft_tokens with self._logits_all=True while
-    scores is allocated with n_batch rows instead of n_ctx rows.
-    """
-    def __init__(self, backing_array):
-        self._buf = backing_array
-        self._n_batch = backing_array.shape[0]
-        self._offset = 0
-        self._last_len = 1
-
-    @property
-    def shape(self):
-        return self._buf.shape
-
-    @property
-    def dtype(self):
-        return self._buf.dtype
-
-    def __getitem__(self, key):
-        if isinstance(key, tuple) and len(key) == 2:
-            row_key, col_key = key
-            if isinstance(row_key, slice):
-                start = row_key.start or 0
-                stop = row_key.stop if row_key.stop is not None else (start + 1)
-                n_tok = max(1, min(self._n_batch, stop - start))
-                self._offset = start
-                self._last_len = n_tok
-                return self._buf[0:n_tok, col_key]
-            elif isinstance(row_key, int):
-                rel = (row_key - self._offset) if row_key >= 0 else (self._last_len + row_key)
-                rel = max(0, min(rel, self._n_batch - 1))
-                return self._buf[rel, col_key]
-        return self._buf[key]
-
-    def __setitem__(self, key, value):
-        self.__getitem__(key)[...] = value
-
-def wrap_model_scores_buffer(model):
-    """
-    Wraps model.scores in BatchRelativeScoresView if model has scores allocated as an ndarray.
-    """
-    if model is not None and hasattr(model, "scores") and model.scores is not None:
-        try:
-            if not isinstance(model.scores, BatchRelativeScoresView):
-                model.scores = BatchRelativeScoresView(model.scores)
-        except Exception as e:
-            print(f"[ENGINE] Warning wrapping model scores buffer: {e}")
-    return model
-
-def patch_gguf_architecture(model_path: str, new_arch: str = "llama", default_arch: str = None) -> bool:
-    """
-    Patches general.architecture and associated key prefixes in a GGUF file header
-    if it has an unknown architecture string (e.g. 'muse-glimmer').
-    Preserves original architecture for Gemma variants natively supported by newer engines.
-    Returns True if successfully patched.
-    """
-    if default_arch and not new_arch:
-        new_arch = default_arch
-    if not os.path.exists(model_path):
-        return False
-    try:
-        patched_anything = False
-        with open(model_path, "r+b") as f:
-            magic = f.read(4)
-            if magic != b"GGUF":
-                return False
-            version = struct.unpack("<I", f.read(4))[0]
-            tensor_count = struct.unpack("<Q", f.read(8))[0]
-            kv_count = struct.unpack("<Q", f.read(8))[0]
-
-            def read_str_meta(file_obj):
-                pos = file_obj.tell()
-                length = struct.unpack("<Q", file_obj.read(8))[0]
-                val_pos = file_obj.read(length)
-                return pos, length, val_pos.decode("utf-8", errors="ignore")
-
-            def skip_value(file_obj, val_type):
-                if val_type in [0, 1, 7]: file_obj.read(1)
-                elif val_type in [2, 3]: file_obj.read(2)
-                elif val_type in [4, 5, 6]: file_obj.read(4)
-                elif val_type in [10, 11, 12]: file_obj.read(8)
-                elif val_type == 8:
-                    length = struct.unpack("<Q", file_obj.read(8))[0]
-                    file_obj.read(length)
-                elif val_type == 9:
-                    item_type = struct.unpack("<I", file_obj.read(4))[0]
-                    array_len = struct.unpack("<Q", file_obj.read(8))[0]
-                    for _ in range(array_len): skip_value(file_obj, item_type)
-
-            # First pass: collect KV keys and find general.architecture
-            kv_records = []
-            arch_key_info = None
-
-            for _ in range(kv_count):
-                key_pos, key_len, key_str = read_str_meta(f)
-                val_type = struct.unpack("<I", f.read(4))[0]
-                val_start_pos = f.tell()
-
-                if key_str == "general.architecture":
-                    val_str_pos, val_str_len, val_str = read_str_meta(f)
-                    arch_key_info = (val_str_pos, val_str_len, val_str.rstrip("\x00"))
-                elif val_type == 8: # String value type
-                    val_str_pos, val_str_len, val_str = read_str_meta(f)
-                    kv_records.append((key_pos, key_len, key_str, val_start_pos, val_type, val_str_pos, val_str_len, val_str.rstrip("\x00")))
-                    continue
-                else:
-                    skip_value(f, val_type)
-
-                kv_records.append((key_pos, key_len, key_str, val_start_pos, val_type, None, None, None))
-
-            if not arch_key_info:
-                return False
-
-            val_str_pos, val_str_len, orig_arch = arch_key_info
-            orig_arch_clean = orig_arch.rstrip("\x00")
-            print(f"[GGUF PATCH] Detected architecture string: '{orig_arch_clean}'")
-
-            # Scan key prefixes and string metadata values in file first
-            detected_prefix = None
-            tokenizer_model = None
-            general_name = None
-            for rec in kv_records:
-                k_str = rec[2].rstrip("\x00")
-                val_str = rec[7].rstrip("\x00") if rec[7] else None
-                
-                # Dynamically determine the current key prefix used in the file
-                if ".context_length" in k_str or ".block_count" in k_str:
-                    detected_prefix = k_str.split(".")[0].lower()
-                    
-                if k_str == "tokenizer.ggml.model" and val_str:
-                    tokenizer_model = val_str.lower()
-                elif k_str in ("general.name", "general.basename") and val_str:
-                    general_name = val_str.lower()
-
-            # Known architectures natively supported by llama.cpp
-            KNOWN_NATIVE_ARCHS = {
-                "llama", "gemma", "gemma2", "gemma3", "gemma3n", "gemma4", "gemma4-assistant",
-                "muse", "glimmer", "muse-glimmer", "nemotron", "nemotron_h", "nemotron_h_moe",
-                "gpt-oss", "olmo", "olmo2", "olmoe", "phi", "phi2", "phi3", "deepseek",
-                "deepseek2", "deepseek3", "qwen", "qwen2", "qwen3", "qwen3moe", "qwen35", "qwen35moe", "qwen4", "qwen4exp", "granite", "granitemoe",
-                "granitehybrid", "command-r", "cohere2", "dbrx", "chatglm", "glm4", "glm4moe",
-                "rwkv6", "rwkv7", "chameleon", "bitnet", "t5", "t5encoder", "exaone", "exaone4",
-                "exaone-moe", "smollm3", "lfm2", "lfm2moe", "mamba", "mamba2", "jamba",
-                "starcoder", "starcoder2", "internlm2", "minicpm", "minicpm3"
-            }
-
-            orig_arch_lower = orig_arch_clean.lower()
-            model_base = os.path.basename(model_path).lower()
-
-            # --- EDGE CASE GUARD PROTOCOL ---
-            # Guard 1: Detect damaged Gemma models that were corrupted to 'llama' by a previous buggy patch pass
-            is_corrupted_gemma = False
-            gemma_restore_arch = None
-            if orig_arch_lower == "llama":
-                if tokenizer_model and "gemma" in tokenizer_model:
-                    is_corrupted_gemma = True
-                    gemma_restore_arch = tokenizer_model
-                elif general_name and "gemma" in general_name:
-                    is_corrupted_gemma = True
-                    gemma_restore_arch = "gemma4" if ("gemma-4" in general_name or "gemma4" in general_name) else ("gemma2" if ("gemma-2" in general_name or "gemma2" in general_name) else "gemma")
-                elif "gemma" in model_base:
-                    is_corrupted_gemma = True
-                    gemma_restore_arch = "gemma4" if ("gemma-4" in model_base or "gemma4" in model_base) else ("gemma2" if ("gemma-2" in model_base or "gemma2" in model_base) else "gemma")
-
-            # Determine target architecture
-            if is_corrupted_gemma and gemma_restore_arch:
-                print(f"[GGUF GUARD] Detected corrupted Gemma model tagged as llama; auto-restoring to '{gemma_restore_arch}'.")
-                target_arch = gemma_restore_arch
-            elif any(k in orig_arch_lower for k in ("muse", "glimmer")):
-                target_arch = orig_arch_clean
-            elif any(k in orig_arch_lower for k in ("gemma",)):
-                # Gemma variants are native and strictly incompatible with Llama architecture; NEVER patch to llama
-                target_arch = orig_arch_clean
-            elif orig_arch_lower == "spark2_5":
-                # spark2_5 utilizes fused QKV and sliding-window attention; cannot be patched to llama
-                print("[GGUF PATCH] 'spark2_5' is a specialized fused-QKV architecture; preserving original architecture string.")
-                target_arch = orig_arch_clean
-            elif orig_arch_lower in KNOWN_NATIVE_ARCHS:
-                target_arch = orig_arch_clean
-            elif detected_prefix == "llama":
-                target_arch = "llama"
-            else:
-                target_arch = new_arch or default_arch or orig_arch_clean
-
-            # Patch general.architecture if needed
-            if orig_arch_clean != target_arch:
-                target_bytes = target_arch.encode("utf-8")
-                if len(target_bytes) <= val_str_len:
-                    f.seek(val_str_pos + 8) # skip the 8-byte length prefix
-                    f.write(target_bytes + b"\x00" * (val_str_len - len(target_bytes)))
-                    print(f"[GGUF PATCH] Patched general.architecture: '{orig_arch_clean}' -> '{target_arch}'")
-                    patched_anything = True
-                else:
-                    print(f"[GGUF PATCH] Cannot patch architecture string: '{target_arch}' is longer than '{orig_arch_clean}'")
-
-            # Auto-heal: Repair unrecognized pre-tokenizers (e.g. minicpm5 -> default)
-            for rec in kv_records:
-                k_str, val_str_p, val_str_l, val_s = rec[2].rstrip("\x00"), rec[5], rec[6], rec[7]
-                if k_str == "tokenizer.ggml.pre" and val_s and val_str_p is not None:
-                    if val_s.rstrip("\x00").lower() == "minicpm5":
-                        new_pre = "default"
-                        new_pre_bytes = new_pre.encode("utf-8")
-                        if len(new_pre_bytes) <= val_str_l:
-                            f.seek(val_str_p + 8)
-                            f.write(new_pre_bytes + b"\x00" * (val_str_l - len(new_pre_bytes)))
-                            print(f"[GGUF PATCH] Patched tokenizer.ggml.pre: '{val_s}' -> '{new_pre}'")
-                            patched_anything = True
-
-            # Auto-heal: If tokenizer.ggml.model was previously corrupted to 'llama' on a Gemma model, restore it back to 'gemma4' or 'gemma'
-            if "gemma" in orig_arch_lower or is_corrupted_gemma:
-                for rec in kv_records:
-                    k_str, val_str_p, val_str_l, val_s = rec[2].rstrip("\x00"), rec[5], rec[6], rec[7]
-                    if k_str == "tokenizer.ggml.model" and val_s and "llama" in val_s.lower() and val_str_p is not None:
-                        new_val = gemma_restore_arch or ("gemma4" if val_str_l >= 6 else "gemma")
-                        new_val_bytes = new_val.encode("utf-8")
-                        if len(new_val_bytes) <= val_str_l:
-                            f.seek(val_str_p + 8)
-                            f.write(new_val_bytes + b"\x00" * (val_str_l - len(new_val_bytes)))
-                            print(f"[GGUF RESTORE] Restored '{k_str}' back to '{new_val}' (was corrupted to '{val_s}')")
-                            patched_anything = True
-
-            # Patch key prefixes if the detected prefix doesn't match the target architecture
-            if detected_prefix and f"{detected_prefix}." != f"{target_arch}.":
-                old_prefix = f"{detected_prefix}."
-                new_prefix = f"{target_arch}."
-                
-                if old_prefix != new_prefix:
-                    prefix_patched_count = 0
-                    for rec in kv_records:
-                        key_pos, key_len, key_str = rec[0], rec[1], rec[2]
-                        clean_key = key_str.rstrip("\x00")
-                        if clean_key.startswith(old_prefix):
-                            # Replace prefix, shift the rest of the string, and pad with \x00 at the end
-                            new_key_str = new_prefix + clean_key[len(old_prefix):]
-                            new_key_bytes = new_key_str.encode("utf-8")
-                            
-                            if len(new_key_bytes) <= key_len:
-                                padded_bytes = new_key_bytes + b"\x00" * (key_len - len(new_key_bytes))
-                                f.seek(key_pos + 8) # skip 8-byte length prefix
-                                f.write(padded_bytes)
-                                prefix_patched_count += 1
-                            else:
-                                print(f"[GGUF PATCH] Cannot patch key '{clean_key}' because new key '{new_key_str}' is longer.")
-
-                    if prefix_patched_count > 0:
-                        print(f"[GGUF PATCH] Patched {prefix_patched_count} KV key prefixes from '{old_prefix}' to '{new_prefix}'")
-                        patched_anything = True
-
-        return patched_anything
-    except Exception as patch_err:
-        print(f"[GGUF PATCH] Failed to patch model architecture: {patch_err}")
-        return False
-
 
 def patch_llama_chat_template_kwargs():
     """
     Ensures llama_cpp.Llama.create_chat_completion forwards chat_template_kwargs
     and enable_thinking to Jinja chat templates and active self.chat_handler instances.
-    Safe fallback for unpatched llama-cpp-python wheels in Legacy; no-op if natively supported.
+    Safe fallback for unpatched llama-cpp-python wheels; no-op if natively supported.
     """
     try:
         import inspect
@@ -422,23 +166,308 @@ def patch_llama_chat_template_kwargs():
         print(f"[THOUGHT HOOK] Notice: create_chat_completion template wrapper skipped: {e}")
 
 
-# Run once on import
-patch_llama_chat_template_kwargs()
+class BatchRelativeScoresView:
+    """
+    Maps absolute [n_past : n_past + n_tokens] slices and [idx] lookups into a fixed (n_batch, n_vocab) buffer.
+    Prevents ValueError broadcast shape crashes during speculative decoding (e.g. LlamaPromptLookupDecoding
+    or GgufDraftModel) where eval() decodes [last_token] + draft_tokens with self._logits_all=True while
+    scores is allocated with n_batch rows instead of n_ctx rows.
+    """
+    def __init__(self, backing_array):
+        self._buf = backing_array
+        self._n_batch = backing_array.shape[0]
+        self._offset = 0
+        self._last_len = 1
+
+    @property
+    def shape(self):
+        return self._buf.shape
+
+    @property
+    def dtype(self):
+        return self._buf.dtype
+
+    def __getitem__(self, key):
+        if isinstance(key, tuple) and len(key) == 2:
+            row_key, col_key = key
+            if isinstance(row_key, slice):
+                start = row_key.start or 0
+                stop = row_key.stop if row_key.stop is not None else (start + 1)
+                n_tok = max(1, min(self._n_batch, stop - start))
+                self._offset = start
+                self._last_len = n_tok
+                return self._buf[0:n_tok, col_key]
+            elif isinstance(row_key, int):
+                rel = (row_key - self._offset) if row_key >= 0 else (self._last_len + row_key)
+                rel = max(0, min(rel, self._n_batch - 1))
+                return self._buf[rel, col_key]
+        return self._buf[key]
+
+    def __setitem__(self, key, value):
+        self.__getitem__(key)[...] = value
+
+def wrap_model_scores_buffer(model):
+    """
+    Wraps model.scores in BatchRelativeScoresView if model has scores allocated as an ndarray.
+    """
+    if model is not None and hasattr(model, "scores") and model.scores is not None:
+        try:
+            if not isinstance(model.scores, BatchRelativeScoresView):
+                model.scores = BatchRelativeScoresView(model.scores)
+        except Exception as e:
+            print(f"[ENGINE] Warning wrapping model scores buffer: {e}")
+    return model
+
+def patch_gguf_architecture(model_path: str, new_arch: str = "llama", default_arch: str = None) -> bool:
+    """
+    Repairs corrupted Gemma/Qwen4/pre-tokenizer metadata in a GGUF file header.
+    Opens read-only first and only opens 'r+b' if a known safe repair is queued.
+    Never overwrites unknown/unlisted architectures to 'llama'.
+    Returns True if successfully patched.
+    """
+    if default_arch and not new_arch:
+        new_arch = default_arch
+    if not model_path or not os.path.exists(model_path):
+        return False
+    try:
+        with open(model_path, "rb") as f:
+            magic = f.read(4)
+            if magic != b"GGUF":
+                return False
+            _version = struct.unpack("<I", f.read(4))[0]
+            _tensor_count = struct.unpack("<Q", f.read(8))[0]
+            kv_count = struct.unpack("<Q", f.read(8))[0]
+
+            def read_str_meta(file_obj):
+                pos = file_obj.tell()
+                length = struct.unpack("<Q", file_obj.read(8))[0]
+                val_pos = file_obj.read(length)
+                return pos, length, val_pos.decode("utf-8", errors="ignore")
+
+            def skip_value(file_obj, val_type):
+                if val_type in [0, 1, 7]: file_obj.read(1)
+                elif val_type in [2, 3]: file_obj.read(2)
+                elif val_type in [4, 5, 6]: file_obj.read(4)
+                elif val_type in [10, 11, 12]: file_obj.read(8)
+                elif val_type == 8:
+                    length = struct.unpack("<Q", file_obj.read(8))[0]
+                    file_obj.read(length)
+                elif val_type == 9:
+                    item_type = struct.unpack("<I", file_obj.read(4))[0]
+                    array_len = struct.unpack("<Q", file_obj.read(8))[0]
+                    for _ in range(array_len): skip_value(file_obj, item_type)
+
+            # First pass: collect KV keys and find general.architecture
+            kv_records = []
+            arch_key_info = None
+
+            for _ in range(kv_count):
+                key_pos, key_len, key_str = read_str_meta(f)
+                val_type = struct.unpack("<I", f.read(4))[0]
+                val_start_pos = f.tell()
+
+                if key_str.rstrip("\x00") == "general.architecture" and val_type == 8:
+                    val_str_pos, val_str_len, val_str = read_str_meta(f)
+                    arch_key_info = (val_str_pos, val_str_len, val_str.rstrip("\x00"))
+                elif val_type == 8: # String value type
+                    val_str_pos, val_str_len, val_str = read_str_meta(f)
+                    kv_records.append((key_pos, key_len, key_str, val_start_pos, val_type, val_str_pos, val_str_len, val_str.rstrip("\x00")))
+                    continue
+                else:
+                    skip_value(f, val_type)
+
+                kv_records.append((key_pos, key_len, key_str, val_start_pos, val_type, None, None, None))
+
+        if not arch_key_info:
+            return False
+
+        val_str_pos, val_str_len, orig_arch = arch_key_info
+        orig_arch_clean = orig_arch.rstrip("\x00")
+
+        # Scan key prefixes and string metadata values in file first
+        detected_prefix = None
+        tokenizer_model = None
+        tokenizer_pre = None
+        general_name = None
+        has_qwen4_keys = False
+        for rec in kv_records:
+            k_str = rec[2].rstrip("\x00")
+            val_str = rec[7].rstrip("\x00") if rec[7] else None
+
+            if ".context_length" in k_str or ".block_count" in k_str:
+                detected_prefix = k_str.split(".")[0].lower()
+            if any(m in k_str for m in (".ple.layers", ".hyper_connection.", ".attention.indexer.")):
+                has_qwen4_keys = True
+
+            if k_str == "tokenizer.ggml.model" and val_str:
+                tokenizer_model = val_str.lower()
+            elif k_str == "tokenizer.ggml.pre" and val_str:
+                tokenizer_pre = val_str.lower()
+            elif k_str in ("general.name", "general.basename") and val_str:
+                general_name = val_str.lower()
+
+        KNOWN_NATIVE_ARCHS = {
+            "llama", "gemma", "gemma2", "gemma3", "gemma3n", "gemma4", "gemma4-assistant",
+            "muse", "glimmer", "muse-glimmer", "nemotron", "nemotron_h", "nemotron_h_moe",
+            "gpt-oss", "olmo", "olmo2", "olmoe", "phi", "phi2", "phi3", "deepseek",
+            "deepseek2", "deepseek3", "qwen", "qwen2", "qwen3", "qwen3moe", "qwen35", "qwen35moe",
+            "qwen4", "qwen4exp", "qwen4exp_ple", "granite", "granitemoe", "granitehybrid",
+            "command-r", "cohere2", "dbrx", "chatglm", "glm4", "glm4moe",
+            "rwkv6", "rwkv7", "chameleon", "bitnet", "t5", "t5encoder", "exaone", "exaone4",
+            "exaone-moe", "smollm3", "lfm2", "lfm2moe", "lfm3", "clip", "mamba", "mamba2", "jamba",
+            "starcoder", "starcoder2", "internlm2", "minicpm", "minicpm3", "ricursive",
+            "inkling2", "inkling2_loop"
+        }
+
+        orig_arch_lower = orig_arch_clean.lower()
+        model_base = os.path.basename(model_path).lower()
+
+        # --- EDGE CASE GUARD PROTOCOL ---
+        # Guard 1: Detect damaged Gemma models that were corrupted to 'llama' by a previous buggy patch pass
+        is_corrupted_gemma = False
+        gemma_restore_arch = None
+        if orig_arch_lower == "llama":
+            if tokenizer_model and "gemma" in tokenizer_model:
+                is_corrupted_gemma = True
+                gemma_restore_arch = tokenizer_model
+            elif general_name and "gemma" in general_name:
+                is_corrupted_gemma = True
+                gemma_restore_arch = "gemma4" if ("gemma-4" in general_name or "gemma4" in general_name) else ("gemma2" if ("gemma-2" in general_name or "gemma2" in general_name) else "gemma")
+            elif "gemma" in model_base:
+                is_corrupted_gemma = True
+                gemma_restore_arch = "gemma4" if ("gemma-4" in model_base or "gemma4" in model_base) else ("gemma2" if ("gemma-2" in model_base or "gemma2" in model_base) else "gemma")
+
+        # Guard 2: Detect damaged Qwen4 models that were corrupted to 'llama' by a previous buggy patch pass
+        is_corrupted_qwen4 = False
+        qwen4_restore_arch = None
+        if orig_arch_lower == "llama" and not is_corrupted_gemma:
+            if (
+                (tokenizer_pre and "qwen4" in tokenizer_pre)
+                or (general_name and ("qwen4" in general_name or "qwen-4" in general_name))
+                or ("qwen4" in model_base or "qwen-4" in model_base)
+                or has_qwen4_keys
+            ):
+                is_corrupted_qwen4 = True
+                if val_str_len == 12:
+                    qwen4_restore_arch = "qwen4exp_ple"
+                elif val_str_len >= 8:
+                    qwen4_restore_arch = "qwen4exp"
+                else:
+                    qwen4_restore_arch = "qwen4"
+
+        # Determine target architecture
+        if is_corrupted_gemma and gemma_restore_arch:
+            print(f"[GGUF GUARD] Detected corrupted Gemma model tagged as llama; auto-restoring to '{gemma_restore_arch}'.")
+            target_arch = gemma_restore_arch
+        elif is_corrupted_qwen4 and qwen4_restore_arch:
+            print(f"[GGUF GUARD] Detected corrupted Qwen4 model tagged as llama; auto-restoring to '{qwen4_restore_arch}'.")
+            target_arch = qwen4_restore_arch
+        else:
+            # NEVER blindly overwrite an unknown/unlisted architecture to 'llama' (prevents irreversible GGUF corruption).
+            _ = (KNOWN_NATIVE_ARCHS, new_arch, default_arch)
+            target_arch = orig_arch_clean
+
+        pending_writes = []
+
+        # Queue general.architecture restore if needed
+        if orig_arch_clean != target_arch:
+            target_bytes = target_arch.encode("utf-8")
+            if len(target_bytes) <= val_str_len:
+                pending_writes.append((
+                    val_str_pos + 8,
+                    target_bytes + b"\x00" * (val_str_len - len(target_bytes)),
+                    f"[GGUF PATCH] Patched general.architecture: '{orig_arch_clean}' -> '{target_arch}'"
+                ))
+            else:
+                print(f"[GGUF PATCH] Cannot patch architecture string: '{target_arch}' is longer than '{orig_arch_clean}'")
+
+        # Auto-heal: Repair unrecognized pre-tokenizers (e.g. minicpm5 -> default)
+        for rec in kv_records:
+            k_str, val_str_p, val_str_l, val_s = rec[2].rstrip("\x00"), rec[5], rec[6], rec[7]
+            if k_str == "tokenizer.ggml.pre" and val_s and val_str_p is not None:
+                if val_s.rstrip("\x00").lower() == "minicpm5":
+                    new_pre = "default"
+                    new_pre_bytes = new_pre.encode("utf-8")
+                    if len(new_pre_bytes) <= val_str_l:
+                        pending_writes.append((
+                            val_str_p + 8,
+                            new_pre_bytes + b"\x00" * (val_str_l - len(new_pre_bytes)),
+                            f"[GGUF PATCH] Patched tokenizer.ggml.pre: '{val_s}' -> '{new_pre}'"
+                        ))
+
+        # Auto-heal: If tokenizer.ggml.model was previously corrupted to 'llama' on a Gemma model, restore it back to 'gemma4' or 'gemma'
+        if "gemma" in orig_arch_lower or is_corrupted_gemma:
+            for rec in kv_records:
+                k_str, val_str_p, val_str_l, val_s = rec[2].rstrip("\x00"), rec[5], rec[6], rec[7]
+                if k_str == "tokenizer.ggml.model" and val_s and "llama" in val_s.lower() and val_str_p is not None:
+                    new_val = gemma_restore_arch or ("gemma4" if val_str_l >= 6 else "gemma")
+                    new_val_bytes = new_val.encode("utf-8")
+                    if len(new_val_bytes) <= val_str_l:
+                        pending_writes.append((
+                            val_str_p + 8,
+                            new_val_bytes + b"\x00" * (val_str_l - len(new_val_bytes)),
+                            f"[GGUF RESTORE] Restored '{k_str}' back to '{new_val}' (was corrupted to '{val_s}')"
+                        ))
+
+        # Restore key prefixes if the detected prefix doesn't match the target architecture
+        if detected_prefix and f"{detected_prefix}." != f"{target_arch}.":
+            old_prefix = f"{detected_prefix}."
+            new_prefix = f"{target_arch}."
+            prefix_patched_count = 0
+            for rec in kv_records:
+                key_pos, key_len, key_str = rec[0], rec[1], rec[2]
+                clean_key = key_str.rstrip("\x00")
+                if clean_key.startswith(old_prefix):
+                    new_key_str = new_prefix + clean_key[len(old_prefix):]
+                    new_key_bytes = new_key_str.encode("utf-8")
+                    if len(new_key_bytes) <= key_len:
+                        padded_bytes = new_key_bytes + b"\x00" * (key_len - len(new_key_bytes))
+                        pending_writes.append((key_pos + 8, padded_bytes, ""))
+                        prefix_patched_count += 1
+                    else:
+                        print(f"[GGUF PATCH] Cannot patch key '{clean_key}' because new key '{new_key_str}' is longer.")
+            if prefix_patched_count > 0:
+                pending_writes.append((-1, b"", f"[GGUF PATCH] Patched {prefix_patched_count} KV key prefixes from '{old_prefix}' to '{new_prefix}'"))
+
+        if not pending_writes:
+            return False
+
+        with open(model_path, "r+b") as f:
+            for offset, payload, msg in pending_writes:
+                if offset >= 0:
+                    f.seek(offset)
+                    f.write(payload)
+                if msg:
+                    print(msg)
+
+        return True
+    except Exception as patch_err:
+        print(f"[GGUF PATCH] Failed to patch model architecture: {patch_err}")
+        return False
 
 
 def awaken_live_agent(agent_path):
     """Launches the Live Agent as an independent background process and returns the handle."""
-    if not os.path.exists(agent_path):
-        print(f"Error: Could not find Live Agent at {agent_path}")
+    if not agent_path or os.path.islink(str(agent_path)):
+        print(f"[SECURITY RESTRICTION] Rejected invalid or symlink Live Agent path: {agent_path}")
         return None
-    
+    real_p = os.path.realpath(str(agent_path))
+    allowed_root = os.path.realpath(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+    try:
+        in_root = os.path.commonpath([allowed_root, real_p]) == allowed_root
+    except ValueError:
+        in_root = False
+    if not in_root or not real_p.lower().endswith(".py") or not os.path.isfile(real_p):
+        print(f"[SECURITY RESTRICTION] Live Agent path outside permitted root or not a .py file: {agent_path}")
+        return None
+
     try:
         # Using subprocess.Popen keeps it running in the background.
         if sys.platform == "win32":
             CREATE_NO_WINDOW = 0x08000000
-            proc = subprocess.Popen([sys.executable, agent_path], creationflags=CREATE_NO_WINDOW)
+            proc = subprocess.Popen([sys.executable, real_p], creationflags=CREATE_NO_WINDOW)
         else:
-            proc = subprocess.Popen([sys.executable, agent_path])
+            proc = subprocess.Popen([sys.executable, real_p])
         return proc
     except Exception as e:
         print(f"Failed to awaken Live Agent: {e}")
@@ -712,28 +741,9 @@ class HardwareProfile:
     
     @staticmethod
     def initialize_gpu_acceleration():
-        """Links bundled Misc/CUDA DLLs first, then adds the latest system CUDA toolkit to the DLL search path."""
+        """Finds the latest CUDA toolkit installation and adds it to the DLL search path."""
         if sys.platform != "win32": return
-
-        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        bundled_candidates = [os.path.join(repo_root, "Misc", "CUDA")]
-        if getattr(sys, "frozen", False):
-            bundled_candidates.insert(0, os.path.join(os.path.dirname(sys.executable), "Misc", "CUDA"))
-
-        cur_path_parts = os.environ.get("PATH", "").split(os.pathsep)
-        for local_cuda in bundled_candidates:
-            if os.path.isdir(local_cuda):
-                try:
-                    if hasattr(os, 'add_dll_directory'):
-                        os.add_dll_directory(local_cuda)
-                    if local_cuda not in cur_path_parts:
-                        os.environ["PATH"] = local_cuda + os.pathsep + os.environ.get("PATH", "")
-                        cur_path_parts.insert(0, local_cuda)
-                    print(f"[HARDWARE] Apex Bundled CUDA Link Established: {local_cuda}")
-                except Exception as e:
-                    print(f"[HARDWARE] Bundled CUDA DLL Link Failed ({local_cuda}): {e}")
-                break
-
+        
         import glob
         cuda_path = None
         base_install = r"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA"
@@ -741,9 +751,7 @@ class HardwareProfile:
         if os.path.exists(base_install):
             versions = glob.glob(os.path.join(base_install, "v*")) 
             if versions:
-                v12 = [v for v in versions if os.path.basename(v).startswith("v12")]
-                selected = sorted(v12)[-1] if v12 else sorted(versions)[-1]
-                cuda_path = os.path.join(selected, "bin")
+                cuda_path = os.path.join(sorted(versions)[-1], "bin")
         
         if not cuda_path:
             cuda_path = os.environ.get('CUDA_PATH') or os.environ.get('CUDA_HOME')
@@ -884,7 +892,7 @@ class MediaProcessor:
     """Consolidated engine for auto-watching and batch processing media."""
     def __init__(self, chatbot_app):
         self.app = chatbot_app
-        self.stop_event = chatbot_app.stop_process
+        self.stop_event = getattr(chatbot_app, "app_shutdown_event", chatbot_app.stop_process)
         self._watcher_thread = None
 
     def start_watcher(self, folder_path):
@@ -933,7 +941,7 @@ class SystemMonitor:
     def __init__(self, chatbot_app):
         self.app = chatbot_app
         self.gpu_handle = None
-        self.stop_event = chatbot_app.stop_process
+        self.stop_event = getattr(chatbot_app, "app_shutdown_event", chatbot_app.stop_process)
         self.process_queue = chatbot_app.process_queue
 
     def start(self):
@@ -1230,12 +1238,6 @@ def log_uncaught_exception(exc_type, exc_value, exc_traceback):
     except: pass
     print("--- UNCAUGHT EXCEPTION ---", file=sys.__stderr__)
     traceback.print_exception(exc_type, exc_value, exc_traceback, file=sys.__stderr__)
-    for _stream in (sys.stdout, sys.stderr):
-        try:
-            if _stream is not None and callable(getattr(_stream, "flush", None)):
-                _stream.flush()
-        except Exception:
-            pass
     
     try:
         root = tk.Tk(); root.withdraw()

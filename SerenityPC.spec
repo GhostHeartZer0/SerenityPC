@@ -3,13 +3,17 @@ import os
 import re
 from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
 
-app_version = "1.10.0"
+app_version = "1.10.3"
 changelog_path = os.path.join(os.path.dirname(os.path.abspath(SPEC)), "CHANGELOG.md") if 'SPEC' in globals() and SPEC else "CHANGELOG.md"
 if os.path.exists(changelog_path):
     try:
         with open(changelog_path, "r", encoding="utf-8") as f:
             _cl_text = f.read()
-            match = re.search(r"## Current Version:\s*\n+### Version\s+([^\s\n]+)", _cl_text) or re.search(r"^### Version\s+([^\s\n]+)\s*\(Release\)", _cl_text, re.MULTILINE)
+            match = (
+                re.search(r"##\s*Current Version:\s*\[?v?([^\s\]\n]+)\]?", _cl_text)
+                or re.search(r"## Current Version:\s*\n+### Version\s+([^\s\n]+)", _cl_text)
+                or re.search(r"^### Version\s+([^\s\n]+)\s*\(Release\)", _cl_text, re.MULTILINE)
+            )
             if match:
                 app_version = match.group(1).strip()
     except Exception:
@@ -17,23 +21,38 @@ if os.path.exists(changelog_path):
 
 exe_name = os.environ.get("APP_NAME") or f"SerenityPC Legacy v{app_version}"
 
-system_datas = []
-for root, dirs, files in os.walk('System'):
-    # Exclude duplicate Media assets, tests, and bytecode caches from embedded System bundle
-    dirs[:] = [d for d in dirs if d not in ('Media', 'tests', '__pycache__')]
-    for f in files:
-        full_path = os.path.join(root, f)
-        rel_dir = os.path.relpath(root, '.')
-        system_datas.append((full_path, rel_dir))
+def _collect_clean_system_datas():
+    """Allowlist static code/assets under System/ and exclude live user DBs, keys, configs, and logs."""
+    out = []
+    skip_dirs = {"Media", "Logs", "vault", "research", "tests", "__pycache__"}
+    allowed_exts = {".py", ".ico", ".png", ".svg", ".md", ".txt"}
+    allowed_json = {"serenity_config.json", "subagents.json"}
+    blocked_names = {
+        "config.json", "vault_state.json", "rlhf_logs.json",
+        "dmn_backbone.json", "rgb_state.json",
+    }
+    for root, dirs, files in os.walk("System"):
+        dirs[:] = [d for d in dirs if d not in skip_dirs and not d.startswith(".")]
+        for fname in files:
+            low = fname.lower()
+            if low in blocked_names or low.startswith(".env"):
+                continue
+            if low.endswith((".db", ".sqlite", ".sqlite3", ".dpapi", ".encz", ".bak", ".log", ".smp")):
+                continue
+            _, ext = os.path.splitext(low)
+            if ext in allowed_exts or low in allowed_json:
+                src = os.path.join(root, fname)
+                out.append((src, os.path.relpath(root, ".")))
+    return out
+
 
 datas = [
-    ('Users', 'Users'),
     ('Media', 'Media'),
     ('Media', 'System/Media'),
     ('Docs', 'Docs'),
     ('Tools', 'Tools'),
     ('serenity_resources.py', '.'),
-] + system_datas
+] + _collect_clean_system_datas()
 
 if os.path.exists('Models/For More Models....txt'):
     datas.append(('Models/For More Models....txt', 'Models'))
@@ -103,6 +122,10 @@ a = Analysis(
         'System.serenity_utils',
         'System.kv_manager',
         'System.tool_registry',
+        'System.autonomy_core',
+        'System.autonomous_research_loop',
+        'System.autonomy_ui_wiring',
+        'System.settings_tabs',
         'System.modular_registry',
         'System.markdown_engine',
         'System.settings_ui',

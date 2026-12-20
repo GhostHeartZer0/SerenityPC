@@ -369,7 +369,7 @@ class TestToolRegistryAndOrchestrationSync(unittest.TestCase):
 
         res_out = json.loads(tr.execute("check_serenity_mailbox", {"folder": "outbox", "sync_deaddrop": False}))
         self.assertEqual(res_out["folder"], "outbox")
-        tr.courier.mailbox.list_outbox.assert_called_once_with(("pending", "queued_offline", "failed"))
+        tr.courier.mailbox.list_outbox.assert_called_once_with(("pending", "queued_offline", "failed", "dead_letter"))
 
     def test_delegate_subtask_no_positional_arg_and_stop_merge_all_tiers(self):
         from System.tool_registry import GemmaToolRegistry
@@ -645,9 +645,8 @@ class TestToolRegistryAndOrchestrationSync(unittest.TestCase):
         turn2_msgs = seen_native[1][0]
         asst_tc = [m for m in turn2_msgs if m.get("role") == "assistant"][0]
         self.assertEqual(asst_tc["content"], "")
-        import json as _json
-        self.assertIsInstance(asst_tc["tool_calls"][0]["function"]["arguments"], str)
-        self.assertEqual(_json.loads(asst_tc["tool_calls"][0]["function"]["arguments"]), {"path": "a.py"})
+        self.assertIsInstance(asst_tc["tool_calls"][0]["function"]["arguments"], dict)
+        self.assertEqual(asst_tc["tool_calls"][0]["function"]["arguments"], {"path": "a.py"})
         self.assertEqual(turn2_msgs[-1]["role"], "tool")
         self.assertEqual(turn2_msgs[-1]["tool_call_id"], asst_tc["tool_calls"][0]["id"])
 
@@ -670,6 +669,36 @@ class TestToolRegistryAndOrchestrationSync(unittest.TestCase):
         self.assertIn("def read_file", seen_fb[0][0][0]["content"])
         self.assertEqual(seen_fb[1][0][-1]["role"], "user")
         self.assertIn("beta=2", seen_fb[1][0][-1]["content"])
+
+    def test_qwen4_jinja_template_requires_dict_arguments(self):
+        import jinja2
+        qwen4_tpl = (
+            "{%- for m in messages -%}"
+            "{%- if m.get('tool_calls') -%}"
+            "{%- for tc in m['tool_calls'] -%}"
+            "{%- set args = tc['function']['arguments'] -%}"
+            "{%- if args is mapping -%}"
+            "{{ tc['function']['name'] }}:{{ args|tojson }}"
+            "{%- elif args is not none and (args is not string or (args|trim) != '') -%}"
+            "{{ raise_exception('Unexpected argument types. Expected dict.') }}"
+            "{%- endif -%}"
+            "{%- endfor -%}"
+            "{%- endif -%}"
+            "{%- endfor -%}"
+        )
+        env = jinja2.Environment()
+        def _raise(msg): raise ValueError(msg)
+        tpl = env.from_string(qwen4_tpl)
+        rendered = tpl.render(
+            messages=[{"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "read_file", "arguments": {"path": "a.py"}}}]}],
+            raise_exception=_raise,
+        )
+        self.assertIn("read_file:", rendered)
+        with self.assertRaises(ValueError):
+            tpl.render(
+                messages=[{"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "read_file", "arguments": '{"path": "a.py"}'}}]}],
+                raise_exception=_raise,
+            )
 
 
 if __name__ == "__main__":

@@ -1,0 +1,103 @@
+SERENITYPC — HUMAN OVERVIEW
+============================
+
+Serenity is a local-first AI companion & runtime that runs .gguf models via llama.cpp,
+with a seven-level persona stack, P2P messaging, deep tool access, and a growing
+Serenity Ecosystem.
+
+THE SEVEN LEVELS
+----------------
+Lvl 1 — Speedy      : raw speed, quick audits.
+Lvl 2 — Helper      : search, mail, general help.
+Lvl 3 — Collaborator: collaboration & bookkeeping.
+Lvl 4 — Confidant   : venting / emotional support.
+Lvl 5 — Brains      : intelligence — first-principles math, logic, verification.
+Lvl 6 — Serenity Prime (Orchestrator): can subagent any of Lvl 1–5, or do heavy
+        long-form tasks itself.
+Lvl 7 — Cecilia     : truth-seeking fallen angel.
+
+CORE CAPABILITIES
+-----------------
+INPUT & INTERACTION
+- Voice input, photo / audio / video / file attachments (model must support them;
+  an mmproj multimedia projector may be required).
+- Halt & send buttons, last-prompt retrieval, waiting-on-tool-calls toggle.
+- Media generation & media rendering placement.
+- Hover tips, scroll lock toggle, speed & size info dropdowns in the response window.
+- Avatar in the corner that reflects Serenity's current state.
+- Time grounding.
+
+HISTORY
+- History options, ghost mode.
+- History lookup: turbovec / keyword / off; usage: all / window / off; lookup scope.
+- History filename schema, history trim proposals.
+
+DEEP COOK & WORKFLOWS
+- Deep-cook iterative processing: toggle / oneshot, cycle target, OTL memory /
+  model handling.
+- ExPERT workflow.
+- Autosave on close / end, manual, or off.
+
+BACKEND LOGS
+- Self-analysis, lock & logout, clear log, subagent log, thought log, tool log,
+  error / chat-template log, diag log.
+
+MODEL & SAMPLING SETTINGS
+- .gguf selection.
+- Parameters: GPU layers, ctx size, batch size, temp & other sampling params.
+- Dynamic parameter auto-tune, param templates, dynamic (auto) GPU layer offload,
+  loading benchmark, VRAM target.
+- MOE attention offload, sliding attention offload, repeat guard, reasoning
+  strengths, reasoning toggle.
+- Response headroom depth, overfill behavior, ctx auto scaling, response length.
+- Halt options, streaming behavior.
+- Sliding attention offload, k & v cache formats, MTP speculative decoding.
+- Video processing chunk size.
+
+SUBAGENTS
+- Lvls 1–5 usable as subagents for Lvls 6 & 7.
+- Subagent minimum / many setting, hide Lvl 7 option.
+- Subagent delegation presets & handoff reporting.
+
+DMN (DEFAULT MODE NETWORK)
+- DMN toggle / timeout, DMN insights.
+
+FILES, TERMINAL & SYSTEM
+- Read & patch local files with permission levels; risky-call allow/deny popup.
+- Run terminal commands, expanded file access toggle, cmd terminal.
+- View system stats, new system-sensing setup.
+- Kiwix ZIM archive searching.
+
+OFFLINE & AUTONOMY
+- Offline mode; autonomy mode only allowed when offline is on.
+
+PROFILES & PRIVACY
+- User profiles with PQC (post-quantum crypto) vault encryption.
+- Callsign, addressing style, default / public profiles.
+- Telemetry tracking (toggleable).
+
+P2P & SERENITY ECOSYSTEM
+- P2P & S2S messaging.
+- Ongoing integration with the Serenity Ecosystem: messages / deaddrops for
+  SerenityDev, Brainuke, and other Serenity instances.
+
+APPEARANCE
+- 8 themes & dark mode, font selections & sizes, marquee toggle, scaling center,
+  color overrides.
+
+FORMATTING & GENERATION
+- Formatting settings, system prompt editor, tool selections & generation caps,
+  GenAI options, loading bar & status area config, STT device / language,
+  tutorial walkthrough.
+
+FORKS
+- Legacy: for older devices & CPU-only mode.
+- Environment M: autonomous research / long-form custom work & deep dives
+  (pause/resumable, DMN replacement), plus GGUForge model editor / trainer linked
+  with Unsloth Desktop.
+- Feature Lab: where ideas get tested.
+
+TESTING & TRAINING
+- Wringer & Debate testing frameworks, custom Wringer datasets.
+- Training Station with auto-imports from Gamerenity.
+- SerenityDev logs & research material to turn into training frameworks.

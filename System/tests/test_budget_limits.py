@@ -15,9 +15,12 @@ from System.budget_limits import (  # noqa: E402
     FLOORS,
     SANITY_CAPS,
     BudgetTracker,
+    apply_tool_output_guard,
     enforce_tool_cap,
     filter_definitions,
+    guard_tool_output,
     load_limits,
+    load_tool_output_guard,
     save_budget_vars,
     tool_is_disabled,
 )
@@ -273,3 +276,149 @@ def test_save_budget_vars_echo_skipped_when_value_unchanged():
     save_budget_vars(app, vd, writeback=True)
     assert vd["budget_step_var"].sets == 0
     assert app.config["max_tokens_per_step"] == 4096
+
+
+def test_set_live_prompt_tokens_overwrites_and_resets():
+    t = BudgetTracker()
+    t.set_live_prompt_tokens(12000)
+    assert t.live_prompt_tokens == 12000
+    t.set_live_prompt_tokens(4500)
+    assert t.live_prompt_tokens == 4500
+    t.set_live_prompt_tokens(0)
+    assert t.live_prompt_tokens == 0
+
+
+def test_context_snapshot_uses_live_model_n_tokens_and_n_ctx():
+    mdl = types.SimpleNamespace(n_tokens=9400, n_ctx=lambda: 65536)
+    app = _fake_app(model=mdl)
+    t = BudgetTracker(app=app)
+    used, size = t.context_snapshot()
+    assert used == 9400
+    assert size == 65536
+
+
+def test_context_snapshot_zero_when_messages_cleared_and_live_reset():
+    mdl = types.SimpleNamespace(n_tokens=9400, n_ctx=lambda: 65536)
+    app = _fake_app(model=mdl)
+    app.messages = []
+    t = BudgetTracker(app=app)
+    t.set_live_prompt_tokens(0)
+    used, size = t.context_snapshot()
+    assert used == 0
+    assert size == 65536
+
+
+# --- tool_output_guard (60/40 head+tail + temp spill) ----
+
+def test_guard_tool_output_passes_under_limit():
+    assert guard_tool_output("hello world", "run_terminal_command", max_chars=12000) == "hello world"
+
+
+def test_guard_tool_output_head_tail_and_spill(tmp_path, monkeypatch):
+    import json
+    import tempfile
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    head_part = "HEAD_MARKER\n" + ("A" * 10000)
+    tail_part = ("B" * 10000) + "\nTAIL_MARKER"
+    raw = head_part + "\n" + tail_part
+    out = guard_tool_output(raw, "run_terminal_command", max_chars=4000, head_ratio=0.6, spill_to_file=True)
+    assert out.startswith("HEAD_MARKER")
+    assert out.endswith("TAIL_MARKER")
+    assert "TOOL OUTPUT TRUNCATED BY GUARD" in out
+    assert "Full output saved to:" in out
+    spilled = list(tmp_path.glob("serenity_tool_run_terminal_command_*.txt"))
+    assert len(spilled) == 1
+    assert spilled[0].read_text(encoding="utf-8") == raw
+
+    # JSON output remains valid JSON
+    jraw = json.dumps({"items": ["x" * 6000, "y" * 6000]})
+    jout = guard_tool_output(jraw, "web_search", max_chars=2000, spill_to_file=False)
+    parsed = json.loads(jout)
+    assert parsed["status"] == "truncated_by_tool_output_guard"
+
+
+def test_apply_tool_output_guard_overrides_and_high_token_cap(tmp_path, monkeypatch):
+    import tempfile
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    cfg = {"tool_output_token_cap": 262144}
+
+    # read_file gets 24,000 default cap
+    rf_ok = "R" * 20000
+    assert apply_tool_output_guard(rf_ok, "read_file", cfg) == rf_ok
+    rf_big = "R" * 26000
+    assert "TOOL OUTPUT TRUNCATED BY GUARD" in apply_tool_output_guard(rf_big, "read_file", cfg)
+
+    # list_directory gets 10,000 default cap
+    ld_big = "L" * 11000
+    assert "TOOL OUTPUT TRUNCATED BY GUARD" in apply_tool_output_guard(ld_big, "list_directory", cfg)
+
+    # run_terminal_command gets 12,000 default cap even when tool_output_token_cap is 262144
+    tc_big = "T" * 15000
+    assert "TOOL OUTPUT TRUNCATED BY GUARD" in apply_tool_output_guard(tc_big, "run_terminal_command", cfg)
+
+    # Explicit user override respected
+    cfg_ovr = {"tool_output_guard": {"per_tool_overrides": {"list_directory": 15000}}}
+    assert apply_tool_output_guard(ld_big, "list_directory", cfg_ovr) == ld_big
+
+    # Disabled bypasses guard
+    assert apply_tool_output_guard(tc_big, "run_terminal_command", {"tool_output_guard": {"enabled": False}}) == tc_big
+
+
+def test_save_budget_vars_persists_tool_output_guard():
+    app = types.SimpleNamespace(config={}, budget_tracker=None)
+    vd = {
+        "tool_guard_enabled_var": _Var(False),
+        "tool_guard_max_chars_var": _Var("100"),  # below floor 2000
+        "tool_guard_spill_var": _Var(False),
+    }
+    save_budget_vars(app, vd, writeback=False)
+    assert vd["tool_guard_max_chars_var"].get() == "100"
+    assert app.config["tool_output_guard"]["max_chars_per_call"] == 2000
+    assert app.config["tool_output_guard"]["enabled"] is False
+    assert app.config["tool_output_guard"]["spill_to_temp_file"] is False
+
+    save_budget_vars(app, vd, writeback=True)
+    assert vd["tool_guard_max_chars_var"].get() == "2000"
+
+
+def test_tool_guard_emits_clamped_log_and_supports_per_tool_max_chars(capsys):
+    from System.budget_limits import apply_tool_output_guard
+    big = "X" * 9000
+    cfg = {"tool_output_guard": {"enabled": True, "max_chars_per_call": 12000, "per_tool_max_chars": {"custom_tool": 4000}}}
+    out = apply_tool_output_guard(big, "custom_tool", cfg)
+    assert len(out) < len(big)
+    captured = capsys.readouterr().out
+    assert "[TOOL GUARD] Clamped custom_tool: 9000 ->" in captured
+
+
+def test_get_subagent_max_tokens_enforces_tier_floors():
+    from System.budget_limits import get_subagent_max_tokens
+    assert get_subagent_max_tokens(1, {"max_tokens": 512}, {}) >= 6144
+    assert get_subagent_max_tokens(4, {"max_tokens": 1024}, {}) >= 6144
+    assert get_subagent_max_tokens(5, {"max_tokens": 2048}, {}) >= 8192
+    assert get_subagent_max_tokens(5, {"max_tokens": 32768}, {}) == 32768
+
+
+def test_spill_aged_tool_outputs_preserves_recent_and_spills_old(tmp_path):
+    from System.budget_limits import spill_aged_tool_outputs
+    msgs = [
+        {"role": "user", "content": "hi"},
+        {"role": "tool", "name": "read_file", "content": "A" * 5000},
+        {"role": "assistant", "content": "ok"},
+        {"role": "tool", "name": "run_terminal_command", "content": "B" * 5000},
+    ]
+    out, count = spill_aged_tool_outputs(msgs, tmp_path, keep_recent_turns=2, min_chars=2000)
+    assert count == 1
+    assert out[1]["content"].startswith("[Cached: turn_1_read_file.txt, ")
+    assert out[3]["content"] == "B" * 5000
+    assert (tmp_path / "turn_1_read_file.txt").read_text(encoding="utf-8") == "A" * 5000
+
+
+def test_part_e_escalation_helpers_present():
+    from System.budget_limits import DEFAULT_MAX_SESSION_ESCALATIONS, BudgetTracker, estimate_escalation_cost
+    assert DEFAULT_MAX_SESSION_ESCALATIONS == 10
+    bt = BudgetTracker()
+    ok, cnt, cap = bt.can_escalate({"max_session_escalations": 2})
+    assert ok is True and cnt == 0 and cap == 2
+    assert bt.record_escalation() == 1
+    assert isinstance(estimate_escalation_cost(None, 6), str)

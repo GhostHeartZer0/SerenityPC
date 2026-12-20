@@ -14,11 +14,15 @@ class KVManager:
     Manages the context window by pruning messages when they exceed
     the maximum context threshold or computing dynamic auto-scaling targets.
     """
-    CTX_LADDER = (2048, 4096, 6144, 8192, 12288, 16384, 24576, 32768, 40860, 49152, 57344, 65536, 81920, 98304, 114688, 131072, 163840, 196608, 229376, 262144)
+    # App-level context ceiling: highest openly-available context window (Llama 4 Scout,
+    # 10,485,760 tok). This replaces the old hard 262144 (256K) app cap; per-model clamping
+    # still applies via llama_model_n_ctx_train in ChatbotApp._get_model_max_ctx_cap.
+    APP_CTX_CEILING = 10485760
+    CTX_LADDER = (2048, 4096, 6144, 8192, 12288, 16384, 24576, 32768, 40860, 49152, 57344, 65536, 81920, 98304, 114688, 131072, 163840, 196608, 229376, 262144, 327680, 393216, 524288, 655360, 786432, 1048576, 2097152, 3145728, 5242880, 10485760)
 
     def __init__(
         self,
-        max_context_tokens: int = 262144,
+        max_context_tokens: int = APP_CTX_CEILING,
         prune_ratio: float = 0.5,
         fluff_trim_enabled: bool = True,
         fluff_trim_endpoint: Optional[str] = None,
@@ -78,7 +82,7 @@ class KVManager:
         return _trim(text, endpoint=self.fluff_trim_endpoint)
 
     @classmethod
-    def compute_scaled_context(cls, current_ctx: int, required_tokens: int, mode: str = "step_up", max_cap: int = 262144) -> int:
+    def compute_scaled_context(cls, current_ctx: int, required_tokens: int, mode: str = "step_up", max_cap: int = APP_CTX_CEILING) -> int:
         """
         Calculates target context window size from CTX_LADDER based on scaling mode:
         - 'step_up': Advances to the next ladder step(s) sufficient to hold required_tokens.

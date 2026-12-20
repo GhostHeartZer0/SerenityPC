@@ -81,6 +81,496 @@ except ImportError:
         PacketType = ExchangeMode = CrossStateP2PTransport = SerenityMailCrypto = None
 
 
+def resolve_powershell_executable() -> str:
+    """Resolve PowerShell 7 (pwsh) if installed, else Windows PowerShell 5.1, or /bin/sh on POSIX."""
+    if os.name == "nt":
+        return (
+            shutil.which("pwsh")
+            or shutil.which("pwsh.exe")
+            or shutil.which("powershell")
+            or shutil.which("powershell.exe")
+            or "powershell.exe"
+        )
+    return shutil.which("pwsh") or "/bin/sh"
+
+
+def _kill_proc_tree(proc: subprocess.Popen) -> None:
+    """Terminate a subprocess and its entire child process tree."""
+    if proc is None:
+        return
+    try:
+        if os.name == "nt" and proc.pid:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                capture_output=True,
+                timeout=3,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+    except Exception:
+        pass
+    try:
+        proc.kill()
+    except Exception:
+        pass
+
+
+def run_shell_command(
+    cmd_str: str,
+    cwd: Optional[str] = None,
+    timeout: int = 30,
+    cancel_event: Optional[Any] = None,
+    proc_registry: Optional[Any] = None,
+) -> subprocess.CompletedProcess:
+    """Execute a terminal command directly via PowerShell (no cmd.exe shell=True) with UTF-8 output
+    and cooperative cancel_event + process-tree termination."""
+    exe = resolve_powershell_executable()
+    exe_base = os.path.basename(exe).lower()
+    if os.name == "nt" or "pwsh" in exe_base or "powershell" in exe_base:
+        wrapped = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8\n" + cmd_str
+        cmd_args = [exe, "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", wrapped]
+        cflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    else:
+        cmd_args = [exe, "-c", cmd_str]
+        cflags = 0
+
+    proc = subprocess.Popen(
+        cmd_args,
+        shell=False,
+        cwd=cwd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        creationflags=cflags,
+    )
+    reg_set, reg_lock = (proc_registry if isinstance(proc_registry, tuple) and len(proc_registry) == 2 else (None, None))
+    if reg_set is not None:
+        if reg_lock is not None:
+            with reg_lock:
+                reg_set.add(proc)
+        else:
+            reg_set.add(proc)
+
+    out_buf: List[str] = []
+    err_buf: List[str] = []
+
+    def _drain(stream, target):
+        try:
+            if stream is not None:
+                target.append(stream.read())
+        except Exception:
+            pass
+
+    t_out = threading.Thread(target=_drain, args=(proc.stdout, out_buf), daemon=True)
+    t_err = threading.Thread(target=_drain, args=(proc.stderr, err_buf), daemon=True)
+    t_out.start()
+    t_err.start()
+
+    cancelled = False
+    timed_out = False
+    deadline = time.monotonic() + max(1, int(timeout or 30))
+    try:
+        while proc.poll() is None:
+            if cancel_event is not None and cancel_event.is_set() is True:
+                cancelled = True
+                _kill_proc_tree(proc)
+                break
+            if time.monotonic() >= deadline:
+                timed_out = True
+                _kill_proc_tree(proc)
+                break
+            time.sleep(0.05)
+    finally:
+        if reg_set is not None:
+            if reg_lock is not None:
+                with reg_lock:
+                    reg_set.discard(proc)
+            else:
+                reg_set.discard(proc)
+
+    t_out.join(timeout=1.0)
+    t_err.join(timeout=1.0)
+    stdout_s = "".join(out_buf)
+    stderr_s = "".join(err_buf)
+    if cancelled:
+        err_msg = "[TOOL HALTED BY USER]"
+        stderr_s = f"{stderr_s}\n{err_msg}".strip() if stderr_s else err_msg
+        return subprocess.CompletedProcess(args=cmd_args, returncode=-9, stdout=stdout_s, stderr=stderr_s)
+    if timed_out:
+        raise subprocess.TimeoutExpired(cmd=cmd_args, timeout=timeout, output=stdout_s, stderr=stderr_s)
+    return subprocess.CompletedProcess(args=cmd_args, returncode=proc.returncode or 0, stdout=stdout_s, stderr=stderr_s)
+
+
+TRUE_AUTONOMY_ALLOWED_COMMANDS = frozenset({
+    "python", "python3", "py", "pytest", "mypy", "ruff", "flake8", "black", "isort", "pylint",
+    "git", "gh", "lean", "lake", "node", "npm", "npx", "pnpm", "yarn",
+    "cargo", "rustc", "go", "cmake", "ninja", "msbuild", "make", "gcc", "g++", "clang", "clang++",
+    "dotnet", "java", "javac", "mvn", "gradle", "sqlite3",
+    "llama-server", "llama-cli", "llama-quantize",
+    "get-childitem", "gci", "ls", "dir", "get-content", "gc", "cat", "type",
+    "select-string", "sls", "findstr", "rg", "grep",
+    "select-object", "select", "where-object", "where", "?", "sort-object", "sort",
+    "measure-object", "measure", "format-table", "ft", "format-list", "fl", "out-string",
+    "group-object", "foreach-object", "%",
+    "test-path", "resolve-path", "split-path", "join-path", "get-item", "gi", "get-itemproperty",
+    "new-item", "ni", "mkdir", "md", "copy-item", "cp", "copy", "move-item", "mv", "move",
+    "rename-item", "rni", "ren", "set-content", "sc", "add-content", "ac", "out-file",
+    "remove-item", "ri", "rm", "del", "set-location", "sl", "cd", "push-location", "pop-location",
+    "get-location", "gl", "pwd", "write-output", "write-host", "echo",
+    "head", "tail", "wc", "diff", "fc", "tree", "certutil", "get-filehash",
+    "get-date", "get-process", "nvidia-smi", "whoami", "hostname", "ver",
+    "where.exe", "get-command", "gcm", "get-netfirewallrule",
+})
+
+_TA_BLOCKED_CONSTRUCTS_RE = re.compile(
+    r'(?i)(?:^|\s)-(?:enc|encodedcommand|ec)\b'
+    r'|\b(?:invoke-expression|iex|start-process|saps|get-variable|gv)\b'
+    r'|\$\('
+    r'|(?:^|\s)[&.]\s*\('
+    r'|\[(?:system\.)?environment\]::getenvironmentvariables'
+    r'|\b(?:get-childitem|gci|dir|ls)\b[^\n]*\benv:'
+)
+
+
+def _split_shell_args(segment: str) -> List[str]:
+    """Tokenize a PowerShell/shell segment respecting single/double quotes and backtick escapes."""
+    tokens: List[str] = []
+    buf: List[str] = []
+    quote: Optional[str] = None
+    i = 0
+    n = len(segment)
+    while i < n:
+        ch = segment[i]
+        if quote is not None:
+            if quote == "'":
+                if ch == "'":
+                    if i + 1 < n and segment[i + 1] == "'":
+                        buf.append("'")
+                        i += 2
+                        continue
+                    quote = None
+                    i += 1
+                    continue
+                buf.append(ch)
+                i += 1
+                continue
+            # Double quote: PowerShell escapes with backtick or ""
+            if ch == "`" and i + 1 < n:
+                buf.append(segment[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                if i + 1 < n and segment[i + 1] == '"':
+                    buf.append('"')
+                    i += 2
+                    continue
+                quote = None
+                i += 1
+                continue
+            buf.append(ch)
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+            i += 1
+            continue
+        if ch.isspace():
+            if buf:
+                tokens.append("".join(buf))
+                buf = []
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    if buf:
+        tokens.append("".join(buf))
+    return tokens
+
+
+_TA_FILE_READ_VERBS = frozenset({
+    "get-content", "gc", "cat", "type", "head", "tail", "more",
+    "get-childitem", "gci", "ls", "dir", "get-item", "gi", "get-itemproperty",
+    "test-path", "resolve-path", "select-string", "sls", "findstr", "rg", "grep",
+    "certutil", "get-filehash", "fc", "diff", "wc",
+})
+_TA_FILE_WRITE_VERBS = frozenset({
+    "set-content", "sc", "add-content", "ac", "out-file",
+    "copy-item", "cp", "copy", "move-item", "mv", "move",
+    "rename-item", "rni", "ren", "remove-item", "ri", "rm", "del", "erase", "rmdir", "rd",
+    "new-item", "ni", "mkdir", "md",
+})
+_TA_PATH_FLAGS = frozenset({"-path", "-literalpath", "-destination", "-filepath"})
+_TA_VALUE_FLAGS = frozenset({
+    "-pattern", "-filter", "-encoding", "-first", "-last", "-tail", "-head",
+    "-totalcount", "-context", "-depth", "-itemtype", "-value", "-include",
+    "-exclude", "-delimiter", "-algorithm", "-type", "-property", "-name",
+    "-n", "-c", "-a", "-b", "-m", "-g", "-t",
+})
+_TA_REDIR_RE = re.compile(r'(?:^|\s)(?:[0-9*]*>>?|<)\s*([^\s;&|]+)')
+
+
+def evaluate_true_autonomy_allowlist(
+    cmd_text: str,
+    extra_allowed: Optional[Sequence[str]] = None,
+    is_sandboxed_fn: Optional[Any] = None,
+    base_cwd: Optional[str] = None,
+) -> Optional[str]:
+    """Strict allowlist + inline-exec + sandbox check for unattended True Autonomy terminal execution."""
+    raw = str(cmd_text or "").strip()
+    if not raw:
+        return "[SECURITY RESTRICTION] Empty command blocked in True Autonomy mode."
+    if _TA_BLOCKED_CONSTRUCTS_RE.search(raw):
+        return (
+            "[SECURITY RESTRICTION] Obfuscated, encoded, subexpression, or env-dump "
+            "PowerShell constructs are blocked in True Autonomy mode."
+        )
+    allowed = set(TRUE_AUTONOMY_ALLOWED_COMMANDS)
+    if extra_allowed:
+        for item in extra_allowed:
+            clean = str(item or "").strip().lower()
+            if clean:
+                allowed.add(clean)
+
+    running_cwd = os.path.abspath(base_cwd) if base_cwd else os.getcwd()
+    for seg in split_shell_segments(raw):
+        s = seg.strip()
+        if not s:
+            continue
+        # Strip simple PowerShell variable assignment prefix ($x = ...)
+        s = re.sub(r'^\$[A-Za-z_][A-Za-z0-9_]*\s*=\s*', '', s).strip()
+        if s.startswith("&"):
+            s = s[1:].strip()
+        if not s:
+            continue
+        tokens = _split_shell_args(s)
+        if not tokens:
+            continue
+        head = tokens[0]
+        if "`" in head:
+            return "[SECURITY RESTRICTION] Backtick-escaped command verb blocked in True Autonomy mode."
+        verb = os.path.basename(head).lower()
+        for ext in (".exe", ".cmd", ".bat", ".ps1"):
+            if verb.endswith(ext):
+                verb = verb[:-len(ext)]
+                break
+        if verb == "certutil" and not re.search(r'(?i)\s-hashfile\b', s):
+            return "[SECURITY RESTRICTION] certutil is only permitted with -hashfile in True Autonomy mode."
+        if verb not in allowed:
+            return (
+                f"[SECURITY RESTRICTION] Command '{verb}' is not in the True Autonomy allowlist. "
+                "Add it to 'true_autonomy_command_allowlist' or disable True Autonomy for interactive approval."
+            )
+
+        # Block inline-code / config-exec flags that bypass command & path controls
+        lower_toks = [t.lower() for t in tokens[1:]]
+        if verb in ("python", "python3", "py") and any(t in ("-c", "--command") or t.startswith(("-c", "--command=")) for t in lower_toks):
+            return "[SECURITY RESTRICTION] Inline Python execution (-c/--command) is blocked in True Autonomy mode."
+        if verb == "node" and any(t in ("-e", "--eval", "-p", "--print") or t.startswith(("--eval=", "--print=")) for t in lower_toks):
+            return "[SECURITY RESTRICTION] Inline Node execution (-e/--eval/-p) is blocked in True Autonomy mode."
+        if verb == "git" and any(t in ("-c", "--exec-path", "--upload-pack", "--receive-pack") or t.startswith(("-c=", "--exec-path=", "--upload-pack=", "--receive-pack=")) for t in lower_toks):
+            return "[SECURITY RESTRICTION] Git config/exec override flags (-c/--exec-path/--*-pack) are blocked in True Autonomy mode."
+        if verb == "sqlite3" and any(t == "-cmd" or t.startswith((".shell", ".system", ".read", ".output", ".once")) for t in lower_toks):
+            return "[SECURITY RESTRICTION] sqlite3 shell/file directives (-cmd/.shell/.read/.output) are blocked in True Autonomy mode."
+        if verb == "rg" and any(t == "--pre" or t.startswith("--pre=") for t in lower_toks):
+            return "[SECURITY RESTRICTION] rg --pre preprocessor execution is blocked in True Autonomy mode."
+
+        # Update running_cwd on cd / Set-Location
+        cd_dest = extract_cd_target(s)
+        if cd_dest is not None:
+            if cd_dest and cd_dest.lower() != "$psscriptroot" and not cd_dest.startswith("$"):
+                expanded_cd = os.path.expanduser(cd_dest) if cd_dest.startswith("~") else cd_dest
+                cand_cd = os.path.abspath(os.path.join(running_cwd, expanded_cd))
+                if callable(is_sandboxed_fn) and not is_sandboxed_fn(cand_cd, intent="cwd"):
+                    return f"[SECURITY RESTRICTION] True Autonomy cd blocked outside permitted roots: '{cd_dest}'."
+                running_cwd = cand_cd
+            continue
+
+        if callable(is_sandboxed_fn):
+            # Strip quoted literals before checking shell redirection so `echo "a > b"` is not flagged
+            unquoted_s = re.sub(r"'[^']*'|\"(?:`|\"\"|[^\"])*\"", " ", s)
+            # Validate shell redirection targets (>, >>, <)
+            for rm in _TA_REDIR_RE.finditer(unquoted_s):
+                redir_op = rm.group(0).lstrip()
+                redir_tgt = rm.group(1).strip("\"'")
+                if not redir_tgt or redir_tgt.startswith("&") or redir_tgt.lower() in ("$null", "nul", "/dev/null"):
+                    continue
+                if redir_tgt.startswith("$"):
+                    return f"[SECURITY RESTRICTION] Dynamic redirection target '{redir_tgt}' blocked in True Autonomy mode."
+                redir_intent = "read" if redir_op.startswith("<") else "write"
+                cand_r = os.path.abspath(os.path.join(running_cwd, os.path.expanduser(redir_tgt) if redir_tgt.startswith("~") else redir_tgt))
+                if not is_sandboxed_fn(cand_r, intent=redir_intent):
+                    return f"[SECURITY RESTRICTION] Redirection target blocked outside permitted roots in True Autonomy mode: '{redir_tgt}'."
+
+            # Validate file paths for read/write/script verbs
+            is_write = verb in _TA_FILE_WRITE_VERBS
+            is_read = verb in _TA_FILE_READ_VERBS
+            is_script = verb in ("python", "python3", "py", "node", "sqlite3")
+            if is_write or is_read or is_script:
+                path_candidates: List[str] = []
+                skip_next = False
+                take_next_as_path = False
+                for idx_t, tok in enumerate(tokens[1:]):
+                    if skip_next:
+                        skip_next = False
+                        continue
+                    if take_next_as_path:
+                        take_next_as_path = False
+                        path_candidates.append(tok)
+                        continue
+                    if tok in (">", ">>", "1>", "2>", "*>", "<"):
+                        skip_next = True
+                        continue
+                    if tok.startswith((">", "<", "1>", "2>", "*>")):
+                        continue
+                    t_low = tok.lower()
+                    if t_low in _TA_PATH_FLAGS:
+                        take_next_as_path = True
+                        continue
+                    if any(t_low.startswith(pf + ":") or t_low.startswith(pf + "=") for pf in _TA_PATH_FLAGS):
+                        val_part = tok.split(":", 1)[1] if ":" in tok else tok.split("=", 1)[1]
+                        if val_part:
+                            path_candidates.append(val_part)
+                        continue
+                    if t_low in _TA_VALUE_FLAGS:
+                        skip_next = True
+                        continue
+                    if is_script and t_low == "-m":
+                        skip_next = True
+                        continue
+                    if tok.startswith("-") or (os.name == "nt" and tok.startswith("/") and len(tok) <= 4 and ":" not in tok and "\\" not in tok):
+                        continue
+                    if verb in ("select-string", "sls", "findstr", "rg", "grep") and not path_candidates and idx_t == 0:
+                        # First positional arg to search commands is the search pattern
+                        continue
+                    if verb == "certutil" and t_low in ("sha256", "sha1", "sha512", "md5"):
+                        continue
+                    path_candidates.append(tok)
+
+                for pc in path_candidates:
+                    clean_pc = pc.strip("\"'")
+                    if not clean_pc or clean_pc.lower() in ("$null", "nul"):
+                        continue
+                    if clean_pc.startswith("$"):
+                        if is_write:
+                            return f"[SECURITY RESTRICTION] Dynamic path '{clean_pc}' blocked for write in True Autonomy mode."
+                        continue
+                    if is_script and not any(sep in clean_pc for sep in ("/", "\\")) and not clean_pc.lower().endswith((".py", ".js", ".mjs", ".cjs", ".db", ".sqlite", ".sqlite3")):
+                        continue
+                    cand_p = os.path.abspath(os.path.join(running_cwd, os.path.expanduser(clean_pc) if clean_pc.startswith("~") else clean_pc))
+                    if not is_sandboxed_fn(cand_p, intent="write" if is_write else "read"):
+                        return f"[SECURITY RESTRICTION] True Autonomy path blocked outside permitted roots: '{clean_pc}'."
+    return None
+
+
+def split_shell_segments(cmd: str) -> List[str]:
+    """Split a command string on unquoted ;, &&, ||, |, &, and newlines while respecting PowerShell quotes."""
+    segments: List[str] = []
+    buf: List[str] = []
+    quote: Optional[str] = None
+    i = 0
+    n = len(cmd)
+    while i < n:
+        ch = cmd[i]
+        if quote is not None:
+            buf.append(ch)
+            if quote == "'":
+                # PowerShell single quotes are strictly literal; only '' escapes a single quote
+                if ch == "'":
+                    if i + 1 < n and cmd[i + 1] == "'":
+                        i += 1
+                        buf.append(cmd[i])
+                    else:
+                        quote = None
+            else:
+                # PowerShell double quotes escape with backtick (`) or ""
+                if ch == "`" and i + 1 < n:
+                    i += 1
+                    buf.append(cmd[i])
+                elif ch == '"':
+                    if i + 1 < n and cmd[i + 1] == '"':
+                        i += 1
+                        buf.append(cmd[i])
+                    else:
+                        quote = None
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+            buf.append(ch)
+            i += 1
+            continue
+        if ch in (";", "\n", "\r", "|"):
+            if ch == "|" and i + 1 < n and cmd[i + 1] == "|":
+                i += 1
+            seg = "".join(buf).strip()
+            if seg:
+                segments.append(seg)
+            buf = []
+            i += 1
+            continue
+        if ch == "&":
+            if i + 1 < n and cmd[i + 1] == "&":
+                seg = "".join(buf).strip()
+                if seg:
+                    segments.append(seg)
+                buf = []
+                i += 2
+                continue
+            # Split background '&' when preceded by a non-empty command; keep leading '&' call operator
+            if "".join(buf).strip():
+                segments.append("".join(buf).strip())
+                buf = []
+                i += 1
+                continue
+        buf.append(ch)
+        i += 1
+    tail = "".join(buf).strip()
+    if tail:
+        segments.append(tail)
+    return segments
+
+
+def extract_cd_target(segment: str) -> Optional[str]:
+    """Return unquoted target directory if segment is a cd/Set-Location command, else None."""
+    m = re.match(r'(?i)^\s*(?:cd|chdir|set-location|sl|push-location|pushd)(?:\s+(.*))?$', segment.strip())
+    if not m:
+        return None
+    rest = (m.group(1) or "").strip()
+    if not rest:
+        return ""
+    # Strip leading flags like /d, -Path, -LiteralPath
+    while rest:
+        flag_m = re.match(r'(?i)^(?:/d|-(?:path|literalpath))\s+(.*)$', rest)
+        if not flag_m:
+            break
+        rest = flag_m.group(1).strip()
+    if not rest:
+        return ""
+    if (rest.startswith('"') and rest.endswith('"') and len(rest) >= 2) or (
+        rest.startswith("'") and rest.endswith("'") and len(rest) >= 2
+    ):
+        rest = rest[1:-1]
+    return rest.strip()
+
+
+def _normalize_schema_types(obj: Any) -> Any:
+    """Recursively normalize JSON Schema 'type' fields to standard lowercase strings."""
+    if isinstance(obj, dict):
+        out: Dict[str, Any] = {}
+        for k, v in obj.items():
+            if k == "type" and isinstance(v, str):
+                out[k] = v.lower()
+            elif k == "type" and isinstance(v, list):
+                out[k] = [x.lower() if isinstance(x, str) else x for x in v]
+            else:
+                out[k] = _normalize_schema_types(v)
+        return out
+    if isinstance(obj, list):
+        return [_normalize_schema_types(x) for x in obj]
+    return obj
+
+
 class GemmaToolRegistry:
     """Handles tool definitions, schemas, AST PTC parsing, and modular execution for Serenity models."""
 
@@ -106,6 +596,7 @@ class GemmaToolRegistry:
 
     DEFAULT_TOOLS = [
             {
+                "type": "function",
                 "function": {
                     "name": "get_system_stats",
                     "description": "Returns current CPU, RAM, and GPU utilization for hardware health monitoring.",
@@ -113,6 +604,7 @@ class GemmaToolRegistry:
                 }
             },
             {
+                "type": "function",
                 "function": {
                     "name": "read_file",
                     "description": "Reads up to 400 lines of a local text file (capped to fit tool output budget). When calling this tool, read only n lines via optional max_lines (1-400, default 400) or use read_file_range(path, start, end).",
@@ -127,6 +619,7 @@ class GemmaToolRegistry:
                 }
             },
             {
+                "type": "function",
                 "function": {
                     "name": "read_file_range",
                     "description": "Reads an inclusive range of 1-based lines from a local text file for analysis.",
@@ -142,6 +635,7 @@ class GemmaToolRegistry:
                 }
             },
             {
+                "type": "function",
                 "function": {
                     "name": "web_search",
                     "description": "Searches the live web for real-time data, current events, weather, news, and specialized technical info not present in your training data.",
@@ -155,6 +649,7 @@ class GemmaToolRegistry:
                 }
             },
             {
+                "type": "function",
                 "function": {
                     "name": "control_rgb",
                     "description": "Adjusts the system RGB lighting color or style.",
@@ -169,6 +664,7 @@ class GemmaToolRegistry:
                 }
             },
             {
+                "type": "function",
                 "function": {
                     "name": "generate_image",
                     "description": "Generates an image or diagram. Use markdown formatting or Mermaid logic if drawing a technical diagram.",
@@ -184,6 +680,7 @@ class GemmaToolRegistry:
                 }
             },
             {
+                "type": "function",
                 "function": {
                     "name": "generate_video",
                     "description": "Generates an animated GIF or short video clip from a text prompt.",
@@ -201,15 +698,16 @@ class GemmaToolRegistry:
             },
             # --- V2.3.0 LEVEL 2 P2P MESSAGING, ENCRYPTED MAIL & SERENITYDEV MCP TOOLS ---
             {
+                "type": "function",
                 "function": {
                     "name": "send_peer_message",
-                    "description": "Sends an encrypted P2P chat or progress ping to a paired friend's Serenity instance (Main or Legacy).",
+                    "description": "Sends an encrypted S2S P2P message to a remote peer OR another local Serenity Lvl (e.g. peer_id='local_lvl3' or 'lvl3' or 'cecilia') without committing to a full OTL model swap.",
                     "parameters": {
                         "type": "object",
                         "properties": {
-                            "peer_id": {"type": "string", "description": "Friend's peer ID or display name (e.g. 'Jesse')."},
-                            "message": {"type": "string", "description": "The message or progress update to send."},
-                            "target_level": {"type": "integer", "description": "Recipient persona level (default 2 for The Helper; 7 for Cecilia)."},
+                            "peer_id": {"type": "string", "description": "Peer ID, display name, or local Lvl alias (e.g. 'local_lvl3', 'lvl5', 'cecilia', or 'Jesse')."},
+                            "message": {"type": "string", "description": "The message or info to transfer."},
+                            "target_level": {"type": "integer", "description": "Recipient persona level 1..7 (optional; inferred from peer/alias if omitted)."},
                             "mode": {"type": "string", "description": "Exchange mode: 'agent_courier', 'direct_transfer', or 'agent_discussion'."}
                         },
                         "required": ["peer_id", "message"]
@@ -217,31 +715,36 @@ class GemmaToolRegistry:
                 }
             },
             {
+                "type": "function",
                 "function": {
                     "name": "send_peer_mail",
-                    "description": "Sends an end-to-end encrypted store-and-forward mail packet (.smp) with optional file or report attachment to a peer across states.",
+                    "description": "Sends an end-to-end encrypted store-and-forward mail packet (.smp) with optional file attachment to a remote peer or local Serenity Lvl (no OTL swap).",
                     "parameters": {
                         "type": "object",
                         "properties": {
-                            "peer_id": {"type": "string", "description": "Friend's peer ID or display name."},
+                            "peer_id": {"type": "string", "description": "Peer ID, display name, or local Lvl alias (e.g. 'local_lvl3', 'lvl2')."},
                             "subject": {"type": "string", "description": "Mail subject line."},
                             "body": {"type": "string", "description": "Full mail content or technical notes."},
                             "attachment_path": {"type": "string", "description": "Optional workspace path to attach (e.g. Wringer report or snippet)."},
-                            "target_level": {"type": "integer", "description": "Recipient persona level (default 2)."}
+                            "target_level": {"type": "integer", "description": "Recipient persona level 1..7."}
                         },
                         "required": ["peer_id", "subject", "body"]
                     }
                 }
             },
             {
+                "type": "function",
                 "function": {
                     "name": "check_serenity_mailbox",
-                    "description": "Checks the Serenity P2P Mailbox (inbox, sent, outbox, or quarantine) and returns messages.",
+                    "description": "Checks the Serenity P2P Mailbox (inbox, pending_prime_review, sent, outbox, quarantine, or all) with optional target_level filter and mark_read.",
                     "parameters": {
                         "type": "object",
                         "properties": {
-                            "folder": {"type": "string", "description": "Folder to inspect: 'inbox', 'outbox', 'sent', or 'quarantine'."},
+                            "folder": {"type": "string", "description": "Folder to inspect: 'inbox', 'pending_prime_review', 'outbox', 'sent', 'quarantine', or 'all'."},
+                            "target_level": {"type": "integer", "description": "Optional filter for recipient persona level (1..7)."},
                             "unread_only": {"type": "boolean", "description": "If true, returns only unread messages."},
+                            "mark_read": {"type": "boolean", "description": "If true, marks returned inbox messages as read and prunes transient exposure."},
+                            "include_echo": {"type": "boolean", "description": "If true, includes self-loopback echo packets (is_echo=1). Excluded by default."},
                             "limit": {"type": "integer", "description": "Maximum number of messages to retrieve (default 10)."}
                         },
                         "required": []
@@ -249,6 +752,7 @@ class GemmaToolRegistry:
                 }
             },
             {
+                "type": "function",
                 "function": {
                     "name": "manage_quarantine_mail",
                     "description": "Admits or rejects an inbound peer message held in the Contextual Quarantine Sandbox.",
@@ -264,6 +768,7 @@ class GemmaToolRegistry:
                 }
             },
             {
+                "type": "function",
                 "function": {
                     "name": "share_chat_with_peer",
                     "description": "Packages recent conversation turns (or a compressed OTL context snapshot) into an encrypted mail packet and shares it with a friend.",
@@ -280,23 +785,29 @@ class GemmaToolRegistry:
                 }
             },
             {
+                "type": "function",
                 "function": {
                     "name": "pair_serenity_peer",
-                    "description": "Generates a signed cross-state 'serenity-peer://' invite card (with STUN WAN discovery) or pairs a friend from their invite code.",
+                    "description": "Pairs local Serenity Lvls (pair_local_level), generates/accepts signed 'serenity-peer://' invites, sets dead-drop paths, lists peers, or removes a peer.",
                     "parameters": {
                         "type": "object",
                         "properties": {
-                            "action": {"type": "string", "description": "'generate_invite', 'accept_invite', or 'list_peers'."},
+                            "action": {"type": "string", "description": "'pair_local_level', 'generate_invite', 'accept_invite', 'list_peers', 'set_dead_drop', or 'remove_peer'."},
                             "invite_code": {"type": "string", "description": "The 'serenity-peer://...' invite string when action is 'accept_invite'."},
-                            "endpoint_url": {"type": "string", "description": "Optional custom HTTPS/relay endpoint URL."},
+                            "peer_id": {"type": "string", "description": "Peer ID or display name (for 'set_dead_drop' or 'remove_peer')."},
+                            "target_level": {"type": "integer", "description": "Optional persona level 1..7 (for 'pair_local_level' or 'generate_invite')."},
+                            "endpoint_url": {"type": "string", "description": "Optional custom HTTP/HTTPS endpoint URL (defaults to local listener if running)."},
                             "dead_drop_path": {"type": "string", "description": "Optional shared folder path for offline .smp dead-drop sync."},
-                            "ttl_seconds": {"type": "integer", "description": "Optional self-destruct delay for an offloaded (FILE:) invite card. Defaults to 600 (10 minutes); pass 0 to keep the file until manually deleted."}
+                            "allow_overwrite": {"type": "boolean", "description": "If true on 'accept_invite', updates an existing peer's keys."},
+                            "use_wan": {"type": "boolean", "description": "If true on 'generate_invite' with no endpoint_url, runs STUN WAN discovery."},
+                            "ttl_seconds": {"type": "integer", "description": "Optional self-destruct delay for offloaded (FILE:) invite cards (default 600; 0 to keep)."}
                         },
                         "required": ["action"]
                     }
                 }
             },
             {
+                "type": "function",
                 "function": {
                     "name": "delegate_to_serenitydev",
                     "description": "Delegates a coding, codebase exploration, or IDE file edit task to SerenityDev over MCP (requires 72h profile age for '/execute').",
@@ -312,6 +823,7 @@ class GemmaToolRegistry:
                 }
             },
             {
+                "type": "function",
                 "function": {
                     "name": "write_file",
                     "description": "Writes or appends text content to a local file (auto-creates parent folders for websites/projects within permitted sandbox or expanded access roots).",
@@ -327,6 +839,7 @@ class GemmaToolRegistry:
                 }
             },
             {
+                "type": "function",
                 "function": {
                     "name": "patch_file",
                     "description": "Applies a targeted search-and-replace patch to an existing local file (preserves line endings, validates Python syntax before writing, and avoids whole-file overwrites).",
@@ -343,6 +856,7 @@ class GemmaToolRegistry:
                 }
             },
             {
+                "type": "function",
                 "function": {
                     "name": "list_directory",
                     "description": "Lists files and folders in a local directory within permitted sandbox or expanded access roots.",
@@ -356,6 +870,7 @@ class GemmaToolRegistry:
                 }
             },
             {
+                "type": "function",
                 "function": {
                     "name": "organize_files",
                     "description": "Creates directories or moves/renames/copies files and folders within permitted sandbox or expanded access roots.",
@@ -371,6 +886,7 @@ class GemmaToolRegistry:
                 }
             },
             {
+                "type": "function",
                 "function": {
                     "name": "control_serenitydev",
                     "description": "Controls SerenityDev server lifecycle and requests ('status', 'start', 'stop', 'restart', 'preload', 'ask').",
@@ -386,13 +902,14 @@ class GemmaToolRegistry:
                 }
             },
             {
+                "type": "function",
                 "function": {
                     "name": "run_terminal_command",
-                    "description": "Runs a shell command in SerenityPC's integrated terminal drawer and returns stdout/stderr.",
+                    "description": "Runs a PowerShell command (PowerShell 7 if installed, else Windows PowerShell 5.1) in SerenityPC's integrated terminal drawer and returns UTF-8 stdout/stderr. Chain sequential statements with ';' (PS 5.1 does not support '&&').",
                     "parameters": {
                         "type": "object",
                         "properties": {
-                            "command": {"type": "string", "description": "Shell command to execute (e.g., 'dir /s /b'). Pass target folder in 'cwd' instead of embedding paths here."},
+                            "command": {"type": "string", "description": "PowerShell command to execute (e.g., 'Get-ChildItem -Recurse -Name' or 'git status; git log -n 5 --oneline'). Pass target folder in 'cwd' instead of embedding paths here."},
                             "cwd": {"type": "string", "description": "Optional absolute or workspace-relative working directory path."}
                         },
                         "required": ["command"]
@@ -400,6 +917,7 @@ class GemmaToolRegistry:
                 }
             },
             {
+                "type": "function",
                 "function": {
                     "name": "delegate_subtask",
                     "description": (
@@ -421,6 +939,7 @@ class GemmaToolRegistry:
                 }
             },
             {
+                "type": "function",
                 "function": {
                     "name": "exact_circuit_sandbox",
                     "description": "Evaluates an exact Boolean circuit expression over variables x0..x{n_vars-1} using bitwise/Boolean operators (&, |, ^, ~) and returns its truth table, minterms, gate count, and optional target verification. Never pass '...' placeholders.",
@@ -432,6 +951,50 @@ class GemmaToolRegistry:
                             "target_hex_or_bits": {"type": "string", "description": "Optional expected truth-table bitstring (length 2^n_vars) or hex string (e.g. '0x6') to verify exact equivalence."}
                         },
                         "required": ["expr"]
+                    }
+                }
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "research_knowledge_search",
+                    "description": "Searches the local FTS5 research knowledge base (complexity barriers, Zoo classes, arXiv/ECCC papers, Mathlib4) and Kiwix ZIMs.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "query": {"type": "string", "description": "Keywords or theorem/barrier name to search."},
+                            "limit": {"type": "integer", "description": "Maximum results (default 6)."}
+                        },
+                        "required": ["query"]
+                    }
+                }
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "arxiv_eccc_fetch",
+                    "description": "Fetches live arXiv metadata and indexes results into the local research FTS5 knowledge base (requires Tier 1+ and online mode).",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "query": {"type": "string", "description": "Search query for arXiv cs.CC / cs.LO / math.LO."},
+                            "max_results": {"type": "integer", "description": "Max papers to fetch (default 5)."}
+                        },
+                        "required": ["query"]
+                    }
+                }
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "lean4_verify",
+                    "description": "Verifies self-contained Lean 4 / Mathlib4 code locally with anti-sorry checks (requires Tier 2+).",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "lean_code": {"type": "string", "description": "Complete Lean 4 code snippet to verify."}
+                        },
+                        "required": ["lean_code"]
                     }
                 }
             }
@@ -554,9 +1117,12 @@ class GemmaToolRegistry:
             web_provider = ""
 
             # 1. DDGS (Yahoo / auto backend)
+            _cancel_ev = getattr(self.app, "tool_cancel_event", None) if self.app else None
             try:
                 from ddgs import DDGS
                 for backend in ("yahoo", "auto"):
+                    if _cancel_ev is not None and _cancel_ev.is_set() is True:
+                        return "[TOOL HALTED BY USER]"
                     try:
                         hits = DDGS().text(query, backend=backend, max_results=5)
                         for h in hits or []:
@@ -661,13 +1227,32 @@ class GemmaToolRegistry:
                     f"visible subagents (delegation is reserved for Lvl 6/7 orchestrators). "
                     f"No subagent was executed and none was queued."
                 )
+            _esc_grant = None
+            _curated_ctx = None
             if subagent_lvl not in allowed:
-                return (
-                    f"[DISPATCH REFUSED] Lvl {subagent_lvl} is not visible to "
-                    f"Orchestrator Lvl {orch_lvl} (allowed: {allowed}). "
-                    f"No subagent was executed and none was queued. Do not "
-                    f"describe this delegation as dispatched."
-                )
+                if orch is not None and hasattr(orch, "request_escalation"):
+                    _esc = orch.request_escalation(
+                        orch_lvl,
+                        subagent_lvl,
+                        f"Orchestrator Lvl {orch_lvl} requested delegation to Lvl {subagent_lvl}.",
+                        context=task_desc,
+                    )
+                    if _esc.get("ok") and _esc.get("grant"):
+                        _esc_grant = _esc["grant"]
+                        _curated_ctx = _esc.get("curated_context")
+                    else:
+                        return (
+                            f"[DISPATCH REFUSED] Lvl {subagent_lvl} is not visible to "
+                            f"Orchestrator Lvl {orch_lvl} (allowed: {allowed}). "
+                            f"Escalation {_esc.get('status', 'refused')}: {_esc.get('detail', '')}"
+                        )
+                else:
+                    return (
+                        f"[DISPATCH REFUSED] Lvl {subagent_lvl} is not visible to "
+                        f"Orchestrator Lvl {orch_lvl} (allowed: {allowed}). "
+                        f"No subagent was executed and none was queued. Do not "
+                        f"describe this delegation as dispatched."
+                    )
             active_params = {}
             if self.app and hasattr(self.app, "_get_inference_params"):
                 try:
@@ -681,11 +1266,12 @@ class GemmaToolRegistry:
                 res = orch.run_subagent(
                     orchestrator_level=orch_lvl,
                     subagent_level=subagent_lvl,
-                    task_description=task_desc,
+                    task_description=str(_curated_ctx or task_desc),
                     context_slice=ctx_slice,
                     search_query=search_q,
                     params=active_params,
                     restore_orchestrator=restore_orch,
+                    escalation_grant=_esc_grant,
                 )
                 return f"[SUBAGENT LVL {subagent_lvl} DISPATCH]\n{res.get('output', '')}"
             return f"[SUBAGENT LVL {subagent_lvl} DISPATCH]: Task '{task_desc}' received and queued for handoff."
@@ -812,6 +1398,56 @@ class GemmaToolRegistry:
                                 lines.append(f"first_mismatch: row={idx} inputs={vec} got={a} expected={b}")
                                 break
             return "\n".join(lines)
+
+        @self.registry.register("research_knowledge_search")
+        def handle_research_knowledge_search(args: Dict[str, Any]) -> str:
+            query = str(args.get("query") or "").strip()
+            if not query:
+                return "Notice: 'query' is required for research_knowledge_search."
+            limit = max(1, min(12, int(args.get("limit") or 6)))
+            from System.autonomy_core import DEFAULT_KNOWLEDGE_FTS5_DB, truncate_tool_output
+            from System.autonomous_research_loop import ResearchKnowledgeBase
+            cfg = getattr(self.app, "config", {}) if self.app else {}
+            kb = ResearchKnowledgeBase(cfg.get("research_knowledge_db", DEFAULT_KNOWLEDGE_FTS5_DB))
+            out = kb.query_all(query, app=self.app, max_results=limit, allow_live_fetch=False)
+            return truncate_tool_output(out, int(cfg.get("tool_output_token_cap", 3072) or 3072))
+
+        @self.registry.register("arxiv_eccc_fetch")
+        def handle_arxiv_eccc_fetch(args: Dict[str, Any]) -> str:
+            query = str(args.get("query") or "").strip()
+            if not query:
+                return "Notice: 'query' is required for arxiv_eccc_fetch."
+            from System.autonomy_core import AccessTier, DEFAULT_KNOWLEDGE_FTS5_DB, check_access_tier, truncate_tool_output
+            from System.autonomous_research_loop import ResearchKnowledgeBase
+            cfg = getattr(self.app, "config", {}) if self.app else {}
+            max_t = AccessTier(int(cfg.get("max_subagent_access_tier", 2)))
+            ok, msg = check_access_tier(AccessTier.RESEARCH_NET, max_t, self.app, require_network=True)
+            if not ok:
+                return msg
+            kb = ResearchKnowledgeBase(cfg.get("research_knowledge_db", DEFAULT_KNOWLEDGE_FTS5_DB))
+            papers = kb.fetch_arxiv(query, max_results=max(1, min(10, int(args.get("max_results") or 5))))
+            added = kb.index_papers(papers)
+            lines = [f"Indexed {added} new paper(s) into research_knowledge_fts5.db:"]
+            for p in papers:
+                lines.append(f"- [{p['source_id']}] {p['title']} ({p['published']}): {p['summary'][:300]}")
+            return truncate_tool_output("\n".join(lines), int(cfg.get("tool_output_token_cap", 3072) or 3072))
+
+        @self.registry.register("lean4_verify")
+        def handle_lean4_verify(args: Dict[str, Any]) -> str:
+            code = str(args.get("lean_code") or "").strip()
+            if not code:
+                return "Notice: 'lean_code' is required for lean4_verify."
+            from System.autonomy_core import AccessTier, DEFAULT_LEAN_PROJECT_DIR, check_access_tier, truncate_tool_output
+            from System.autonomous_research_loop import Lean4Verifier
+            cfg = getattr(self.app, "config", {}) if self.app else {}
+            max_t = AccessTier(int(cfg.get("max_subagent_access_tier", 2)))
+            ok, msg = check_access_tier(AccessTier.VERIFIED_COMPUTE, max_t, self.app)
+            if not ok:
+                return msg
+            verifier = Lean4Verifier(lake_project_dir=cfg.get("lean_project_dir", DEFAULT_LEAN_PROJECT_DIR))
+            passed, diag, first_line = verifier.verify(code)
+            status = "VERIFIED (0 errors)" if passed else f"FAILED (first error line {first_line})"
+            return truncate_tool_output(f"{status}\n{diag}", int(cfg.get("tool_output_token_cap", 3072) or 3072))
 
         @self.registry.register("generate_image")
         def handle_generate_image(args: Any) -> str:
@@ -979,14 +1615,14 @@ class GemmaToolRegistry:
                     pass
             return json.dumps(stats)
 
-        def _is_sandboxed_path(target_p: str) -> bool:
+        _BENIGN_ENV_TEMPLATES = {".env.example", ".env.sample", ".env.template"}
+
+        def _is_sandboxed_path(target_p: str, intent: str = "read") -> bool:
             """
-            Enforces strict tool file sandboxing with the 72-Hour Profile Age Gate
-            plus optional opt-in expanded access:
-            - Sensitive credential/crypto/config files and OS/secret dirs are ALWAYS blocked.
-            - Expanded access (`expanded_file_access` True, opt-in) permits user folders, home, non-OS drives, and configured roots.
-            - Default (unauthenticated, locked, or profile < 72h old): strictly restricted to Users/, Logs/, .tmp/, History/.
-            - Password-protected, unlocked profile >= 72 hours old: allowed read/write access across the repository root.
+            Intent-aware tool file sandboxing:
+            - Secret files (.env except .example/.sample/.template, vault DBs, *.dpapi, *.encz, keys, config.json[.bak]) and OS roots are ALWAYS blocked.
+            - Expanded access (`expanded_file_access` True) permits user folders, home, non-OS drives, and configured roots.
+            - Workspace read/list/cwd are permitted directly inside workspace/bundle roots; write/delete outside Users/Logs/tmp/History still require expanded access or 72h veteran trust.
             """
             w_root = os.path.realpath(SerenityEnvResolver.get_writable_root(self.app))
             b_root = os.path.realpath(SerenityEnvResolver.get_bundle_root(self.app))
@@ -995,23 +1631,30 @@ class GemmaToolRegistry:
             fname_lower = path_obj.name.lower()
             parts_lower = {part.lower() for part in path_obj.parts}
 
-            if (
+            is_secret_env = (
                 fname_lower == ".env"
-                or fname_lower.startswith(".env.")
+                or (fname_lower.startswith(".env.") and fname_lower not in _BENIGN_ENV_TEMPLATES)
+            )
+            if (
+                is_secret_env
                 or fname_lower in {
                     "vault_state.json", "vault.db", "semantic_vault.db", "serenity_mailbox.db",
-                    "rlhf_logs.json", "id_rsa", "id_ed25519", "credentials",
+                    "rlhf_logs.json", "id_rsa", "id_ed25519", "id_ecdsa", "credentials",
                     ".git-credentials", ".netrc", ".npmrc",
                 }
-                or fname_lower.endswith((".encz", ".key", ".pem", ".pfx", ".p12", ".sqlite", ".sqlite3"))
+                or fname_lower.endswith((".encz", ".dpapi", ".key", ".pem", ".pfx", ".p12"))
                 or bool(parts_lower & {".ssh", ".aws", ".gnupg", ".kube"})
             ):
                 return False
 
-            if fname_lower == "config.json":
+            if fname_lower in ("config.json", "config.json.bak"):
                 parent_low = path_obj.parent.name.lower()
                 grandparent_low = path_obj.parent.parent.name.lower()
                 if parent_low == "system" or grandparent_low == "users":
+                    return False
+
+            if intent in ("write", "delete") and ".git" in parts_lower:
+                if "hooks" in parts_lower or fname_lower == "config":
                     return False
 
             blocked_sys_roots = []
@@ -1039,7 +1682,6 @@ class GemmaToolRegistry:
                 for r in re.split(r"[;,]", raw_roots):
                     if r.strip():
                         allowed_expanded.append(os.path.realpath(r.strip()))
-                # Allow non-OS drives (e.g. D:/..Z:/), home, and temp when user opts in
                 drive_head = os.path.splitdrive(real_p)[0].upper()
                 if os.name == "nt" and drive_head and drive_head != os.environ.get("SystemDrive", "C:").upper():
                     return True
@@ -1049,6 +1691,15 @@ class GemmaToolRegistry:
                             return True
                     except Exception:
                         pass
+
+            # Intent-aware workspace rule: read/list/cwd inside workspace/bundle roots is always permitted
+            if intent in ("read", "list", "cwd"):
+                try:
+                    roots = [w_root] if w_root == b_root else [w_root, b_root]
+                    if any(os.path.commonpath([r, real_p]) == r for r in roots):
+                        return True
+                except Exception:
+                    pass
 
             vm = getattr(self.app, "vault_manager", None) if self.app else None
             full_repo_allowed = False
@@ -1133,7 +1784,7 @@ class GemmaToolRegistry:
             if resolve_err:
                 return resolve_err
 
-            if not _is_sandboxed_path(target_path):
+            if not _is_sandboxed_path(target_path, intent="read"):
                 return f"[SECURITY RESTRICTION] File operations outside Serenity workspace directories are blocked: '{path}'."
 
             if not os.path.exists(target_path):
@@ -1207,7 +1858,7 @@ class GemmaToolRegistry:
             if resolve_err:
                 return resolve_err
 
-            if not _is_sandboxed_path(target_path):
+            if not _is_sandboxed_path(target_path, intent="read"):
                 return f"[SECURITY RESTRICTION] File operations outside Serenity workspace directories are blocked: '{path}'."
 
             if not os.path.exists(target_path):
@@ -1262,7 +1913,7 @@ class GemmaToolRegistry:
                 return "Notice: Both 'path' and 'content' are required for write_file."
 
             target_path = _resolve_target_path(path)
-            if not _is_sandboxed_path(target_path):
+            if not _is_sandboxed_path(target_path, intent="write"):
                 return f"[SECURITY RESTRICTION] Write access blocked outside permitted workspace/expanded roots: '{path}'."
 
             try:
@@ -1302,7 +1953,7 @@ class GemmaToolRegistry:
                 return "Notice: 'path', 'target', and 'replacement' are required for patch_file."
 
             target_path = _resolve_target_path(path)
-            if not _is_sandboxed_path(target_path):
+            if not _is_sandboxed_path(target_path, intent="write"):
                 return f"[SECURITY RESTRICTION] Patch access blocked outside permitted workspace/expanded roots: '{path}'."
             if not os.path.isfile(target_path):
                 return f"Notice: File '{path}' not found."
@@ -1360,7 +2011,7 @@ class GemmaToolRegistry:
                 target_path, resolve_err = _resolve_file_path(path)
                 if resolve_err:
                     return resolve_err
-            if not _is_sandboxed_path(target_path):
+            if not _is_sandboxed_path(target_path, intent="list"):
                 return f"[SECURITY RESTRICTION] Directory listing blocked outside permitted roots: '{path}'."
             if not os.path.exists(target_path) or not os.path.isdir(target_path):
                 return f"Notice: Directory '{path}' not found."
@@ -1392,7 +2043,7 @@ class GemmaToolRegistry:
                 return "Notice: 'action' and 'source_path' are required for organize_files."
 
             src_p = _resolve_target_path(src_raw)
-            if not _is_sandboxed_path(src_p):
+            if not _is_sandboxed_path(src_p, intent="write"):
                 return f"[SECURITY RESTRICTION] Source path blocked outside permitted roots: '{src_raw}'."
 
             if action == "mkdir":
@@ -1405,17 +2056,17 @@ class GemmaToolRegistry:
             if not dst_raw:
                 return f"Notice: 'destination_path' is required for action '{action}'."
             dst_p = _resolve_target_path(dst_raw)
-            if not _is_sandboxed_path(dst_p):
+            if not _is_sandboxed_path(dst_p, intent="write"):
                 return f"[SECURITY RESTRICTION] Destination path blocked outside permitted roots: '{dst_raw}'."
             if not os.path.exists(src_p):
                 return f"Notice: Source path '{src_raw}' does not exist."
             if os.path.isdir(src_p):
                 for root_d, dir_names, file_names in os.walk(src_p):
                     for dn in dir_names:
-                        if not _is_sandboxed_path(os.path.join(root_d, dn)):
+                        if not _is_sandboxed_path(os.path.join(root_d, dn), intent="write"):
                             return f"[SECURITY RESTRICTION] Directory '{src_raw}' contains protected path '{dn}'."
                     for fn in file_names:
-                        if not _is_sandboxed_path(os.path.join(root_d, fn)):
+                        if not _is_sandboxed_path(os.path.join(root_d, fn), intent="write"):
                             return f"[SECURITY RESTRICTION] Directory '{src_raw}' contains protected file '{fn}'."
 
             try:
@@ -1523,6 +2174,99 @@ class GemmaToolRegistry:
             except Exception as e:
                 return f"Notice: SerenityDev request '{action}' failed ({e})."
 
+        def _evaluate_shell_security(cmd_text: str, base_cwd: str, offline_on: bool) -> Optional[str]:
+            """Intent-aware shell guard: permits benign read/search/formatting and scoped workspace cleanup
+            while strictly blocking secret reads/exfil, destructive OS/disk/registry ops, out-of-sandbox cd, and external net offline."""
+            if not _is_sandboxed_path(base_cwd, intent="cwd"):
+                return f"[SECURITY RESTRICTION] Terminal cwd blocked outside permitted roots: '{base_cwd}'."
+
+            code_search_pat = re.compile(
+                r'(?i)^\s*(?:git\s+(?:grep|ls-files|status|diff|log)\b|rg\b|Select-String\b|findstr\b|Get-NetFirewallRule\b|powershell\b[^\n]*\bGet-NetFirewallRule\b)'
+            )
+            secret_file_pat = re.compile(
+                r'(?i)(?:^|[\s"\'/\\=<])(?:\.env(?!\.(?:example|sample|template)\b)(?:\.[A-Za-z0-9_]+)?|'
+                r'vault_state\.json|vault\.db|semantic_vault\.db|serenity_mailbox\.db|rlhf_logs\.json|'
+                r'id_rsa|id_ed25519|id_ecdsa|config\.json\.bak|'
+                r'[^\s"\'/\\$]+\.(?:encz|dpapi|pem|key|pfx|p12))\b'
+            )
+            secret_env_pat = re.compile(
+                r'(?i)(?:\$env:SERENITY_[A-Z0-9_]+|%SERENITY_[A-Z0-9_]+%|\bSERENITY_(?:ENCRYPTED_STORAGE_KEY|BMB_PASSPHRASE|MCP_TOKEN)\b'
+                r'|\[(?:system\.)?environment\]::getenvironmentvariables|\b(?:get-childitem|gci|dir|ls)\b[^\n]*\benv:)'
+            )
+            file_access_verb_pat = re.compile(
+                r'(?i)^\s*(?:get-content|gc|cat|type|more|head|tail|copy-item|cp|move-item|mv|set-content|remove-item|ri|rm|del|sqlite3|python(?:\.exe)?)\b'
+            )
+            net_cli_pat = re.compile(
+                r'(?i)\b(?:curl|wget|invoke-webrequest|invoke-restmethod|iwr|irm|bitsadmin|certutil|'
+                r'test-netconnection|tnc|resolve-dnsname|start-bitstransfer|netcat|'
+                r'nc|ncat|ssh|scp|sftp|ftp|nslookup|ping|tracert|telnet|python\s+-m\s+http)\b'
+            )
+            loopback_url_pat = re.compile(r'(?i)\b(?:127\.0\.0\.1|localhost|\[::1\]|::1)\b')
+            destructive_os_pat = re.compile(
+                r'(?i)(?:'
+                r'^\s*(?:format(?:\.com)?(?!-)|diskpart|bcdedit|shutdown|reboot|reg(?:\.exe)?\s+delete|cipher\s+/w|clear-disk|format-volume|initialize-disk|stop-computer|restart-computer)\b'
+                r'|^\s*remove-itemproperty\b[^\n]*\bHK(?:LM|CU):'
+                r'|\brm\s+-[^\n]*r[^\n]*f\s+(?:/|~|\*|[A-Za-z]:[\\/]|\.\\?(?![A-Za-z0-9_]))'
+                r')'
+            )
+            ps_del_verb_pat = re.compile(r'(?i)^\s*(?:remove-item|ri|rm|del|erase|rmdir|rd)\b')
+            ps_recurse_pat = re.compile(r'(?i)(?:^|\s)(?:-(?:recurse|rec|r)\b|/s\b)')
+            ps_danger_target_pat = re.compile(
+                r'(?i)(?:^|\s)(?:["\']?(?:/|~|\*|[A-Za-z]:[\\/](?:\*|\s|$|windows\b|users\b)|\\windows\b|\\users\b|\.+|HK(?:LM|CU):[^\s]*)["\']?)(?:\s|$)'
+            )
+
+            segments = split_shell_segments(cmd_text)
+            running_cwd = base_cwd
+            for seg in segments:
+                seg_s = seg.strip()
+                if not seg_s:
+                    continue
+
+                # 1. Secret file / env dump intent
+                if secret_env_pat.search(seg_s) and not code_search_pat.search(seg_s):
+                    return "[SECURITY RESTRICTION] Terminal commands referencing protected credentials or secret env vars are blocked."
+                if secret_file_pat.search(seg_s):
+                    # Allow pure git/code-search unless targeting an actual secret file directly as an argument or redirection
+                    if not code_search_pat.search(seg_s) or file_access_verb_pat.search(seg_s) or "<" in seg_s or ">" in seg_s:
+                        return "[SECURITY RESTRICTION] Terminal commands referencing protected credentials, keys, or vault files are blocked."
+
+                # 2. Offline network intent (allow loopback, certutil -hashfile, and code search)
+                if offline_on and net_cli_pat.search(seg_s) and not code_search_pat.search(seg_s):
+                    is_certutil_hash = bool(re.search(r'(?i)\bcertutil\b[^\n]*\s-hashfile\b', seg_s))
+                    if not is_certutil_hash and not loopback_url_pat.search(seg_s):
+                        return "[OFFLINE MODE] External network utility commands are blocked while Offline Mode is enabled."
+
+                # 3. cd / Set-Location sandbox check
+                cd_dest = extract_cd_target(seg_s)
+                if cd_dest is not None:
+                    if not cd_dest:
+                        continue
+                    if cd_dest.lower() == "$psscriptroot":
+                        continue
+                    if cd_dest.startswith("$"):
+                        return f"[SECURITY RESTRICTION] Terminal cd blocked for dynamic variable target: '{cd_dest}'."
+                    expanded_dest = os.path.expanduser(cd_dest) if cd_dest.startswith("~") else cd_dest
+                    cand_dir = os.path.abspath(os.path.join(running_cwd, expanded_dest))
+                    if not _is_sandboxed_path(cand_dir, intent="cwd"):
+                        return f"[SECURITY RESTRICTION] Terminal cd blocked outside permitted roots: '{cd_dest}'."
+                    running_cwd = cand_dir
+
+                # 4. Destructive OS/disk/registry or unscoped recursive delete intent
+                if destructive_os_pat.search(seg_s):
+                    return "[SECURITY RESTRICTION] Destructive OS/disk command blocked by safety policy."
+                if ps_del_verb_pat.search(seg_s) and ps_recurse_pat.search(seg_s):
+                    if ps_danger_target_pat.search(seg_s):
+                        return "[SECURITY RESTRICTION] Destructive recursive delete target blocked by safety policy."
+                    # Check explicit path tokens to ensure target stays inside sandboxed write scope
+                    tokens = [t.strip("\"'") for t in seg_s.split()[1:] if not t.startswith(("-", "/"))]
+                    if not tokens:
+                        return "[SECURITY RESTRICTION] Unscoped recursive delete blocked by safety policy."
+                    for tok in tokens:
+                        cand_del = os.path.abspath(os.path.join(running_cwd, tok))
+                        if not _is_sandboxed_path(cand_del, intent="write"):
+                            return f"[SECURITY RESTRICTION] Recursive delete outside permitted workspace blocked: '{tok}'."
+            return None
+
         @self.registry.register("run_terminal_command")
         def handle_run_terminal_command(args: Dict[str, Any]) -> str:
             cmd = str(args.get("command") or "").strip()
@@ -1530,49 +2274,15 @@ class GemmaToolRegistry:
             if not cmd:
                 return "Notice: 'command' is required for run_terminal_command."
             target_cwd = _resolve_target_path(cwd_raw) if cwd_raw else SerenityEnvResolver.get_writable_root(self.app)
-            if not _is_sandboxed_path(target_cwd):
-                return f"[SECURITY RESTRICTION] Terminal cwd blocked outside permitted roots: '{cwd_raw}'."
-
-            readonly_diag_pat = re.compile(
-                r'(?i)^\s*(?:git\s+ls-files\b|powershell\b[^\n]*\bGet-NetFirewallRule\b|Get-NetFirewallRule\b)'
-            )
-            sensitive_cmd_pat = re.compile(
-                r'(?i)(?:\.env\b|vault_state\.json|serenity_mailbox\.db|semantic_vault\.db|rlhf_logs\.json|'
-                r'SERENITY_ENCRYPTED_STORAGE_KEY|SERENITY_BMB_PASSPHRASE|SERENITY_MCP_TOKEN|'
-                r'id_rsa|id_ed25519|\.(?:encz|pem|key|pfx|p12|sqlite3?)\b)'
-            )
-            if sensitive_cmd_pat.search(cmd) and not readonly_diag_pat.search(cmd):
-                return "[SECURITY RESTRICTION] Terminal commands referencing protected credentials, keys, or vault files are blocked."
 
             cfg = getattr(self.app, "config", {}) if self.app else {}
             if not isinstance(cfg, dict):
                 cfg = {}
             from System.network_guard import is_offline_mode
-            if is_offline_mode() or cfg.get("offline_mode", False):
-                net_cli_pat = re.compile(
-                    r'(?i)\b(?:curl|wget|invoke-webrequest|invoke-restmethod|iwr|irm|bitsadmin|certutil|'
-                    r'nc|ncat|ssh|scp|sftp|ftp|nslookup|ping|tracert|telnet|python\s+-m\s+http)\b'
-                )
-                if net_cli_pat.search(cmd):
-                    return "[OFFLINE MODE] Network utility commands are blocked while Offline Mode is enabled."
-
-            if cmd.lower() == "cd" or cmd.lower().startswith("cd "):
-                dest = cmd[2:].strip().strip('"').strip("'")
-                if dest:
-                    cand_dir = os.path.abspath(os.path.join(target_cwd, dest))
-                    if not _is_sandboxed_path(cand_dir):
-                        return f"[SECURITY RESTRICTION] Terminal cd blocked outside permitted roots: '{dest}'."
-
-            destructive_cmd_pat = re.compile(
-                r'(?i)(?:'
-                r'(?:^|[&|;\n])\s*(?:format(?:\.com)?|diskpart|bcdedit|shutdown|reboot|reg(?:\.exe)?\s+delete|cipher\s+/w)\b'
-                r'|\brm\s+-[^\n]*r[^\n]*f\s+(?:/|~|\*|[A-Za-z]:[\\/]|\.\\?(?![A-Za-z0-9_]))'
-                r'|\b(?:del|erase|rmdir|rd)\b(?=[^\n]*\s/s\b)'
-                r'|\b(?:del|erase|rmdir|rd)\s+/[sqf\s]+(?:[A-Za-z]:\\(?:\s|$|\*)|\\windows\b|\\users\b|\.+(?=\s|$))'
-                r')'
-            )
-            if destructive_cmd_pat.search(cmd):
-                return "[SECURITY RESTRICTION] Destructive OS/disk command blocked by safety policy."
+            offline_on = is_offline_mode() or bool(cfg.get("offline_mode", False))
+            sec_err = _evaluate_shell_security(cmd, target_cwd, offline_on)
+            if sec_err:
+                return sec_err
 
             true_auto_active = (
                 bool(cfg.get("true_autonomy_enabled", False))
@@ -1580,6 +2290,14 @@ class GemmaToolRegistry:
                 and bool(cfg.get("offline_mode", False))
             )
             if true_auto_active:
+                allow_err = evaluate_true_autonomy_allowlist(
+                    cmd,
+                    cfg.get("true_autonomy_command_allowlist"),
+                    is_sandboxed_fn=_is_sandboxed_path,
+                    base_cwd=target_cwd,
+                )
+                if allow_err:
+                    return allow_err
                 print(f"[TRUE AUTONOMY][OFFLINE] Auto-approved terminal command in '{target_cwd}': {cmd}")
             else:
                 confirm_fn = getattr(self.app, "_confirm_terminal_command", None) if self.app else None
@@ -1589,12 +2307,15 @@ class GemmaToolRegistry:
                         "Do not retry this command without asking the user; answer using permitted tools or knowledge."
                     )
 
-            if os.name == "nt" and ";" in cmd and not cmd.lstrip().lower().startswith(("powershell", "pwsh")):
-                cmd = re.sub(r'\s*;\s*', ' && ', cmd)
             if self.app and hasattr(self.app, "run_terminal_drawer_command"):
                 return str(self.app.run_terminal_drawer_command(cmd, cwd=target_cwd))
             try:
-                proc = subprocess.run(cmd, shell=True, cwd=target_cwd, capture_output=True, text=True, timeout=30, encoding="utf-8", errors="replace")
+                _cancel_ev = getattr(self.app, "tool_cancel_event", None) if self.app else None
+                _proc_reg = (
+                    getattr(self.app, "_active_tool_procs", None),
+                    getattr(self.app, "_active_tool_procs_lock", None),
+                ) if self.app else None
+                proc = run_shell_command(cmd, cwd=target_cwd, timeout=30, cancel_event=_cancel_ev, proc_registry=_proc_reg)
                 out = (proc.stdout or "") + (f"\n[STDERR]\n{proc.stderr}" if proc.stderr else "")
                 return out.strip() or f"(Command exited with code {proc.returncode})"
             except Exception as e:
@@ -1630,13 +2351,21 @@ class GemmaToolRegistry:
             except (TypeError, ValueError):
                 return default
 
+        def _optional_target_level(val: Any) -> Optional[int]:
+            if val is None or str(val).strip() == "":
+                return None
+            try:
+                return max(1, min(7, int(val)))
+            except (TypeError, ValueError):
+                return None
+
         @self.registry.register("send_peer_message")
         def handle_send_peer_message(args: Dict[str, Any]) -> str:
-            peer_id = str(args.get("peer_id", "")).strip()
+            peer_id = str(args.get("peer_id") or args.get("peer_name") or "").strip()
             message = str(args.get("message", "")).strip()
             if not peer_id or not message:
                 return "Notice: Both 'peer_id' and 'message' are required."
-            target_lvl = max(1, min(7, _safe_int(args.get("target_level"), 2)))
+            target_lvl = _optional_target_level(args.get("target_level"))
             mode_str = str(args.get("mode") or "agent_courier")
             try:
                 ex_mode = ExchangeMode(mode_str)
@@ -1667,7 +2396,7 @@ class GemmaToolRegistry:
 
         @self.registry.register("send_peer_mail")
         def handle_send_peer_mail(args: Dict[str, Any]) -> str:
-            peer_id = str(args.get("peer_id", "")).strip()
+            peer_id = str(args.get("peer_id") or args.get("peer_name") or "").strip()
             subject = str(args.get("subject", "Serenity Mail")).strip()
             body = str(args.get("body", "")).strip()
             if not peer_id or not body:
@@ -1681,7 +2410,7 @@ class GemmaToolRegistry:
                 if not os.path.isabs(target_p):
                     base_dir = SerenityEnvResolver.get_writable_root(self.app)
                     target_p = os.path.join(base_dir, att_path)
-                if not _is_sandboxed_path(target_p):
+                if not _is_sandboxed_path(target_p, intent="attach"):
                     return f"[SECURITY RESTRICTION] Cannot attach protected or out-of-sandbox file: '{att_path}'."
                 if not os.path.isfile(target_p):
                     return f"Notice: Attachment file not found: '{att_path}'."
@@ -1692,7 +2421,7 @@ class GemmaToolRegistry:
                     }
                 att_type = "file_snippet"
 
-            target_lvl = max(1, min(7, _safe_int(args.get("target_level"), 2)))
+            target_lvl = _optional_target_level(args.get("target_level"))
             dispatch_fn = getattr(self.courier, "dispatch_s2s_packet", None)
             if callable(dispatch_fn):
                 res = dispatch_fn(
@@ -1726,6 +2455,8 @@ class GemmaToolRegistry:
                 self.courier.poll_deaddrop_and_outbox()
             folder = str(args.get("folder") or "inbox").strip().lower()
             unread_only = bool(args.get("unread_only", False))
+            mark_read = bool(args.get("mark_read", False))
+            target_lvl = _optional_target_level(args.get("target_level"))
             limit = max(1, min(50, _safe_int(args.get("limit"), 10)))
 
             with self.courier.mailbox._get_connection() as conn:
@@ -1733,7 +2464,7 @@ class GemmaToolRegistry:
                 if folder == "quarantine":
                     cursor.execute("""
                         SELECT id, packet_id, sender_id, sender_name, msg_type, subject,
-                               content, intent_label, risk_score, hold_reason, status, quarantined_at
+                               content, intent_label, risk_score, hold_reason, status, quarantined_at, channel
                         FROM quarantine_sandbox
                         WHERE status = 'quarantined'
                         ORDER BY quarantined_at DESC
@@ -1744,12 +2475,12 @@ class GemmaToolRegistry:
 
                 if folder == "outbox":
                     if hasattr(self.courier.mailbox, "list_outbox"):
-                        rows = list(self.courier.mailbox.list_outbox(("pending", "queued_offline", "failed")) or [])[:limit]
+                        rows = list(self.courier.mailbox.list_outbox(("pending", "queued_offline", "failed", "dead_letter")) or [])[:limit]
                     else:
                         cursor.execute("""
                             SELECT id, packet_id, peer_id, smp_file_path, retry_count, status, created_at
                             FROM outbox_queue
-                            WHERE status IN ('pending', 'queued_offline', 'failed')
+                            WHERE status IN ('pending', 'queued_offline', 'failed', 'dead_letter')
                             ORDER BY created_at DESC
                             LIMIT ?
                         """, (limit,))
@@ -1759,20 +2490,44 @@ class GemmaToolRegistry:
                 q = """
                     SELECT id, packet_id, folder, msg_type, sender_id, sender_name,
                            recipient_id, subject, body, attachment_type, target_level,
-                           influence_weight, is_read, timestamp
+                           influence_weight, is_read, channel, timestamp
                     FROM mailbox_messages
-                    WHERE folder = ?
+                    WHERE 1=1
                 """
-                params: List[Any] = [folder]
+                params: List[Any] = []
+                if folder != "all":
+                    q += " AND folder = ?"
+                    params.append(folder)
+                if target_lvl is not None:
+                    q += " AND target_level = ?"
+                    params.append(target_lvl)
                 if unread_only:
                     q += " AND is_read = 0"
+                if not bool(args.get("include_echo", False)):
+                    q += " AND is_echo = 0"
                 q += " ORDER BY timestamp DESC LIMIT ?"
                 params.append(limit)
                 cursor.execute(q, params)
                 rows = [self.courier.mailbox.unseal_message_row(dict(r)) for r in cursor.fetchall()]
 
+            if mark_read and rows:
+                for m in rows:
+                    if m.get("folder") == "inbox" and not m.get("is_read") and m.get("id"):
+                        try:
+                            self.courier.mailbox.mark_message_read(int(m["id"]))
+                            m["is_read"] = 1
+                        except Exception:
+                            pass
+                srv = getattr(self.app, "p2p_http_server", None) if self.app is not None else None
+                if srv is not None and hasattr(srv, "prune_drained_exposures"):
+                    try:
+                        srv.prune_drained_exposures(self.courier.mailbox)
+                    except Exception:
+                        pass
+
             return json.dumps({
                 "folder": folder,
+                "target_level": target_lvl,
                 "count": len(rows),
                 "trust_status": self.courier.get_trust_status(),
                 "messages": rows,
@@ -1806,6 +2561,7 @@ class GemmaToolRegistry:
                         content = re.sub(r"<(?:thought|think|reasoning)>.*?</(?:thought|think|reasoning)>", "", content, flags=re.DOTALL).strip()
                     turns_data.append({"role": m.get("role", "user"), "content": content[:1500]})
 
+            target_lvl = _optional_target_level(args.get("target_level"))
             dispatch_fn = getattr(self.courier, "dispatch_s2s_packet", None)
             if callable(dispatch_fn):
                 res = dispatch_fn(
@@ -1815,7 +2571,7 @@ class GemmaToolRegistry:
                     body=note,
                     attachment_type="chat_turns",
                     attachment_data={"turns": turns_data, "thoughts_included": include_thoughts},
-                    target_level=2,
+                    target_level=target_lvl,
                     exchange_mode=ExchangeMode.AGENT_COURIER,
                 )
             else:
@@ -1826,7 +2582,7 @@ class GemmaToolRegistry:
                     body=note,
                     attachment_type="chat_turns",
                     attachment_data={"turns": turns_data, "thoughts_included": include_thoughts},
-                    target_level=2,
+                    target_level=target_lvl,
                     exchange_mode=ExchangeMode.AGENT_COURIER,
                     channel="s2s",
                 )
@@ -1840,11 +2596,39 @@ class GemmaToolRegistry:
                 "generate": "generate_invite",
                 "accept": "accept_invite",
                 "list": "list_peers",
+                "pair_local": "pair_local_level",
+                "sync_local": "pair_local_level",
+                "delete_peer": "remove_peer",
             }
             action = action_aliases.get(raw_action, raw_action)
+            if action == "pair_local_level":
+                srv = getattr(self.app, "p2p_http_server", None) if self.app is not None else None
+                base_url = getattr(srv, "base_url", "") if srv is not None else ""
+                synced = self.courier.mailbox.sync_local_level_peers(base_url)
+                try:
+                    self.courier._refresh_discovery_book()
+                except Exception:
+                    pass
+                only_lvl = _optional_target_level(args.get("target_level"))
+                if only_lvl is not None:
+                    synced = [p for p in synced if int(p.get("persona_lvl") or 0) == only_lvl]
+                brief = [
+                    {
+                        k: p.get(k)
+                        for k in ("peer_id", "display_name", "persona_lvl", "endpoint_url", "trust_status")
+                        if p.get(k) not in (None, "")
+                    }
+                    for p in synced
+                ]
+                return json.dumps({"status": "local_levels_paired", "count": len(brief), "peers": brief})
             if action == "generate_invite":
                 dead_drop_path = str(args.get("dead_drop_path") or "").strip()
                 if dead_drop_path:
+                    try:
+                        from System.serenity_mail_courier import SerenityMailboxVault as _SMV
+                        dead_drop_path = _SMV._validate_dead_drop_path(dead_drop_path)
+                    except ValueError as v_err:
+                        return json.dumps({"status": "error", "error": str(v_err)})
                     if os.path.exists(dead_drop_path) and not os.path.isdir(dead_drop_path):
                         return json.dumps({"status": "error", "error": f"dead_drop_path is not a directory: '{dead_drop_path}'"})
                     try:
@@ -1854,9 +2638,30 @@ class GemmaToolRegistry:
                 ident = self.courier.mailbox.identity
                 endpoint = str(args.get("endpoint_url") or "").strip()
                 if not endpoint:
-                    wan = CrossStateP2PTransport.discover_wan_endpoint()
-                    if wan:
-                        endpoint = f"https://{wan}"
+                    srv = getattr(self.app, "p2p_http_server", None) if self.app is not None else None
+                    _raw_ep = getattr(srv, "base_url", "") if srv is not None else ""
+                    local_ep = _raw_ep.strip() if isinstance(_raw_ep, str) else ""
+                    if bool(args.get("use_wan", False)) or not local_ep:
+                        wan = CrossStateP2PTransport.discover_wan_endpoint()
+                        if wan:
+                            endpoint = f"https://{wan}"
+                    if not endpoint and local_ep:
+                        endpoint = local_ep
+                _explicit_lvl = _optional_target_level(args.get("target_level"))
+                _orch_lvl = getattr(self.app, "orchestrator_persona_level", None) if self.app else None
+                _inv_lvl = (
+                    _explicit_lvl
+                    if _explicit_lvl is not None
+                    else (
+                        max(1, min(7, int(_orch_lvl)))
+                        if isinstance(_orch_lvl, (int, float)) and not isinstance(_orch_lvl, bool)
+                        else _optional_target_level(
+                            getattr(self.app, "config", {}).get("messaging_default_level")
+                            if self.app and isinstance(getattr(self.app, "config", None), dict)
+                            else None
+                        )
+                    )
+                )
                 invite = CrossStateP2PTransport.generate_invite_code(
                     peer_id=ident["peer_id"],
                     display_name=ident["display_name"],
@@ -1864,6 +2669,8 @@ class GemmaToolRegistry:
                     endpoint_url=endpoint,
                     app_edition=ident.get("app_edition", "SerenityPC-Main"),
                     dead_drop_hint=dead_drop_path,
+                    persona_lvl=_inv_lvl,
+                    identity_display_name=ident["display_name"],
                 )
                 result: Dict[str, Any] = {
                     "status": "invite_generated",
@@ -1874,9 +2681,6 @@ class GemmaToolRegistry:
                     "invite_length": len(invite),
                 }
                 if len(invite) > 12000:
-                    # Oversized invite card: offload to disk (mkstemp creates
-                    # the file 0600 owner-only) so the tool observation never
-                    # hits the cap and the card is never truncated mid-string.
                     offload_dir = dead_drop_path or None
                     if offload_dir:
                         os.makedirs(offload_dir, exist_ok=True)
@@ -1887,11 +2691,6 @@ class GemmaToolRegistry:
                     result["invite_offloaded"] = True
                     result["invite_file"] = invite_path
                     result["invite_code"] = f"FILE:{invite_path}"
-                    # Self-destruct: offloaded invite cards are single-use bearer
-                    # blobs holding full PQC key material, so they expire by
-                    # default instead of lingering in a dead-drop folder. Peers
-                    # resolve the FILE: ref immediately; once accepted, the peer
-                    # row lives in the vault DB and the card is no longer needed.
                     try:
                         _ttl_raw = args.get("ttl_seconds")
                         ttl_seconds = 600 if _ttl_raw in (None, "") else int(float(str(_ttl_raw).strip()))
@@ -1911,10 +2710,6 @@ class GemmaToolRegistry:
                     if ttl_seconds > 0:
                         threading.Thread(target=_reap_invite, name="serenity-invite-reaper", daemon=True).start()
                         result["invite_expires_in_seconds"] = ttl_seconds
-                    # Durable TTL backstop: the reaper thread dies with its
-                    # process, so cards orphaned by earlier runs (test suites,
-                    # crashed sessions) are swept by age here instead of
-                    # accumulating as 13KB key-material blobs.
                     _swept = 0
                     for _dir in {os.path.dirname(invite_path), tempfile.gettempdir()}:
                         try:
@@ -1950,15 +2745,18 @@ class GemmaToolRegistry:
                 code = str(args.get("invite_code") or "").strip()
                 if not code:
                     return json.dumps({"status": "error", "error": "'invite_code' is required for accept_invite."})
-                peer = self.courier.mailbox.register_peer_from_invite(code)
-                # Slim summary only: full peer rows carry multi-KB PQC public
-                # key material (ML-KEM-768 / ML-DSA-65) and would blow the
-                # tool-output cap, truncating mid-JSON. The full row stays in
-                # the mailbox vault DB; the UI reads it via mailbox.list_peers().
+                peer = self.courier.mailbox.register_peer_from_invite(
+                    code,
+                    allow_overwrite=bool(args.get("allow_overwrite", False)),
+                )
+                try:
+                    self.courier.discovery_service.sync_from_mailbox(self.courier.mailbox)
+                except Exception:
+                    pass
                 peer_brief = {
                     k: peer.get(k)
-                    for k in ("peer_id", "display_name", "app_edition", "endpoint_url", "trust_status", "s2s_fp_v2", "u2u_fp_v2")
-                    if peer.get(k)
+                    for k in ("peer_id", "display_name", "identity_display_name", "persona_lvl", "app_edition", "endpoint_url", "trust_status", "s2s_fp_v2", "u2u_fp_v2")
+                    if peer.get(k) not in (None, "")
                 }
                 fp = peer.get("fp_v2") or peer.get("fingerprint") or ""
                 if fp:
@@ -1969,6 +2767,11 @@ class GemmaToolRegistry:
                 dead_drop_path = str(args.get("dead_drop_path") or "").strip()
                 if not peer_id or not dead_drop_path:
                     return json.dumps({"status": "error", "error": "'peer_id' and 'dead_drop_path' are required for set_dead_drop."})
+                try:
+                    from System.serenity_mail_courier import SerenityMailboxVault as _SMV
+                    dead_drop_path = _SMV._validate_dead_drop_path(dead_drop_path)
+                except ValueError as v_err:
+                    return json.dumps({"status": "error", "error": str(v_err)})
                 if os.path.exists(dead_drop_path) and not os.path.isdir(dead_drop_path):
                     return json.dumps({"status": "error", "error": f"dead_drop_path is not a directory: '{dead_drop_path}'"})
                 try:
@@ -1977,19 +2780,44 @@ class GemmaToolRegistry:
                     return json.dumps({"status": "error", "error": f"Cannot create dead_drop_path '{dead_drop_path}': {e}"})
                 res = self.courier.mailbox.set_peer_dead_drop(peer_id, dead_drop_path)
                 return json.dumps({"status": "dead_drop_updated", "peer_id": peer_id, "dead_drop_path": dead_drop_path, "result": res})
+            elif action == "remove_peer":
+                peer_id = str(args.get("peer_id") or "").strip()
+                if not peer_id:
+                    return json.dumps({"status": "error", "error": "'peer_id' is required for remove_peer."})
+                peer = self.courier.mailbox.get_peer(peer_id)
+                removed = self.courier.mailbox.delete_peer(peer["peer_id"]) if peer else False
+                if removed:
+                    try:
+                        self.courier._refresh_discovery_book()
+                    except Exception:
+                        pass
+                return json.dumps({"status": "peer_removed" if removed else "not_found", "peer_id": peer_id})
             elif action == "list_peers":
                 peers = self.courier.mailbox.list_peers()
-                # Slim rows only (same cap-bomb rationale as peer_paired):
-                # full rows carry multi-KB PQC key material per peer.
-                brief_peers = [
-                    {k: p.get(k) for k in ("peer_id", "display_name", "app_edition", "endpoint_url", "trust_status", "last_seen") if p.get(k)}
-                    for p in peers
-                ]
-                return json.dumps({"status": "ok", "count": len(peers), "peers": brief_peers})
+                brief_peers = []
+                for p in peers:
+                    row_b = {
+                        k: p.get(k)
+                        for k in ("peer_id", "display_name", "identity_display_name", "persona_lvl", "app_edition", "endpoint_url", "dead_drop_path", "trust_status", "last_seen")
+                        if p.get(k) not in (None, "")
+                    }
+                    row_b["has_pqc_s2s"] = bool(p.get("kem_mlkem768_public_b64u") and p.get("sig_mldsa65_public_b64u"))
+                    brief_peers.append(row_b)
+                srv = getattr(self.app, "p2p_http_server", None) if self.app is not None else None
+                _srv_url = getattr(srv, "base_url", "") if srv is not None else ""
+                _srv_url = _srv_url if isinstance(_srv_url, str) else ""
+                cfg_d = getattr(self.app, "config", None) if self.app is not None else None
+                return json.dumps({
+                    "status": "ok",
+                    "count": len(peers),
+                    "endpoint_exposure": cfg_d.get("endpoint_exposure", "addressed_lvl") if isinstance(cfg_d, dict) else "addressed_lvl",
+                    "local_listener_url": _srv_url,
+                    "peers": brief_peers,
+                })
             else:
                 return json.dumps({
                     "status": "error",
-                    "error": f"Unrecognized action '{raw_action}'. Valid actions: generate_invite, accept_invite, list_peers, set_dead_drop.",
+                    "error": f"Unrecognized action '{raw_action}'. Valid actions: pair_local_level, generate_invite, accept_invite, list_peers, set_dead_drop, remove_peer.",
                 })
 
         @self.registry.register("delegate_to_serenitydev")
@@ -2062,6 +2890,25 @@ class GemmaToolRegistry:
             model_output[:_pre_m.start()],
         ):
             model_output = model_output[_pre_m.end():].strip()
+
+        # Handle Harmony / ATEM thought channels (leading <|message|> or to=self before to=commentary/user/<tool>)
+        if model_output.lstrip().startswith("<|message|>") or re.search(r'(?i)(?:<\|start\|>assistant\s+)?to=self(?:<\|message\|>)?', model_output):
+            _harmony_non_self = list(re.finditer(
+                r'(?i)<\|start\|>assistant\s+to=(?!self\b)[\w.-]+(?:<\|message\|>)?|to=(?:user|commentary|final)<\|message\|>',
+                model_output,
+            ))
+            _cut = -1
+            for _hm in _harmony_non_self:
+                if not re.search(r'(?i)\bto=self\b', model_output[_hm.end():]):
+                    _cut = _hm.end()
+                    break
+            model_output = model_output[_cut:].strip() if _cut != -1 else ""
+        if model_output:
+            model_output = re.sub(
+                r'(?i)<\|start\|>assistant\s+to=[\w.-]+(?:<\|message\|>)?|<\|eom\|>|<\|eot\|>|<\|end_of_text\|>',
+                '',
+                model_output,
+            ).strip()
 
         # Strip closed and unclosed reasoning channels before any tool-call regex runs
         model_output = re.sub(
@@ -2265,6 +3112,50 @@ class GemmaToolRegistry:
                     except Exception: pass
                 parsed_args[k] = v
             calls.append((resolved, parsed_args))
+
+        if calls:
+            return calls
+
+        # 3b. ATEM / namespaced XML format: <atem:function_calls><atem:invoke name="fn"><atem:parameter name="k">v</atem:parameter></atem:invoke></atem:function_calls>
+        atem_blocks = list(re.finditer(
+            r'<(?:[\w.-]+:)?function_calls?\b[^>]*>([\s\S]*?)(?:<\/(?:[\w.-]+:)?function_calls?>|$)',
+            model_output,
+            re.IGNORECASE,
+        ))
+        atem_bodies = [bm.group(1) for bm in atem_blocks] if atem_blocks else (
+            [model_output] if re.search(r'<(?:[\w.-]+:)?invoke\s+name=', model_output, re.IGNORECASE) else []
+        )
+        for abody in atem_bodies:
+            for inv_m in re.finditer(
+                r'<(?:[\w.-]+:)?invoke\s+name=["\']?([\w.-]+)["\']?\s*>([\s\S]*?)(?:<\/(?:[\w.-]+:)?invoke>|(?=<(?:[\w.-]+:)?invoke\b)|$)',
+                abody,
+                re.IGNORECASE,
+            ):
+                raw_fn = inv_m.group(1).strip()
+                resolved = _resolve_name(raw_fn)
+                if not resolved and "." in raw_fn:
+                    resolved = _resolve_name(raw_fn.split(".")[-1])
+                if not resolved:
+                    continue
+                inv_body = inv_m.group(2)
+                parsed_args: Dict[str, Any] = {}
+                for pm in re.finditer(
+                    r'<(?:[\w.-]+:)?param(?:eter)?\s+name=["\']?([\w_]+)["\']?\s*>([\s\S]*?)(?:<\/(?:[\w.-]+:)?param(?:eter)?>|(?=<(?:[\w.-]+:)?param(?:eter)?\s)|$)',
+                    inv_body,
+                    re.IGNORECASE,
+                ):
+                    k = pm.group(1).strip()
+                    v = pm.group(2).strip()
+                    cdata = re.search(r'<!\[CDATA\[(.*?)\]\]>', v, re.DOTALL)
+                    if cdata:
+                        v = cdata.group(1)
+                    elif v.startswith("{") or v.startswith("["):
+                        try:
+                            v = json.loads(v)
+                        except Exception:
+                            pass
+                    parsed_args[k] = v
+                calls.append((resolved, parsed_args))
 
         if calls:
             return calls
@@ -2506,6 +3397,9 @@ class GemmaToolRegistry:
                 pm = py_call_re.search(model_output, py_pos)
                 if not pm:
                     break
+                if pm.group(1).lower() in ("search", "ls", "terminal") and not re.match(r'^[A-Za-z_]\w*\($', pm.group(0)):
+                    py_pos = pm.end()
+                    continue
                 # Skip Python 'def func_name(' stub definitions
                 prefix_line = model_output[max(0, pm.start() - 12):pm.start()]
                 if re.search(r'\bdef\s+$', prefix_line):
@@ -2533,7 +3427,7 @@ class GemmaToolRegistry:
     parse_tool_calls = parse_ptc_calls
 
 
-    def execute(self, call_name: str, args: Dict[str, Any]) -> str:
+    def execute(self, call_name: str, args: Dict[str, Any], allowed_tools: Optional[set] = None) -> str:
         """Executes a tool call via the modular registry with graceful fallbacks.
 
         Budget & Limits port (2026-12-12): honors user tool-exposure toggles
@@ -2541,16 +3435,20 @@ class GemmaToolRegistry:
         observations to config['tool_output_token_cap'] via budget_limits.
         """
         print(f"[TOOL] Executing: {call_name} with args: {args}")
+        if allowed_tools is not None and call_name not in allowed_tools:
+            return f"[SECURITY RESTRICTION] Tool '{call_name}' is not permitted for the active persona level."
         cfg = getattr(self.app, "config", None) if self.app is not None else {}
+        cfg_dict = cfg if isinstance(cfg, dict) else {}
         try:
-            from System.budget_limits import tool_is_disabled, enforce_tool_cap
+            from System.budget_limits import tool_is_disabled, enforce_tool_cap, apply_tool_output_guard
         except Exception:
             try:
-                from budget_limits import tool_is_disabled, enforce_tool_cap
+                from budget_limits import tool_is_disabled, enforce_tool_cap, apply_tool_output_guard
             except Exception:
                 tool_is_disabled = None
                 enforce_tool_cap = None
-        if tool_is_disabled is not None and tool_is_disabled(call_name, cfg if isinstance(cfg, dict) else {}):
+                apply_tool_output_guard = None
+        if tool_is_disabled is not None and tool_is_disabled(call_name, cfg_dict):
             return f"Notice: Tool '{call_name}' is disabled by user tool-exposure settings. Please answer directly using your baseline knowledge."
         try:
             if self.registry.has(call_name):
@@ -2559,9 +3457,14 @@ class GemmaToolRegistry:
                 return f"Notice: Tool '{call_name}' is not recognized in the registry. Please answer directly using your baseline knowledge."
         except Exception as e:
             return f"Notice: Tool '{call_name}' execution encountered an issue ({str(e)}). Please answer using available knowledge."
+        if apply_tool_output_guard is not None:
+            try:
+                result = apply_tool_output_guard(result, call_name, cfg_dict)
+            except Exception:
+                pass
         if enforce_tool_cap is not None:
             try:
-                return enforce_tool_cap(result, cfg if isinstance(cfg, dict) else {})
+                return enforce_tool_cap(result, cfg_dict)
             except Exception:
                 return result
         return result
@@ -2635,6 +3538,9 @@ class GemmaToolRegistry:
                 "control_serenitydev",
                 "run_terminal_command",
                 "exact_circuit_sandbox",
+                "research_knowledge_search",
+                "arxiv_eccc_fetch",
+                "lean4_verify",
                 "send_peer_message",
                 "send_peer_mail",
                 "check_serenity_mailbox",
@@ -2663,7 +3569,16 @@ class GemmaToolRegistry:
                     ]
         except Exception:
             pass
-        return _filtered
+        normalized: List[Dict[str, Any]] = []
+        for t in _filtered:
+            if not isinstance(t, dict):
+                continue
+            fn = t.get("function") if isinstance(t.get("function"), dict) else t
+            fn_norm = dict(fn)
+            if "parameters" in fn_norm:
+                fn_norm["parameters"] = _normalize_schema_types(fn_norm["parameters"])
+            normalized.append({"type": "function", "function": fn_norm})
+        return normalized
 
     def get_python_stubs(self, level: int = 1, user_query: Optional[str] = None) -> str:
         """Generates typed Python function stubs for Programmatic Tool Calling (PTC - arXiv:2608.06370v1)."""

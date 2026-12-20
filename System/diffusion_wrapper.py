@@ -52,6 +52,8 @@ class DiffusionCLIWrapper:
         home_dir = os.path.expanduser("~")
 
         search_paths = [
+            os.path.join(home_dir, ".unsloth", "llama.cpp", "build", "bin", "Release", "llama-diffusion-cli.exe"),
+            os.path.join(base_dir, "llama-b13368", "llama-diffusion-cli.exe"),
             os.path.join(home_dir, "llama.cpp", "build", "bin", "Release", "llama-diffusion-cli.exe"),
             os.path.join(home_dir, "llama.cpp", "build", "bin", "llama-diffusion-cli.exe"),
             os.path.join(base_dir, "llama-b9592", "llama-diffusion-cli.exe"),

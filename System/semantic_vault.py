@@ -101,6 +101,19 @@ class SemanticVault:
             """)
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_insights_timestamp ON distilled_insights(timestamp)")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_insights_concept ON distilled_insights(concept_family)")
+
+            # Backward-compatible DMN trace bucket columns (optional tool-call / reasoning storage).
+            # Only populated when dmn_save_tool_traces / dmn_save_reasoning_traces are enabled.
+            existing_cols = {row[1] for row in cursor.execute("PRAGMA table_info(interaction_history)").fetchall()}
+            if "tool_calls_json" not in existing_cols:
+                cursor.execute("ALTER TABLE interaction_history ADD COLUMN tool_calls_json TEXT")
+            if "reasoning_trace" not in existing_cols:
+                cursor.execute("ALTER TABLE interaction_history ADD COLUMN reasoning_trace TEXT")
+            insight_cols = {row[1] for row in cursor.execute("PRAGMA table_info(distilled_insights)").fetchall()}
+            if "depth" not in insight_cols:
+                cursor.execute("ALTER TABLE distilled_insights ADD COLUMN depth INTEGER DEFAULT 0")
+            if "consolidated" not in insight_cols:
+                cursor.execute("ALTER TABLE distilled_insights ADD COLUMN consolidated INTEGER DEFAULT 0")
             conn.commit()
 
     def ingest_interaction(
@@ -110,20 +123,38 @@ class SemanticVault:
         final_response: str,
         affect_state: Optional[Dict[str, float]] = None,
         importance_weight: float = 1.0,
-        turn_uuid: Optional[str] = None
+        turn_uuid: Optional[str] = None,
+        tool_calls_json: Optional[str] = None,
+        reasoning_trace: Optional[str] = None
     ) -> int:
-        """Stores a dialogue turn with its private thoughts and emotional state."""
+        """Stores a dialogue turn with its private thoughts and emotional state.
+
+        Optional tool_calls_json / reasoning_trace persist into the DMN trace
+        bucket columns only when explicitly passed (never by default), so
+        default chat-history pollution stays zero.
+        """
         if not turn_uuid:
             turn_uuid = str(uuid.uuid4())
 
+        extra_cols: List[str] = []
+        extra_vals: List[Any] = []
+        if tool_calls_json is not None:
+            extra_cols.append("tool_calls_json")
+            extra_vals.append(self._seal(str(tool_calls_json), "semantic:tool_calls_json"))
+        if reasoning_trace is not None:
+            extra_cols.append("reasoning_trace")
+            extra_vals.append(self._seal(str(reasoning_trace), "semantic:reasoning_trace"))
+        col_sql = (", " + ", ".join(extra_cols)) if extra_cols else ""
+        ph_sql = (", " + ", ".join("?" * len(extra_cols))) if extra_cols else ""
+
         with self._get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("""
+            cursor.execute(f"""
                 INSERT OR IGNORE INTO interaction_history (
                     user_input, thought_stream, final_response, affect_state,
-                    timestamp, simmered, importance_weight, turn_uuid
+                    timestamp, simmered, importance_weight, turn_uuid{col_sql}
                 )
-                VALUES (?, ?, ?, ?, ?, 0, ?, ?)
+                VALUES (?, ?, ?, ?, ?, 0, ?, ?{ph_sql})
             """, (
                 self._seal(user_input, "semantic:user_input"),
                 self._seal(thought_stream, "semantic:thought_stream"),
@@ -131,7 +162,8 @@ class SemanticVault:
                 self._seal(json.dumps(affect_state or {}), "semantic:affect_state"),
                 int(time.time() * 1000),
                 importance_weight,
-                turn_uuid
+                turn_uuid,
+                *extra_vals
             ))
             conn.commit()
             if cursor.lastrowid:
@@ -335,9 +367,15 @@ class SemanticVault:
             except Exception:
                 return text
 
-    def simmer(self, model_distill_func: Optional[Any] = None) -> int:
+    def simmer(
+        self,
+        model_distill_func: Optional[Any] = None,
+        max_passes: int = 2,
+        consolidate_insights: bool = True,
+    ) -> int:
         """
-        DMN Simmer Cycle: distills unsimmered interactions into persistent insights.
+        DMN Simmer Cycle: distills unsimmered interactions into persistent insights,
+        then recursively consolidates unconsolidated insights into higher-order abstractions.
         Uses model_distill_func if provided, otherwise runs heuristic essence distillation.
         """
         try:
@@ -345,63 +383,149 @@ class SemanticVault:
         except ImportError:
             from history_oversight import BackupGuard
 
+        distilled_count = 0
         with self._get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("""
-                SELECT id, user_input, thought_stream, final_response, affect_state
-                FROM interaction_history
-                WHERE simmered = 0
-                ORDER BY timestamp ASC
-                LIMIT 8
-            """)
-            unsimmered = cursor.fetchall()
-            if not unsimmered:
-                return 0
+            try:
+                cursor.execute("""
+                    SELECT id, user_input, thought_stream, final_response, affect_state,
+                           tool_calls_json, reasoning_trace
+                    FROM interaction_history
+                    WHERE simmered = 0
+                    ORDER BY timestamp ASC
+                    LIMIT 8
+                """)
+                unsimmered = cursor.fetchall()
+            except sqlite3.OperationalError:
+                cursor.execute("""
+                    SELECT id, user_input, thought_stream, final_response, affect_state
+                    FROM interaction_history
+                    WHERE simmered = 0
+                    ORDER BY timestamp ASC
+                    LIMIT 8
+                """)
+                unsimmered = cursor.fetchall()
 
-            ok_bak, _bak_info = BackupGuard().backup_sqlite(self.db_path)
-            if not ok_bak:
-                return 0
+            _accepts_trace_kwargs = False
+            if model_distill_func is not None:
+                try:
+                    import inspect as _inspect
+                    _params = _inspect.signature(model_distill_func).parameters
+                    _accepts_trace_kwargs = (
+                        "tool_calls_json" in _params
+                        or any(p.kind == _inspect.Parameter.VAR_KEYWORD for p in _params.values())
+                    )
+                except (TypeError, ValueError):
+                    _accepts_trace_kwargs = False
 
-            distilled_count = 0
-            for row in unsimmered:
-                u_raw = self._unseal(row["user_input"], "semantic:user_input") or ""
-                r_raw = self._unseal(row["final_response"], "semantic:final_response") or ""
-                t_raw = self._unseal(row["thought_stream"], "semantic:thought_stream") or ""
-                u_in = self.trim_fluff(u_raw.strip())
-                resp = self.trim_fluff(r_raw.strip())
-                t_stream = t_raw
+            if unsimmered:
+                ok_bak, _bak_info = BackupGuard().backup_sqlite(self.db_path)
+                if not ok_bak:
+                    return 0
+                for row in unsimmered:
+                    u_raw = self._unseal(row["user_input"], "semantic:user_input") or ""
+                    r_raw = self._unseal(row["final_response"], "semantic:final_response") or ""
+                    t_raw = self._unseal(row["thought_stream"], "semantic:thought_stream") or ""
+                    u_in = self.trim_fluff(u_raw.strip())
+                    resp = self.trim_fluff(r_raw.strip())
+                    t_stream = t_raw
 
-                if model_distill_func:
-                    try:
-                        insight_txt = model_distill_func(u_in, resp, t_stream)
-                        if insight_txt:
-                            family, dom = self.suggest_concept_family(insight_txt)
-                            self._store_insight_with_cursor(
+                    row_keys = set(row.keys()) if hasattr(row, "keys") else set()
+                    tc_bucket = self._unseal(row["tool_calls_json"], "semantic:tool_calls_json") if "tool_calls_json" in row_keys else None
+                    r_trace = self._unseal(row["reasoning_trace"], "semantic:reasoning_trace") if "reasoning_trace" in row_keys else None
+
+                    _distill_ok = True
+                    if model_distill_func:
+                        try:
+                            if (tc_bucket or r_trace) and _accepts_trace_kwargs:
+                                insight_txt = model_distill_func(
+                                    u_in, resp, t_stream,
+                                    tool_calls_json=tc_bucket, reasoning_trace=r_trace
+                                )
+                            else:
+                                insight_txt = model_distill_func(u_in, resp, t_stream)
+                            if insight_txt:
+                                family, dom = self.suggest_concept_family(insight_txt)
+                                if self._store_insight_with_cursor(
+                                    cursor,
+                                    insight=insight_txt,
+                                    concept_family=family,
+                                    dominance_weight=max(0.8, dom),
+                                ) != -1:
+                                    distilled_count += 1
+                        except Exception:
+                            _distill_ok = False
+                    else:
+                        extra_t = t_stream
+                        if r_trace:
+                            extra_t = f"{extra_t}\n{str(r_trace)[:400]}".strip()
+                        if tc_bucket:
+                            extra_t = f"{extra_t}\nTools: {str(tc_bucket)[:300]}".strip()
+                        insight_candidate = self._heuristic_extract_essence(u_in, resp, extra_t)
+                        if insight_candidate:
+                            family, dom = self.suggest_concept_family(insight_candidate)
+                            if self._store_insight_with_cursor(
                                 cursor,
-                                insight=insight_txt,
+                                insight=insight_candidate,
                                 concept_family=family,
-                                dominance_weight=max(0.8, dom)
-                            )
-                            distilled_count += 1
-                    except Exception:
+                                dominance_weight=dom,
+                            ) != -1:
+                                distilled_count += 1
+
+                    if _distill_ok:
+                        cursor.execute("UPDATE interaction_history SET simmered = 1 WHERE id = ?", (row["id"],))
+                conn.commit()
+
+            # Recursive insight-on-insight consolidation passes (no DAG restriction)
+            if consolidate_insights and max_passes >= 2:
+                for _pass in range(max(1, int(max_passes) - 1)):
+                    try:
+                        batch = cursor.execute(
+                            "SELECT id, insight, concept_family, COALESCE(depth, 0) AS depth "
+                            "FROM distilled_insights WHERE COALESCE(consolidated, 0) = 0 "
+                            "ORDER BY timestamp ASC LIMIT 6"
+                        ).fetchall()
+                    except sqlite3.OperationalError:
+                        break
+                    if len(batch) < 6:
+                        break
+                    texts = [
+                        (self._unseal(r["insight"], "semantic:insight") or "").strip()
+                        for r in batch
+                    ]
+                    texts = [t for t in texts if t]
+                    if not texts:
+                        break
+                    joined = " | ".join(t[:180] for t in texts)
+                    merged = ""
+                    if model_distill_func:
+                        try:
+                            merged = str(model_distill_func("Consolidate recurring insights", joined, "") or "").strip()
+                        except Exception:
+                            merged = ""
+                    if not merged:
+                        merged = f"Consolidated pattern ({len(texts)} insights): " + "; ".join(t[:110] for t in texts[:4])
+                    next_depth = max(int(r["depth"] or 0) for r in batch) + 1
+                    family, dom = self.suggest_concept_family(merged)
+                    merged_id = self._store_insight_with_cursor(
+                        cursor,
+                        insight=merged[:800],
+                        concept_family=family,
+                        dominance_weight=min(1.0, max(0.75, dom)),
+                    )
+                    if merged_id == -1:
+                        continue  # rejected (slop/duplicate): leave batch unconsolidated
+                    try:
+                        cursor.execute("UPDATE distilled_insights SET depth = ? WHERE id = ?", (next_depth, merged_id))
+                    except sqlite3.OperationalError:
                         pass
-                else:
-                    # Heuristic semantic distillation
-                    insight_candidate = self._heuristic_extract_essence(u_in, resp, t_stream)
-                    if insight_candidate:
-                        family, dom = self.suggest_concept_family(insight_candidate)
-                        self._store_insight_with_cursor(
-                            cursor,
-                            insight=insight_candidate,
-                            concept_family=family,
-                            dominance_weight=dom
-                        )
-                        distilled_count += 1
+                    ids_to_mark = [(int(r["id"]),) for r in batch]
+                    cursor.executemany("UPDATE distilled_insights SET consolidated = 1 WHERE id = ?", ids_to_mark)
+                    conn.commit()
+                    distilled_count += 1
 
-                cursor.execute("UPDATE interaction_history SET simmered = 1 WHERE id = ?", (row["id"],))
-
-            conn.commit()
-        self.apply_memory_decay()
+        if distilled_count > 0:
+            self.apply_memory_decay()
         return distilled_count
 
     def apply_memory_decay(self, decay_rate: float = 0.05, min_weight: float = 0.25) -> int:

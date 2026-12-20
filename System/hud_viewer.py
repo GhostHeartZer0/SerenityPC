@@ -76,6 +76,12 @@ def main():
             data = json.load(f)
     except Exception:
         return
+    base_name = os.path.basename(data_path)
+    if base_name.startswith("hud_payload_") and base_name.endswith(".json"):
+        try:
+            os.remove(data_path)
+        except OSError:
+            pass
 
     req_type = str(data.get("req_type", "IMAGE")).upper()
     content = str(data.get("content", ""))

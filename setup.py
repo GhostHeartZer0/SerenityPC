@@ -25,6 +25,7 @@ import ctypes
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -80,6 +81,10 @@ def parse_args(argv):
                    help="force legacy-safe source build even when newer wheels are available")
     p.add_argument("--engine", choices=["auto", "local", "source", "pypi", "skip"],
                    default="auto", help="inference engine source (default: auto)")
+    p.add_argument("--force-engine", action="store_true",
+                   help="reinstall/replace llama-cpp-python even if already installed and working")
+    p.add_argument("--upgrade-tools", action="store_true",
+                   help="force upgrade of pip, wheel, and setuptools")
     p.add_argument("--no-shortcuts", action="store_true", help="skip desktop shortcut creation")
     p.add_argument("--no-venv", action="store_true", help="use the current interpreter; do not create .venv")
     p.add_argument("--no-pause", action="store_true", help="never wait for keypress on failure")
@@ -92,10 +97,123 @@ def run(cmd, env=None):
     return subprocess.run([str(c) for c in cmd], env=env)
 
 
-# venv bootstrap
+# venv bootstrap & relocation repair
+
+def _format_shebang(py_exe: Path) -> bytes:
+    s = str(py_exe)
+    if any(ch.isspace() for ch in s):
+        return f'#!"{s}"\n'.encode("utf-8")
+    return f"#!{s}\n".encode("utf-8")
+
+
+def repair_venv(venv_dir: Path) -> None:
+    """Repair pyvenv.cfg, activate scripts, and .exe launcher shebangs after a folder move."""
+    if not venv_dir.is_dir():
+        return
+    scripts_dir = venv_dir / ("Scripts" if IS_WIN else "bin")
+    py_exe = venv_python(venv_dir)
+    if not py_exe.exists():
+        return
+
+    cfg = venv_dir / "pyvenv.cfg"
+    if cfg.is_file():
+        try:
+            lines = cfg.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+            exe_val = ""
+            for ln in lines:
+                if ln.lower().startswith("executable"):
+                    exe_val = ln.split("=", 1)[1].strip()
+                    break
+            new_lines = []
+            changed = False
+            for ln in lines:
+                if ln.lower().startswith("command") and "=" in ln:
+                    eol = "\r\n" if ln.endswith("\r\n") else ("\n" if ln.endswith("\n") else "")
+                    base_exe = exe_val or "python"
+                    desired = f"command = {base_exe} -m venv {venv_dir}{eol}"
+                    if ln != desired:
+                        new_lines.append(desired)
+                        changed = True
+                        continue
+                new_lines.append(ln)
+            if changed:
+                cfg.write_text("".join(new_lines), encoding="utf-8")
+                log(f"Repaired relocated pyvenv.cfg -> {venv_dir}")
+        except Exception as exc:
+            warn(f"Could not inspect/repair pyvenv.cfg: {exc}")
+
+    venv_str = str(venv_dir)
+    if scripts_dir.is_dir():
+        for fn in ("activate", "activate.bat", "activate.fish"):
+            f = scripts_dir / fn
+            if not f.is_file():
+                continue
+            try:
+                txt = f.read_bytes().decode("utf-8", errors="replace")
+                new_txt = txt
+                if fn == "activate":
+                    new_txt = re.sub(
+                        r"VIRTUAL_ENV=\$\(cygpath '[^']*'\)",
+                        lambda _m: f"VIRTUAL_ENV=$(cygpath '{venv_str}')",
+                        new_txt,
+                    )
+                    new_txt = re.sub(
+                        r"^export VIRTUAL_ENV=.*$",
+                        lambda _m: f"export VIRTUAL_ENV='{venv_str}'",
+                        new_txt,
+                        flags=re.MULTILINE,
+                    )
+                elif fn == "activate.bat":
+                    new_txt = re.sub(
+                        r'^set\s+"?VIRTUAL_ENV=[^"\r\n]*"?',
+                        lambda _m: f'set "VIRTUAL_ENV={venv_str}"',
+                        new_txt,
+                        flags=re.MULTILINE | re.IGNORECASE,
+                    )
+                elif fn == "activate.fish":
+                    new_txt = re.sub(
+                        r"^set -gx VIRTUAL_ENV\s+'[^']*'",
+                        lambda _m: f"set -gx VIRTUAL_ENV '{venv_str}'",
+                        new_txt,
+                        flags=re.MULTILINE,
+                    )
+                if new_txt != txt:
+                    f.write_bytes(new_txt.encode("utf-8"))
+                    log(f"Repaired relocated {fn} -> {venv_dir}")
+            except Exception as exc:
+                warn(f"Could not repair {fn}: {exc}")
+
+    if IS_WIN and scripts_dir.is_dir():
+        repaired_exes = 0
+        pyw_exe = scripts_dir / "pythonw.exe"
+        for exe in scripts_dir.glob("*.exe"):
+            low = exe.name.lower()
+            if low in ("python.exe", "pythonw.exe", "python3.exe") or low.startswith(("python3.", "venvlauncher", "venvwlauncher")):
+                continue
+            try:
+                data = exe.read_bytes()
+                pk = data.find(b"PK\x03\x04")
+                if pk <= 0:
+                    continue
+                idx = data.rfind(b"#!", 0, pk)
+                if idx == -1:
+                    continue
+                old_sb = data[idx:pk]
+                target = pyw_exe if (b"pythonw.exe" in old_sb.lower() and pyw_exe.exists()) else py_exe
+                new_sb = _format_shebang(target)
+                if old_sb != new_sb:
+                    exe.write_bytes(data[:idx] + new_sb + data[pk:])
+                    repaired_exes += 1
+            except Exception as exc:
+                warn(f"Could not repair launcher {exe.name}: {exc}")
+        if repaired_exes:
+            log(f"Repaired {repaired_exes} relocated script launcher(s) in {scripts_dir}")
+
 
 def ensure_venv(args) -> int:
     if args.no_venv or in_venv():
+        if in_venv():
+            repair_venv(Path(sys.prefix))
         return 0
     if not VENV_DIR.exists():
         log(f"Creating virtual environment: {VENV_DIR}")
@@ -103,12 +221,15 @@ def ensure_venv(args) -> int:
         if rc != 0:
             die(f"Failed to create virtual environment (exit {rc}).")
             return rc
+    else:
+        repair_venv(VENV_DIR)
     py = venv_python(VENV_DIR)
     if not py.exists():
         die(f"Virtual environment python not found at {py}. Delete .venv and retry.")
         return 1
     env = dict(os.environ)
     env["PYTHONNOUSERSITE"] = "1"
+    env["VIRTUAL_ENV"] = str(VENV_DIR)
     env.pop("PYTHONHOME", None)
     env.pop("PYTHONPATH", None)
     fwd = [a for a in sys.argv[1:] if a != "--_in_venv"]
@@ -254,9 +375,10 @@ def install_from_release_manifest(py: Path) -> bool:
         return False
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        url = manifest.get("url", "")
-        sha256 = (manifest.get("sha256") or "").lower()
-        if not url:
+        url = str(manifest.get("url") or "").strip()
+        sha256 = str(manifest.get("sha256") or "").strip().lower()
+        if not url.startswith("https://") or not sha256:
+            warn("Release manifest missing HTTPS url or sha256; refusing unverified engine download.")
             return False
         import urllib.request
         dest_dir = CACHE_DIR / "engine"
@@ -265,11 +387,10 @@ def install_from_release_manifest(py: Path) -> bool:
         if not Path(fname).exists():
             log(f"Downloading engine wheel: {url}")
             urllib.request.urlretrieve(url, fname)
-        if sha256:
-            digest = hashlib.sha256(Path(fname).read_bytes()).hexdigest()
-            if digest != sha256:
-                warn("Engine wheel SHA-256 mismatch - refusing to install; delete the cached file and retry.")
-                return False
+        digest = hashlib.sha256(Path(fname).read_bytes()).hexdigest()
+        if digest != sha256:
+            warn("Engine wheel SHA-256 mismatch - refusing to install; delete the cached file and retry.")
+            return False
         return pip_install(py, fname)
     except Exception as exc:
         warn(f"Release-manifest engine install failed: {exc}")
@@ -360,7 +481,7 @@ def install_from_wheelhouse(py: Path, args) -> bool:
                     if wheel_contains_avx(whl):
                         warn(f"Skipping {name}: contains AVX/AVX2 instructions (unsafe on pre-AVX2 CPUs).")
                     elif pip_install(py, str(whl), optional=True):
-                        if verify_engine(py):
+                        if verify_engine(py, require_gpu=True):
                             return True
                         run([py, "-m", "pip", "uninstall", "-y", "llama-cpp-python"])
         except Exception as exc:
@@ -386,7 +507,7 @@ def install_from_wheelhouse(py: Path, args) -> bool:
                     if wheel_contains_avx(whl):
                         warn(f"Skipping {name}: contains AVX/AVX2 instructions (unsafe on pre-AVX2 CPUs).")
                     elif pip_install(py, str(whl), optional=True):
-                        if verify_engine(py):
+                        if verify_engine(py, require_gpu=True):
                             return True
                         run([py, "-m", "pip", "uninstall", "-y", "llama-cpp-python"])
         except Exception as exc:
@@ -403,10 +524,44 @@ def install_from_wheelhouse(py: Path, args) -> bool:
     return False
 
 
+def inspect_engine(py: Path):
+    """Return (ok, version, gpu_offload) for currently installed llama_cpp, or (False, '', False)."""
+    code = (
+        "import json, llama_cpp; "
+        "ver = getattr(llama_cpp, '__version__', 'unknown'); "
+        "fn = getattr(llama_cpp, 'llama_supports_gpu_offload', None); "
+        "gpu = bool(fn()) if callable(fn) else False; "
+        "print(json.dumps({'ver': str(ver), 'gpu': gpu}))"
+    )
+    try:
+        out = subprocess.run([str(py), "-c", code], capture_output=True, text=True, timeout=120)
+        if out.returncode != 0:
+            return False, "", False
+        for ln in reversed(out.stdout.splitlines()):
+            ln = ln.strip()
+            if ln.startswith("{") and ln.endswith("}"):
+                info = json.loads(ln)
+                return True, info.get("ver", "unknown"), bool(info.get("gpu", False))
+        return True, "unknown", False
+    except Exception:
+        return False, "", False
+
+
 def install_engine(py: Path, args) -> bool:
     if args.engine == "skip":
         warn("Engine install skipped (--engine skip). The app will not run without llama_cpp.")
         return True
+
+    if not args.force_engine and not args.pre_avx2 and args.engine == "auto":
+        ok, ver, has_gpu_offload = inspect_engine(py)
+        if ok:
+            has_gpu, _ = detect_gpu()
+            drv = cuda_driver_version() if has_gpu else 0
+            want_gpu = bool(has_gpu and not args.cpu and drv >= MIN_CUDA_DRIVER)
+            if not want_gpu or has_gpu_offload:
+                log(f"Keeping existing llama-cpp-python {ver} (gpu_offload={has_gpu_offload}; pass --force-engine to replace).")
+                return True
+            warn(f"Existing llama-cpp-python {ver} reports gpu_offload=False on a CUDA GPU; checking local/CUDA sources.")
 
     # 1) Local prebuilt wheels (AVX-scanned; legacy builds may be unsafe on old CPUs)
     if args.engine in ("auto", "local") and not args.pre_avx2:
@@ -441,6 +596,10 @@ def install_engine(py: Path, args) -> bool:
 
     # 5) PyPI fallback (runtime shims handle chat_template_kwargs + inkling2_loop)
     if args.engine in ("auto", "pypi"):
+        ok, ver, _ = inspect_engine(py)
+        if ok and not args.force_engine and args.engine == "auto":
+            warn(f"Keeping existing llama-cpp-python {ver} rather than downgrading to PyPI CPU build.")
+            return True
         warn("Falling back to PyPI llama-cpp-python (runtime Python shims active). On pre-Haswell CPUs, "
              "prefer a source build (--pre-avx2) or a verified pre-AVX2 release wheel.")
         if pip_install(py, "llama-cpp-python"):
@@ -485,19 +644,15 @@ def build_from_source(py: Path, args, src: Path) -> bool:
     return pip_install(py, "llama-cpp-python") and verify_engine(py)
 
 
-def verify_engine(py: Path) -> bool:
-    try:
-        out = subprocess.run(
-            [str(py), "-c", "import llama_cpp; print(getattr(llama_cpp, '__version__', 'ok'))"],
-            capture_output=True, text=True, timeout=120,
-        )
-    except Exception as exc:
-        warn(f"Engine import check errored: {exc}")
+def verify_engine(py: Path, require_gpu: bool = False) -> bool:
+    ok, ver, has_gpu = inspect_engine(py)
+    if not ok:
+        warn("llama_cpp import test failed.")
         return False
-    if out.returncode != 0:
-        warn(f"llama_cpp import test failed: {out.stderr.strip()[-400:]}")
+    if require_gpu and not has_gpu:
+        warn(f"llama_cpp {ver} installed without GPU offload support (gpu_offload=False).")
         return False
-    log(f"llama-cpp-python OK (version {out.stdout.strip() or 'unknown'}).")
+    log(f"llama-cpp-python OK (version {ver}, gpu_offload={has_gpu}).")
     return True
 
 
@@ -536,11 +691,22 @@ def make_shortcuts(py: Path, args) -> None:
 
 # main
 
+def _packaging_tools_healthy(py: Path) -> bool:
+    code = (
+        "import pip, wheel, setuptools; "
+        "v = getattr(setuptools, '__version__', ''); "
+        "assert v and not v.startswith('0.dev0')"
+    )
+    return subprocess.run([str(py), "-c", code], capture_output=True).returncode == 0
+
+
 def main(argv) -> int:
     args = parse_args(argv)
 
     if not args._in_venv and not args.no_venv and not in_venv():
         return ensure_venv(args)
+    if in_venv():
+        repair_venv(Path(sys.prefix))
 
     if check_python() != 0:
         return 1
@@ -550,8 +716,9 @@ def main(argv) -> int:
 
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
-    pip_install(py, "--upgrade", "pip", "wheel", "setuptools", optional=True)
-    pip_install(py, "ninja", optional=True)
+    if args.upgrade_tools or not _packaging_tools_healthy(py):
+        pip_install(py, "--upgrade", "pip", "wheel", "setuptools", optional=True)
+        pip_install(py, "ninja", optional=True)
 
     req = ROOT / "requirements.txt"
     if req.exists():
