@@ -104,7 +104,14 @@ class ProposerAgent:
                 llm = Llama(model_path=self.teacher_model_path, n_ctx=2048, n_gpu_layers=8, verbose=False)
             except Exception:
                 import secrets, socket, subprocess, time, urllib.request
-                srv_exe = Path("C:/Users/ccrg6/.unsloth/llama.cpp/build/bin/Release/llama-server.exe")
+                cfg_srv = None
+                cfg_path = Path(__file__).resolve().parent.parent / "station_config.json"
+                if cfg_path.exists():
+                    try:
+                        cfg_srv = json.loads(cfg_path.read_text(encoding="utf-8")).get("runtimes", {}).get("llama_server")
+                    except Exception:
+                        cfg_srv = None
+                srv_exe = Path(cfg_srv) if cfg_srv else Path("C:/Users/ccrg6/.unsloth/llama.cpp/build/bin/Release/llama-server.exe")
                 if not srv_exe.exists():
                     return []
                 with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
@@ -112,7 +119,7 @@ class ProposerAgent:
                     port = s.getsockname()[1]
                 srv_tok = secrets.token_urlsafe(24)
                 srv_url = f"http://127.0.0.1:{port}"
-                cmd = [str(srv_exe), "-m", self.teacher_model_path, "--host", "127.0.0.1", "--port", str(port), "--api-key", srv_tok, "--no-webui", "-ngl", "8", "-c", "2048", "--reasoning-budget", "128"]
+                cmd = [str(srv_exe), "-m", self.teacher_model_path, "--host", "127.0.0.1", "--port", str(port), "--api-key", srv_tok, "--no-webui", "--no-chat-input-special", "-ngl", "8", "-c", "2048", "--reasoning-budget", "128"]
                 if "26b" in self.teacher_model_path.lower():
                     cmd += ["-ot", "exps=CPU"]
                 srv_proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))

@@ -43,8 +43,10 @@ class TestSecurityHardeningAndV180(unittest.TestCase):
 
     def test_default_profile_restricted_to_users_and_logs(self):
         root_todo = os.path.join(self.workspace_root, 'TODO.txt')
-        res_blocked_root = self.tool_reg.execute('read_file', {'path': root_todo})
-        self.assertIn('[SECURITY RESTRICTION]', res_blocked_root)
+        res_allowed_read = self.tool_reg.execute('read_file', {'path': root_todo})
+        self.assertNotIn('[SECURITY RESTRICTION]', res_allowed_read)
+        res_blocked_write = self.tool_reg.execute('write_file', {'path': os.path.join(self.workspace_root, '_blocked_root_write.txt'), 'content': 'x'})
+        self.assertIn('[SECURITY RESTRICTION]', res_blocked_write)
 
         logs_dir = os.path.join(self.workspace_root, 'Logs')
         os.makedirs(logs_dir, exist_ok=True)
@@ -63,8 +65,8 @@ class TestSecurityHardeningAndV180(unittest.TestCase):
         mock_vm = MagicMock()
         mock_vm.has_full_repo_read_access.return_value = False
         self.mock_app.vault_manager = mock_vm
-        p = os.path.join(self.workspace_root, 'TODO.txt')
-        res = self.tool_reg.execute('read_file', {'path': p})
+        p = os.path.join(self.workspace_root, '_blocked_under72h_write.txt')
+        res = self.tool_reg.execute('write_file', {'path': p, 'content': 'x'})
         self.assertIn('[SECURITY RESTRICTION]', res)
 
     def test_password_profile_over_72h_granted_whole_repo_read(self):
@@ -74,7 +76,7 @@ class TestSecurityHardeningAndV180(unittest.TestCase):
         p = os.path.join(self.workspace_root, 'TODO.txt')
         res = self.tool_reg.execute('read_file', {'path': p})
         self.assertNotIn('[SECURITY RESTRICTION]', res)
-        self.assertTrue(('TODO' in res) or ('CODENAME' in res) or (len(res.strip()) > 20), f'Unexpected TODO.txt read output: {res[:120]!r}')
+        self.assertIn('TODO', res)
 
         vault_p = os.path.join(self.workspace_root, 'System', 'vault_state.json')
         res_vault = self.tool_reg.execute('read_file', {'path': vault_p})

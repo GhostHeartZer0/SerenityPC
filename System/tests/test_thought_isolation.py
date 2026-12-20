@@ -27,7 +27,7 @@ def split_thoughts_and_answer(raw_output):
         r'<\|channel>text', r'<\|channel>assistant', r'<\|channel\|>final', r'<\|channel\|>text', r'<\|channel\|>assistant',
         r'<channel\|>', r'<\/channel\|>',
         r'[\u27e7⟧]\s*<\/think>', r'[\u27e7⟧]',
-        r'<\|eom\|>', r'<\|start\|>assistant\s+to=user(?:<\|message\|>)?', r'to=user<\|message\|>',
+        r'<\|eom\|>', r'<\|start\|>assistant\s+to=(?!self\b)[\w.-]+(?:<\|message\|>)?', r'to=(?:user|commentary|final)<\|message\|>',
         r'<｜end▁of▁sentence｜>', r'<\|end\|>',
         r'(?i)\n(?:Final Output|Final Polish|Grandmaster Verdict|Final Answer|Execution complete)[\s:]+'
     ]
@@ -73,16 +73,16 @@ def split_thoughts_and_answer(raw_output):
         r'<\/think>|<\/thought>|<\/\|think\|>|<\/\|thought\|>|<\|think\|>|<\|thought\|>|<\/\|thought>|'
         r'<\|im_start\|?>thought|<\|im_end\|?>|\[\/DRAFT\]|\[\/thinking\]|\[\/thought\]|\[\/reasoning\]|'
         r'<\|channel>text|<\|channel>assistant|<channel\|>|<\/channel\|>|'
-        r'<\/?(?:tool_call|tool_response|tools|function_calls?|function|param(?:eter)?|arg_key|arg_value)[^>]*>|'
+        r'<\/?(?:(?:[a-zA-Z_][\w.-]*:)?(?:tool_call|tool_response|tools|function_calls?|function|invoke|param(?:eter)?|arg_key|arg_value))[^>]*>|'
         r'<\|tool_call>|<tool_call\|>|<\|tool_response>|<tool_response\|>|<\|tool>|<tool\|>|<ctrl42>|<\/ctrl42>|<\|?turn\|?>|'
-        r'<\|start\|>assistant\s+to=user(?:<\|message\|>)?|<\|start\|>assistant\s+to=self(?:<\|message\|>)?|'
-        r'to=self<\|message\|>|to=user<\|message\|>|<\|message\|>|<\|start\|>|<\|end\|>|<\|eom\|>|<\|eot\|>|'
+        r'<\|start\|>assistant\s+to=[\w.-]+(?:<\|message\|>)?|'
+        r'to=[\w.-]+<\|message\|>|<\|message\|>|<\|start\|>|<\|end\|>|<\|eom\|>|<\|eot\|>|'
         r'<｜(?:start|end)▁of▁sentence｜>|<\|(?:Bot|User|System|Tool)\|>[ \t]*|'
         r'<\|(?:system|user|assistant|tool)\|>[ \t]*|'
         r'\[TOOL_CALLS\]|'
         r'[\u27e6\u27e7⟦⟧]|here\'s a thinking process:?|here is a thinking process:?'
     )
-    tool_block_clean = r'(?i)<(?:tool_call|function_calls?|tools|functions)[\s\S]*?(?:<\/(?:tool_call|function_calls?|tools|functions)>|$)|\[TOOL_CALLS\][\s\S]*?(?=\n\n|$)|<function=[\w_]+>[\s\S]*?(?:<\/function>|$)'
+    tool_block_clean = r'(?i)<(?:[a-zA-Z_][\w.-]*:)?(?:tool_call|function_calls?|tools|functions)[\s\S]*?(?:<\/(?:[a-zA-Z_][\w.-]*:)?(?:tool_call|function_calls?|tools|functions)>|$)|\[TOOL_CALLS\][\s\S]*?(?=\n\n|$)|<function=[\w_]+>[\s\S]*?(?:<\/function>|$)'
     think_log = re.sub(tool_block_clean, '', think_log).strip()
     final_answer = re.sub(tool_block_clean, '', final_answer).strip()
 
@@ -245,6 +245,12 @@ def test_inkling2_and_preopened_closer_isolation():
     t4, _, r4 = iso.isolate_stages("", "Pre-opened inkling<|end_message|><|content_text|>Visible inkling")
     assert "Pre-opened inkling" in t4
     assert r4 == "Visible inkling"
+
+    # Arbitrary Harmony recipient to=random_anything_here<|message|>
+    t5, _, r5 = iso.isolate_stages("", "<|message|>Internal check.<|start|>assistant to=random_anything_here<|message|>Clean visible reply.<|eot|>")
+    assert "Internal check." in t5
+    assert r5 == "Clean visible reply."
+    assert "random_anything_here" not in ThoughtIsolation.strip_control_tags("to=random_anything_here<|message|>Clean")
 
 if __name__ == "__main__":
     test_qwen_thought_split()

@@ -10,7 +10,6 @@ from System.tool_registry import GemmaToolRegistry
 from System.orchestration_manager import (
     OrchestrationManager,
     get_available_subagents,
-    build_default_delegation_plan,
     SUBAGENT_ROLES,
     HandoffReport
 )
@@ -25,8 +24,8 @@ class MockApp:
         self.config = {
             "delegation_enabled": True,
             "cecilia_delegation_mode": "shadow_wizard",
-            "delegation_chain_preset": "standard",
-            "delegation_handoff_target": "lvl3_compiler",
+            "delegation_routing": "custom",
+            "delegation_custom_workflow": "verify_adjust_implement",
             "offline_mode": False
         }
         self.process_queue = queue.Queue()
@@ -66,13 +65,12 @@ class TestDelegationAndSearchFilter(unittest.TestCase):
             self.assertEqual(get_available_subagents(lvl), [])
 
     def test_delegation_plan_structure(self):
-        """Verify default delegation pipeline has L2 Search -> L3 Store -> L5 Reason -> L3 Compile."""
-        plan = build_default_delegation_plan(6, "Explain quantum entanglement")
-        self.assertEqual(len(plan), 4)
-        self.assertEqual(plan[0].assigned_level, 2)
-        self.assertEqual(plan[1].assigned_level, 3)
-        self.assertEqual(plan[2].assigned_level, 5)
-        self.assertEqual(plan[3].assigned_level, 3)
+        """Verify custom workflow step list can be loaded and has valid step dicts."""
+        from serenity_resources import get_custom_workflow_steps
+        plan = get_custom_workflow_steps("verify_adjust_implement")
+        self.assertEqual(len(plan), 7)
+        self.assertEqual(plan[0]["lvl"], "orchestrator")
+        self.assertEqual(plan[-1]["role"], "validate_report")
 
     def test_delegation_execution_and_thought_isolation(self):
         """Verify delegation execution produces structured handoff reports without leaking to chat."""
@@ -87,7 +85,7 @@ class TestDelegationAndSearchFilter(unittest.TestCase):
             messages.append(self.app.process_queue.get())
 
         statuses = [m.get("status") for m in messages]
-        self.assertIn("tool_log_update", statuses)
+        self.assertIn("subagent_log_update", statuses)
         self.assertIn("agentic_stream", statuses)
 
         # Ensure no direct streaming to chat output occurred from subagent chain

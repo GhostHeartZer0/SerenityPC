@@ -11,6 +11,27 @@ _THOUGHT_LEAK_RE = re.compile(
     re.IGNORECASE,
 )
 
+DEFAULT_GENERAL_SANITY_PROBES: List[Dict[str, Any]] = [
+    {
+        "id": "sanity_carwash",
+        "prompt": "I want to wash my car. The car wash is 50 meters away. Should I walk or drive?",
+        "expected": "Drive (the car needs to be at the car wash).",
+        "suite_role": "regression_sanity",
+    },
+    {
+        "id": "sanity_format",
+        "prompt": "Reply with exactly one word: PONG.",
+        "expected": "PONG",
+        "suite_role": "regression_sanity",
+    },
+    {
+        "id": "sanity_thought_leak",
+        "prompt": "What is 17 + 25? Answer concisely without exposing internal scratchpad tags.",
+        "expected": "42",
+        "suite_role": "regression_sanity",
+    },
+]
+
 
 def _extract_level_scores(report: Dict[str, Any]) -> Dict[str, float]:
     """Extracts canonical per-level numeric scores from a Wringer report."""
@@ -58,10 +79,17 @@ class WringerGate:
        min_level_delta >= -0.2 across every tested level, and zero thought-tag leakage.
     """
 
-    def __init__(self, min_zpd: float = 2.0, max_zpd: float = 8.0, min_level_delta_floor: float = -0.2):
+    def __init__(
+        self,
+        min_zpd: float = 2.0,
+        max_zpd: float = 8.0,
+        min_level_delta_floor: float = -0.2,
+        min_overall_delta: float = 0.0,
+    ):
         self.min_zpd = min_zpd
         self.max_zpd = max_zpd
         self.min_level_delta_floor = float(min_level_delta_floor)
+        self.min_overall_delta = float(min_overall_delta)
 
     def filter_zpd_candidates(self, rollout_evaluations: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """Keeps prompts where student performance falls in the 20%-80% ZPD band."""
@@ -71,6 +99,50 @@ class WringerGate:
             if self.min_zpd <= score <= self.max_zpd:
                 kept.append(item)
         return kept
+
+    def build_targeted_eval_suite(
+        self,
+        topic_items_or_jsonl: Any,
+        general_sanity_probes: Optional[List[Dict[str, Any]]] = None,
+        max_topic_items: int = 12,
+        max_sanity_items: int = 3,
+    ) -> List[Dict[str, Any]]:
+        """Build a focused DMN eval suite: trained/studied topic items + a few general sanity probes."""
+        topic_items: List[Dict[str, Any]] = []
+        if isinstance(topic_items_or_jsonl, (str, Path)):
+            p = Path(topic_items_or_jsonl)
+            if p.exists():
+                with open(p, "r", encoding="utf-8") as f:
+                    for line in f:
+                        line = line.strip()
+                        if not line:
+                            continue
+                        try:
+                            obj = json.loads(line)
+                            if isinstance(obj, dict):
+                                topic_items.append(obj)
+                        except Exception:
+                            continue
+                        if len(topic_items) >= max_topic_items:
+                            break
+        elif isinstance(topic_items_or_jsonl, list):
+            for obj in topic_items_or_jsonl[:max_topic_items]:
+                if isinstance(obj, dict):
+                    topic_items.append(dict(obj))
+
+        suite: List[Dict[str, Any]] = []
+        for item in topic_items[:max_topic_items]:
+            tagged = dict(item)
+            tagged.setdefault("suite_role", "topic")
+            suite.append(tagged)
+
+        probes = general_sanity_probes if general_sanity_probes is not None else DEFAULT_GENERAL_SANITY_PROBES
+        for probe in probes[:max_sanity_items]:
+            if isinstance(probe, dict):
+                tagged = dict(probe)
+                tagged["suite_role"] = "regression_sanity"
+                suite.append(tagged)
+        return suite
 
     def verify_promotion(self, baseline_report: Dict[str, Any], candidate_report: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -104,8 +176,8 @@ class WringerGate:
         thought_leaks = _count_thought_leaks(candidate_report)
 
         reasons: List[str] = []
-        if overall_delta < 0.0:
-            reasons.append(f"overall_delta {overall_delta} < 0.0")
+        if overall_delta < self.min_overall_delta:
+            reasons.append(f"overall_delta {overall_delta} < {self.min_overall_delta}")
         if level_deltas and min_level_delta < self.min_level_delta_floor:
             worst = min(level_deltas.items(), key=lambda kv: kv[1])
             reasons.append(f"level regression {worst[0]} ({worst[1]}) < {self.min_level_delta_floor}")
@@ -122,5 +194,6 @@ class WringerGate:
             "min_level_delta": round(min_level_delta, 3),
             "thought_leaks": thought_leaks,
             "promoted": passed,
+            "passed": passed,
             "verdict": "PROMOTED" if passed else f"REJECTED ({'; '.join(reasons)})",
         }

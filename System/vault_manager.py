@@ -6,6 +6,7 @@ startup lock authentication, and fail-safe transaction-backed archive migration.
 """
 
 import os
+import re
 import sys
 import json
 import zlib
@@ -317,6 +318,11 @@ class VaultManager:
         try:
             with open(target, "w", encoding="utf-8") as fp:
                 fp.writelines(new_lines)
+            if os.name != "nt":
+                try:
+                    os.chmod(target, 0o600)
+                except OSError:
+                    pass
             return True
         except Exception as e:
             print(f"[VAULT] Failed to sync .env storage key: {e}", file=sys.stderr)
@@ -778,8 +784,17 @@ class VaultManager:
         """
         Safely compresses and encrypts history messages to disk.
         If vault is active, writes to `.history.encz`.
+        Centralized whitespace guard: collapses 3+ consecutive newlines and
+        strips content edges so stripped tool/thought blocks never stack
+        excess blank padding between turns. Framing/encryption untouched.
         """
-        json_bytes = json.dumps(messages).encode("utf-8")
+        sanitized: List[Dict[str, Any]] = []
+        for _m in messages:
+            if isinstance(_m, dict) and isinstance(_m.get("content"), str):
+                _m = dict(_m)
+                _m["content"] = re.sub(r"\n{3,}", "\n\n", _m["content"]).strip()
+            sanitized.append(_m)
+        json_bytes = json.dumps(sanitized).encode("utf-8")
         compressed = zlib.compress(json_bytes)
 
         if self.is_lock_enabled():

@@ -79,7 +79,7 @@ class MockSerenityApp:
             "username": "Chris",
             "offline_mode": False,
             "messaging_default_level": 2,
-            "cecilia_p2p_mode": "quarantine_gate",
+            "cecilia_escalation_gate": "popup",
         }
         self.messages = [
             {"role": "user", "content": "How did Gemma-4 26B perform on Wringer Level 5?"},
@@ -237,9 +237,11 @@ class TestSerenityMailAndCourier(unittest.TestCase):
         app_young = MockSerenityApp(self.tmp_dir, vm_young)
         reg_young = GemmaToolRegistry(app_young)
 
-        # 1. File outside Users/ and Logs/ is blocked before 72h
+        # 1. Read-only inspection in workspace root is allowed by intent, while write outside Users/Logs is blocked before 72h
         read_root = reg_young.execute("read_file", {"path": "wringer_summary.md"})
-        self.assertIn("SECURITY RESTRICTION", read_root)
+        self.assertIn("Wringer Report", read_root)
+        write_root = reg_young.execute("write_file", {"path": "wringer_summary.md", "content": "overwrite"})
+        self.assertIn("SECURITY RESTRICTION", write_root)
 
         # File inside Users/Chris/ is allowed even before 72h
         read_user = reg_young.execute("read_file", {"path": "Users/Chris/notes.txt"})

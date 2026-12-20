@@ -37,7 +37,6 @@ from harvesters.kiwix_zim_harvester import KiwixZimHarvester
 from harvesters.fandom_zim_sync import sync_all as sync_fandom_zims
 from harvesters.game_lore_harvester import GameLoreHarvester
 from harvesters.dmn_dream_harvester import DmnDreamHarvester
-from harvesters.antigravity_harvester import AntigravityHarvester
 from crucible.proposer_agent import ProposerAgent
 from crucible.solver_rollout import SolverRollout
 from crucible.style_transplanter import StyleTransplanter
@@ -63,7 +62,6 @@ class TrainingStation:
         self.zim_harvester = KiwixZimHarvester(self.config.get("directories", {}).get("zim_dir"))
         self.game_harvester = GameLoreHarvester(self.config.get("directories", {}).get("user_guides_dir"))
         self.dmn_harvester = DmnDreamHarvester()
-        self.antigravity_harvester = AntigravityHarvester()
         self.proposer = ProposerAgent()
         self.solver = SolverRollout()
         self.transplanter = StyleTransplanter()

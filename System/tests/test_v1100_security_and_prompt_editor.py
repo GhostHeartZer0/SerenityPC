@@ -99,8 +99,10 @@ class TestV1100SecurityAndPromptEditor(unittest.TestCase):
             config = {"delegation_enabled": True}
 
         reg = GemmaToolRegistry(DummyApp())
-        res_bad_lvl = reg.registry.execute("delegate_subtask", {"subagent_level": 6, "task_description": "test"})
-        self.assertIn("ERROR:", res_bad_lvl)
+        res_bad_lvl = reg.registry.execute("delegate_subtask", {"subagent_level": 9, "task_description": "test"})
+        self.assertIn("DISPATCH REFUSED", res_bad_lvl)
+        res_lvl6_from_lvl6 = reg.registry.execute("delegate_subtask", {"subagent_level": 6, "task_description": "test"})
+        self.assertIn("DISPATCH REFUSED", res_lvl6_from_lvl6)
         res_bad_type = reg.registry.execute("delegate_subtask", {"subagent_level": "nope", "task_description": "test"})
         self.assertIn("ERROR:", res_bad_type)
 

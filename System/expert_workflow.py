@@ -200,3 +200,81 @@ def stage_index(stage_id: str) -> int:
         return STAGE_ORDER.index(str(stage_id).strip().lower())
     except ValueError:
         return -1
+
+
+#-----------
+# Axis 5: fan-out / coordination law. Distilled from the verified native-swarm
+# harness skills (provenance below). Orthogonal to axes 2-4: this governs WHEN
+# and HOW MUCH to parallelize, never voice, heat, or tool safety.
+#-----------
+SWARM_PROVENANCE: Dict[str, Dict[str, Any]] = {
+    "native_swarm": {"path": r"F:\agsw\agsw\native_swarm\SKILL.md",
+                     "bytes": 20850, "sha256_16": "9193e18e748c351b"},
+    "native_swarm_coordination": {"path": r"F:\agsw\agsw\native_swarm_coordination\SKILL.md",
+ "bytes": 24288, "sha256_16": "8a71169b54d82d20"},
+    "swarm_monitor": {"path": r"F:\agsw\agsw\swarm_monitor\SKILL.md",
+                      "bytes": 5897, "sha256_16": "462cd202225cb08e"},
+    "swarm_narrator": {"path": r"F:\agsw\agsw\swarm_narrator\SKILL.md",
+                       "bytes": 11674, "sha256_16": "beb1c6b476ca499a"},
+    "swarm_pane": {"path": r"F:\agsw\agsw\swarm_pane\SKILL.md",
+                   "bytes": 2066, "sha256_16": "64d9281a62c2568a"},
+}
+
+# Sizing law: default to a single pass. Parallelize only on genuinely disjoint work.
+FANOUT_LAW: Dict[str, Any] = {
+    "default_slices": 1,
+    "min_slices_for_parallel": 2,
+    "max_slices_without_channels": 8,
+    "verifier_per_authors": (3, 4),
+    "owner_per_deliverable": True,
+    "solo_readonly_probe_before_authors": False,
+}
+
+ROLE_DISJOINTNESS: Dict[str, str] = {
+    "author": "owns its slice end to end: discovery, edit, test. Never edits another author's paths.",
+    "verifier": "reports defects by exact path and never edits product files; deletes temp check scripts.",
+    "integrator": "lands verified slices into the live build; never re-implements slice logic.",
+    "narrator": "writes status artifacts only; never posts, never edits code, never answers the user.",
+    "monitor": "never does the work; posts at most one message per tick, to one named member.",
+    "coordinator": "reads, judges, dispatches. Implementation by the coordinator is an unwatched swarm.",
+}
+
+# Stall predicate, verbatim semantics: every live member except the monitor is
+# idle AND the job is unfinished. One member `working` => NOT a stall.
+STALL_PREDICATE = ("stalled = all(live_members - {monitor}) in {'waiting','stopped'} "
+                   "and not job_done; any member 'working' => not stalled")
+
+BRIEF_CONTRACT: Tuple[str, ...] = (
+    "owned_paths", "off_limits_paths", "non_obvious_knowns", "done_bar", "shared_interface",
+)
+
+def size_delegation(n_slices: Any = 1, coupled: bool = False) -> Dict[str, Any]:
+    """Resolve fan-out: slices, verifiers, and whether parallelism is warranted at all."""
+    try:
+        n = max(1, int(n_slices))
+    except Exception:
+        n = 1
+    if coupled or n < FANOUT_LAW["min_slices_for_parallel"]:
+        return {"slices": 1, "verifiers": 0, "parallel": False,
+                "rationale": "coupled or single-artifact work: one owner, no fan-out overhead"}
+    lo, hi = FANOUT_LAW["verifier_per_authors"]
+    verifiers = max(1, -(-n // hi)) if n >= hi * 2 else 0
+    return {"slices": n, "verifiers": verifiers, "parallel": True,
+            "channels": n > FANOUT_LAW["max_slices_without_channels"],
+            "rationale": f"{n} disjoint slices; verifier ratio 1:{hi}"}
+
+FANOUT_RULE_TEXT = (
+    "Fan-out law: delegate only when the work splits into genuinely independent slices with disjoint "
+    "owned paths; otherwise answer in one pass. Never run two subagents on the same artifact, and a "
+    "verifier subagent reports defects by exact path - it never edits product files. Every brief must "
+    "state owned paths, off-limits paths, non-obvious knowns, and the done bar; cite prior findings by "
+    "id instead of restating them."
+)
+
+def format_fanout_guidance(enabled: bool) -> str:
+    if not enabled:
+        return ""
+    parts = [FANOUT_RULE_TEXT, "Sizing: " + str(size_delegation(1))]
+    parts.append("Roles: " + "; ".join(f"{k} - {v}" for k, v in ROLE_DISJOINTNESS.items()))
+    parts.append("Stall: " + STALL_PREDICATE)
+    return "\n".join(parts)

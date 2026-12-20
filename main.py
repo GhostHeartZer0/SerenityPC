@@ -438,19 +438,28 @@ class _ChatStreamDemux:
         "<|channel>thought", "<channel|thought>", "<|channel|>thought",
         "<|channel|>analysis", "<|channel|>reasoning", "<think>", "<thought>",
         "<|think|>", "<|thought|>", "[thinking]", "[thought]", "[reasoning]",
+        "to=self<|message|>", "<|start|>assistant to=self", "to=self",
         "here's a thinking process:", "here is a thinking process:", "thinking process:",
     )
     _THOUGHT_CLOSER_RE = re.compile(
         r'(?:<channel\|>|<\/channel\|?>|<\|channel\|?>final|<\|channel\|?>text|'
         r'<\|channel\|?>assistant|<\/think>|<\/thought>|<\/\|think\|>|<\/\|thought\|>|'
-        r'\[\/thinking\]|\[\/thought\]|\[\/reasoning\])',
+        r'\[\/thinking\]|\[\/thought\]|\[\/reasoning\]|'
+        r'(?:<\|start\|>assistant\s+)?to=(?!self\b)[^<|\r\n]{1,120}<\|message\|>)',
         re.IGNORECASE,
     )
     _TOOL_PREFIX_RE = re.compile(
         r'(?:<\|tool_call>|<ctrl42>call:|\[TOOL_CALLS\]|<tool_call>|<function=|<\|tool>call:|:[a-zA-Z_][a-zA-Z0-9_]*:\s*\{|'
+        r'<(?:[a-zA-Z_][\w.-]*:)?function_calls?\b|<\|start\|>assistant\s+to=(?!user\b|commentary\b|final\b|self\b)[\w.-]+<\|message\|>|'
         r'\b(?:delegate_subtask|exact_circuit_sandbox|web_search|read_file|read_file_range|'
         r'write_file|patch_file|list_directory|organize_files|run_terminal_command)\s*\()',
         re.IGNORECASE,
+    )
+    _THOUGHT_STRIP_RE = re.compile(
+        r'(?i)^(?:\s*(?:<\|start\|>assistant\s+to=self(?:<\|message\|>)?|to=self<\|message\|>|<\|message\|>))+|<\|eom\|>'
+    )
+    _VISIBLE_MARKER_RE = re.compile(
+        r'(?i)(?:<\|start\|>assistant\s+)?to=[^<|\r\n]{1,120}<\|message\|>|<\|start\|>assistant\s+to=(?:user|commentary|final)[\w.-]*|<\|message\|>|<\|eom\|>|<\|eot\|>|<\|end_of_text\|>'
     )
 
     def __init__(self, process_queue, start_in_thought: bool = False):
@@ -469,50 +478,83 @@ class _ChatStreamDemux:
         lower = self._buf.lower().lstrip()
 
         if not self._in_thought and self._visible_pos == 0:
-            # Hold very short ambiguous leading prefixes before committing to chat_history
             if len(lower) < 28 and (
-                lower.startswith(("<", "[", "thought", "thinking", "here's a thinking", "here is a thinking"))
+                lower.startswith(("<", "[", "thought", "thinking", "to=", "here's a thinking", "here is a thinking"))
                 and not any(op in lower for op in self._THOUGHT_OPENERS)
+                and not lower.startswith("<|message|>")
             ):
                 return
-            if any(op in lower for op in self._THOUGHT_OPENERS) or lower.startswith(("thought\n", "thought\r\n", "thought:")):
+            if any(op in lower for op in self._THOUGHT_OPENERS) or lower.startswith(("thought\n", "thought\r\n", "thought:", "<|message|>")):
                 self._in_thought = True
 
         if self._in_thought:
             m = self._THOUGHT_CLOSER_RE.search(self._buf)
             if m:
-                thought_tail = self._buf[self._thought_pos:m.start()]
+                thought_tail = self._THOUGHT_STRIP_RE.sub("", self._buf[self._thought_pos:m.start()])
                 if thought_tail and self._pq:
                     self._pq.put({"status": "thought_log_update", "content": thought_tail})
                     self._pq.put({"status": "thought_stream", "content": thought_tail})
                 if self._pq:
                     self._pq.put({"status": "thought_close"})
                 self._in_thought = False
-                self._buf = self._buf[m.end():].lstrip("\r\n")
+                matched_hdr = m.group(0)
+                if re.match(r'(?i)^<\|start\|>assistant\s+to=(?!user\b|commentary\b|final\b|self\b)', matched_hdr):
+                    self._buf = matched_hdr + self._buf[m.end():]
+                else:
+                    self._buf = self._buf[m.end():].lstrip("\r\n")
                 self._thought_pos = 0
                 self._visible_pos = 0
+                if not self._buf:
+                    return
             else:
-                delta = self._buf[self._thought_pos:]
-                if delta and self._pq:
-                    self._pq.put({"status": "thought_log_update", "content": delta})
-                    self._pq.put({"status": "thought_stream", "content": delta})
-                self._thought_pos = len(self._buf)
+                t_tail = self._buf[self._thought_pos:]
+                t_hold = 0
+                idx_st = t_tail.rfind("<|start|>")
+                if idx_st != -1 and len(t_tail) - idx_st < 160:
+                    t_hold = max(t_hold, len(t_tail) - idx_st)
+                idx_p = t_tail.rfind("<|")
+                if idx_p != -1 and len(t_tail) - idx_p < 64:
+                    t_hold = max(t_hold, len(t_tail) - idx_p)
+                idx_to = t_tail.rfind("to=")
+                if idx_to != -1 and len(t_tail) - idx_to < 140:
+                    t_hold = max(t_hold, len(t_tail) - idx_to)
+                t_emit_end = len(self._buf) - t_hold
+                if t_emit_end > self._thought_pos:
+                    delta = self._THOUGHT_STRIP_RE.sub("", self._buf[self._thought_pos:t_emit_end])
+                    if delta and self._pq:
+                        self._pq.put({"status": "thought_log_update", "content": delta})
+                        self._pq.put({"status": "thought_stream", "content": delta})
+                    self._thought_pos = t_emit_end
                 return
 
-        if self._TOOL_PREFIX_RE.search(self._buf[self._visible_pos:]):
+        m_tool = self._TOOL_PREFIX_RE.search(self._buf[self._visible_pos:])
+        if m_tool:
+            pre_tool = self._VISIBLE_MARKER_RE.sub("", self._buf[self._visible_pos:self._visible_pos + m_tool.start()])
+            if pre_tool and self._pq:
+                self._pq.put({"status": "streaming", "content": pre_tool})
+                self.streamed_visible = True
+            self._visible_pos += m_tool.start()
             self._suppress_tool = True
             return
 
-        # Hold trailing '<' or '[' in case it starts a tool tag
         tail = self._buf[self._visible_pos:]
         hold = 0
+        idx_st = tail.rfind("<|start|>")
+        if idx_st != -1 and len(tail) - idx_st < 160:
+            hold = max(hold, len(tail) - idx_st)
+        idx_to = tail.rfind("to=")
+        if idx_to != -1 and len(tail) - idx_to < 140:
+            hold = max(hold, len(tail) - idx_to)
+        idx_pipe = tail.rfind("<|")
+        if idx_pipe != -1 and len(tail) - idx_pipe < 64:
+            hold = max(hold, len(tail) - idx_pipe)
         for marker in ("<", "["):
             idx = tail.rfind(marker)
-            if idx != -1 and len(tail) - idx < 18:
+            if idx != -1 and len(tail) - idx < 24:
                 hold = max(hold, len(tail) - idx)
         emit_end = len(self._buf) - hold
         if emit_end > self._visible_pos:
-            delta = self._buf[self._visible_pos:emit_end]
+            delta = self._VISIBLE_MARKER_RE.sub("", self._buf[self._visible_pos:emit_end])
             if delta and self._pq:
                 self._pq.put({"status": "streaming", "content": delta})
                 self.streamed_visible = True
@@ -520,7 +562,7 @@ class _ChatStreamDemux:
 
     def finish(self):
         if self._in_thought:
-            thought_tail = self._buf[self._thought_pos:]
+            thought_tail = self._THOUGHT_STRIP_RE.sub("", self._buf[self._thought_pos:])
             if thought_tail and self._pq:
                 self._pq.put({"status": "thought_log_update", "content": thought_tail})
                 self._pq.put({"status": "thought_stream", "content": thought_tail})
@@ -532,7 +574,7 @@ class _ChatStreamDemux:
         if self._suppress_tool:
             return
         if len(self._buf) > self._visible_pos and not self._TOOL_PREFIX_RE.search(self._buf[self._visible_pos:]):
-            delta = self._buf[self._visible_pos:]
+            delta = self._VISIBLE_MARKER_RE.sub("", self._buf[self._visible_pos:])
             if delta and self._pq:
                 self._pq.put({"status": "streaming", "content": delta})
                 self.streamed_visible = True
@@ -541,20 +583,24 @@ class _ChatStreamDemux:
 
 # --- Precompiled Streaming & Repetition Regexes (Wave 2 P2) ---
 _STREAM_CLOSERS_RE = re.compile(
-    r'(?:<\/think>|<\/thought>|<\/\|think\|>|<\|channel>text|<\|channel>assistant|<\|channel\|>final|<\|channel\|>text|<\|channel\|>assistant|<channel\|>|<\/channel\|>|\[\/DRAFT\]|\[\/thinking\]|\[\/thought\]|\[\/reasoning\]|[\u27e7⟧]\s*<\/think>|[\u27e7⟧]|<\|start\|>assistant\s+to=user(?:<\|message\|>)?|to=user<\|message\|>|(?:<\|end_message\|>\s*)?(?:<\|message_model\|>)?<\|content_text\|>)',
+    r'(?:<\/think>|<\/thought>|<\/\|think\|>|<\|channel>text|<\|channel>assistant|<\|channel\|>final|<\|channel\|>text|<\|channel\|>assistant|<channel\|>|<\/channel\|>|\[\/DRAFT\]|\[\/thinking\]|\[\/thought\]|\[\/reasoning\]|[\u27e7⟧]\s*<\/think>|[\u27e7⟧]|(?:<\|start\|>assistant\s+)?to=(?!self\b)[^<|\r\n]{1,120}<\|message\|>|<\|start\|>assistant\s+to=(?!self\b)[\w.-]+|(?:<\|end_message\|>\s*)?(?:<\|message_model\|>)?<\|content_text\|>)',
     re.IGNORECASE,
 )
 _STREAM_TRANSITION_HEADER_RE = re.compile(
-    r'^\s*(?:<\|start\|>assistant\s+to=user(?:<\|message\|>)?|<\|channel\|?>\s*(?:final|text|assistant)|to=user<\|message\|>|<channel\|>|<\/channel\|?>|<\|message\|>|(?:<\|end_message\|>\s*)?(?:<\|message_model\|>)?<\|content_text\|>)+'
+    r'(?:^\s*(?:<\|channel\|?>\s*(?:final|text|assistant)|<channel\|>|<\/channel\|?>)|(?:<\|start\|>assistant\s+)?to=[^<|\r\n]{1,120}<\|message\|>|<\|start\|>assistant\s+to=[\w.-]+|<\|message\|>|<\|eom\|>|<\|eot\|>|(?:<\|end_message\|>\s*)?(?:<\|message_model\|>)?<\|content_text\|>)'
 )
 _STREAM_THOUGHT_OPENERS_CLEAN_RE = re.compile(
-    r"(?i)<think>|<thought>|<\|think\|>|<\|channel>thought|<channel\|thought>|<\|channel\|?>analysis|<\|channel\|?>thought|<\|channel\|?>reasoning|<\|im_start\|>thought|(?:<\|message_model\>)?<\|content_thinking\>|<\|message_model\>|<\|end_message\>|<\|content_model_end_sampling\>|to=self<\|message\|>|<\|start\|>assistant to=self|to=self|\[draft\]|\[thinking\]|\[thought\]|\[reasoning\]|^thought[\s:]+|here's a thinking process:?|here is a thinking process:?|^thinking process:?|[\u27e6⟦]"
+    r"(?i)<think>|<thought>|<\|think\|>|<\|channel>thought|<channel\|thought>|<\|channel\|?>analysis|<\|channel\|?>thought|<\|channel\|?>reasoning|<\|im_start\|>thought|(?:<\|message_model\>)?<\|content_thinking\>|<\|message_model\>|<\|end_message\>|<\|content_model_end_sampling\>|<\|start\|>assistant\s+to=[^<|\r\n]{1,120}(?:<\|message\|>)?|to=[^<|\r\n]{1,120}<\|message\|>|to=self|<\|message\|>|<\|eom\|>|<\|eot\|>|\[draft\]|\[thinking\]|\[thought\]|\[reasoning\]|^thought[\s:]+|here's a thinking process:?|here is a thinking process:?|^thinking process:?|[\u27e6⟦]"
+)
+_STREAM_MID_TOOL_RE = re.compile(
+    r'(?:(?:<\|start\|>assistant\s+)?to=(?!user\b|commentary\b|final\b|self\b)[^<|\r\n]{1,120}<\|message\|>|<\|start\|>assistant\s+to=(?!user\b|commentary\b|final\b|self\b)[\w.-]+|<(?:[a-zA-Z_][\w.-]*:)?(?:tool_call|function_calls?)\b|<\|tool_call>|<ctrl42>call:|\[TOOL_CALLS\]|<function=[\w_]+>)',
+    re.IGNORECASE,
 )
 _STREAM_LITERAL_NL_RE = re.compile(r'(?<![a-zA-Z0-9_:\\/])(?:/n)+(?![a-z][a-z0-9_]*)')
 _DC_TAG_RE = re.compile(r'<[^>]+>')
 
 _REP_CODE_BLOCK_RE = re.compile(r'```[\s\S]*?```')
-_REP_XML_TOOL_RE = re.compile(r'<(?:tool_call|function_calls?)[\s\S]*?(?:<\/(?:tool_call|function_calls?)>|$)', re.IGNORECASE)
+_REP_XML_TOOL_RE = re.compile(r'<(?:[a-zA-Z_][\w.-]*:)?(?:tool_call|function_calls?)[\s\S]*?(?:<\/(?:[a-zA-Z_][\w.-]*:)?(?:tool_call|function_calls?)>|$)', re.IGNORECASE)
 _REP_BRACKET_TOOL_RE = re.compile(r'\[TOOL_CALLS\][\s\S]*?(?=\n\n|$)', re.IGNORECASE)
 _REP_CALL_TOOL_RE = re.compile(
     r'(?:<ctrl42>call:|<\|tool_call>call:|<\|tool_call\|>call:|<\|tool>call:|:[a-zA-Z_][a-zA-Z0-9_]*:\s*\{|call:|action:|<(?:channel\|)?(?:execute_tool|executetool)>)[\s\S]*?(?:<\/(?:execute_tool|executetool)>|\}|\n|$)',
@@ -809,11 +855,19 @@ class ChatbotApp:
             "multimodal_core": "Internal",
             "streaming_mode": "Buffered",
             "max_token_ratio": 4,
-            "dmn_backbone": {}
+            "dmn_backbone": {},
+            "dmn_training_stop": threading.Event(),
+            "dmn_training_thread": None,
         })
         self.history_state = {"view": "levels", "level": None}
 
+        self.app_shutdown_event = threading.Event()
         self.stop_process = threading.Event()
+        self.soft_halt_event = threading.Event()
+        self.tool_cancel_event = threading.Event()
+        self._active_tool_procs = set()
+        self._active_tool_procs_lock = threading.Lock()
+        self._active_confirm_events = []
         self.process_queue = queue.Queue()
         self._queue_poll_after_id = None
         
@@ -833,6 +887,7 @@ class ChatbotApp:
         self.system_monitor = SystemMonitor(self)
         self.current_model_tier = None
         self.active_persona_level = 3
+        self.orchestrator_persona_level = 3
         
         # Data Containers
         self.avatar_states = {}     
@@ -860,6 +915,13 @@ class ChatbotApp:
             state_dir=self.dirs.get("System", os.path.join(self.script_dir, "System"))
         )
         self.tool_registry = GemmaToolRegistry(self)
+        # --- Budget & Limits tracker (EnvM port, 2026-12-12) ---
+        try:
+            from System.budget_limits import BudgetTracker
+            self.budget_tracker = BudgetTracker(app=self)
+        except Exception as _bt_err:
+            self.budget_tracker = None
+            print(f"[BUDGET] Tracker init failed: {_bt_err}")
         self.orchestration_manager = OrchestrationManager(self)
         init_u_dir = os.path.join(self.dirs.get("Users", os.path.join(self.script_dir, "Users")), "Default")
         os.makedirs(init_u_dir, exist_ok=True)
@@ -963,10 +1025,20 @@ class ChatbotApp:
         self.log_switch_canvas = None
         self.switch_knob = None
         self.log_frame = None
+        self.subagent_log = None
         self.thought_log = None
         self.error_log = None
         self.tool_log = None
         self.diag_log = None
+        self._log_switch_icon_ids: Dict[str, int] = {}
+        self.budget_bar_frame = None
+        self.budget_bar_label = None
+        self.budget_detail_label = None
+        self.budget_bar_window_item = None
+        self._budget_bar_expanded = False
+        self._budget_expand_after = None
+        self._budget_collapse_after = None
+        self._budget_tick_after = None
         self.load_model_button = None
         self.action_button = None
         self.hurry_button = None
@@ -1013,6 +1085,7 @@ class ChatbotApp:
             "thought_close": lambda msg: getattr(self, "_handle_thought_close", lambda: None)(),
             "agentic_stream": lambda msg: getattr(self, "_buffer_agentic_stream", lambda _content: None)(msg.get("content", "")),
             "error_log_update": lambda msg: getattr(self, "_buffer_log", lambda _content, **_kw: None)(msg.get("content", ""), is_chat_template=bool(msg.get("is_chat_template", False))),
+            "subagent_log_update": lambda msg: self._buffer_subagent_log(msg.get("content", ""), msg.get("tag", "subagent_body")),
             "tool_log_update": lambda msg: self._buffer_tool_log(msg.get("content", "")),
             "diag_log_update": lambda msg: self._buffer_diag_log(msg.get("content", "")),
             "terminal_log_update": lambda msg: getattr(self, "_buffer_terminal_log", lambda _c: None)(msg.get("content", "")),
@@ -1062,16 +1135,26 @@ class ChatbotApp:
 
         self.p2p_http_server = None
         try:
+            import secrets as _secrets
             from System.serenity_mail_courier import LocalP2PHttpServer
             from System.serenity_p2p_ui_wiring import _get_courier
             listen_port = int(self.config.get("p2p_listen_port", 8006) or 8006)
+            self.p2p_auth_token = _secrets.token_urlsafe(32)
             self.p2p_http_server = LocalP2PHttpServer(
                 courier_provider=lambda: _get_courier(self),
                 host="127.0.0.1",
                 port=listen_port,
+                auth_token=self.p2p_auth_token,
+                require_auth=True,
             )
             if self.p2p_http_server.start():
                 print(f"[P2P-HTTP] Listening on {self.p2p_http_server.endpoint_url}")
+                try:
+                    _c = _get_courier(self)
+                    _c.mailbox.sync_local_level_peers(self.p2p_http_server.base_url)
+                    _c._refresh_discovery_book()
+                except Exception:
+                    pass
         except Exception as _p2p_srv_e:
             print(f"[P2P-HTTP] Listener notice: {_p2p_srv_e}")
 
@@ -1405,7 +1488,9 @@ class ChatbotApp:
                     data = json.load(handle)
                 if isinstance(data, dict):
                     backbone = data
-                break
+                    break
+                # Non-dict payload: fall through to the System fallback instead
+                # of discarding it and stopping the search.
         except (OSError, ValueError, TypeError) as exc:
             print(f"[DMN] Failed to load backbone: {exc}")
 
@@ -1880,7 +1965,14 @@ class ChatbotApp:
         return self._get_effective_context_size(tier, level)
 
     def _get_model_max_ctx_cap(self) -> int:
-        """Queries GGUF training context ceiling via llama_model_n_ctx_train, capped at 262144."""
+        """Queries GGUF training context ceiling via llama_model_n_ctx_train, bounded by KVManager.APP_CTX_CEILING.
+
+        The old hard 262144 (256K) app cap is gone: models with larger trained windows
+        (1M-class and beyond) can now scale up to their real n_ctx_train, bounded only by
+        the app-level ceiling (highest openly-available window: 10,485,760 tok). When the
+        model exposes no training metadata, the app ceiling is the fallback.
+        """
+        ceiling = int(getattr(KVManager, "APP_CTX_CEILING", 10485760))
         mdl = getattr(self, "model", None)
         if LIBRARIES_LOADED and mdl is not None:
             try:
@@ -1888,10 +1980,10 @@ class ChatbotApp:
                 if inner is not None and hasattr(lcpp, "llama_model_n_ctx_train"):
                     train_ctx = lcpp.llama_model_n_ctx_train(inner)
                     if isinstance(train_ctx, int) and train_ctx >= 2048:
-                        return min(262144, train_ctx)
+                        return min(ceiling, train_ctx)
             except Exception:
                 pass
-        return 262144
+        return ceiling
 
     @staticmethod
     def _get_model_tokenize_fn_for(mdl: Any) -> Optional[Any]:
@@ -1971,9 +2063,37 @@ class ChatbotApp:
             headroom_req = max(int(required_tokens * 1.15), required_tokens + (2048 if loaded_ctx >= 16384 else 0))
 
         max_cap = ChatbotApp._get_model_max_ctx_cap(self)
+
+        # --- Model Limits guard: fail loudly instead of overloading the context ---
+        # If the request cannot fit the model's trained window at all, refuse the call
+        # with a warning ("biting off more than you can chew") rather than attempting a
+        # doomed reload or silently mangling the prompt. Massive searches land here.
+        if int(required_tokens) > int(max_cap):
+            guard_msg = (
+                f"[CTX GUARD] BITING OFF MORE THAN WE CAN CHEW: request needs ~{required_tokens} tok "
+                f"but the active model's trained context ceiling is {max_cap} tok. Failing this call with a "
+                f"warning instead of silently truncating — narrow the search/prompt or swap to a longer-context model."
+            )
+            print(guard_msg)
+            if hasattr(self, "process_queue") and self.process_queue:
+                self.process_queue.put({"status": "diag_log_update", "content": guard_msg})
+                self.process_queue.put({"status": "thinking_status", "content": f"⚠ Model ctx ceiling ({max_cap} tok) < needed (~{required_tokens} tok) — call aborted"})
+            raise RuntimeError(guard_msg)
+
         new_ctx = KVManager.compute_scaled_context(loaded_ctx, headroom_req, mode=calc_mode, max_cap=max_cap)
         if new_ctx <= loaded_ctx:
             return False
+
+        # Fits the model window, but leaves no scaling headroom (e.g. gemma-4 @262144 with
+        # ~261K needed): proceed to the cap, but warn loudly — any truncation will not be silent.
+        if int(new_ctx) < int(headroom_req):
+            headroom_msg = (
+                f"[CTX GUARD] Model ceiling ({max_cap} tok) leaves no scaling headroom for a ~{required_tokens} tok "
+                f"request; {new_ctx} tok is the hard maximum. Prompt will be clamped loudly, not silently."
+            )
+            print(headroom_msg)
+            if hasattr(self, "process_queue") and self.process_queue:
+                self.process_queue.put({"status": "diag_log_update", "content": headroom_msg})
 
         if mode == "ask":
             approved = [False]
@@ -2133,11 +2253,36 @@ class ChatbotApp:
                     tools_est = KVManager._count_text_tokens(json.dumps(params["tools"], ensure_ascii=False), tok_fn, chars_per_tok=3)
                 except Exception:
                     tools_est = 0
+            if self.config.get("spill_aged_tool_outputs", True):
+                try:
+                    from System.budget_limits import spill_aged_tool_outputs as _spill_aged
+                    _spill_dir = os.path.join(self.dirs["System"], "Logs", "spool", "aged_tools")
+                    msgs, _n_spilled = _spill_aged(msgs, _spill_dir, keep_recent_turns=6, min_chars=2000)
+                except Exception:
+                    pass
             est_needed = 64 + tools_est + sum(KVManager._estimate_message_tokens(m, tok_fn) for m in msgs) + reserve_tokens
             if self._auto_scale_context_as_needed(est_needed, tier=t, level=lvl):
                 tok_fn = self._get_model_tokenize_fn()
             cur_ctx = self._get_loaded_model_n_ctx(t, lvl)
             safe_msgs = KVManager.clamp_messages_to_window(msgs, cur_ctx, reserve_tokens=reserve_tokens + tools_est, tokenize_fn=tok_fn)
+            if len(safe_msgs) < len(msgs):
+                trunc_msg = (
+                    f"[CTX GUARD] Loud truncation: dropped {len(msgs) - len(safe_msgs)} message(s) "
+                    f"(~{est_needed} tok estimated) to fit the model window n_ctx={cur_ctx} tok."
+                )
+                print(trunc_msg)
+                if hasattr(self, "process_queue") and self.process_queue:
+                    self.process_queue.put({"status": "diag_log_update", "content": trunc_msg})
+            try:
+                _bt = getattr(self, "budget_tracker", None)
+                if _bt is not None and hasattr(_bt, "set_live_prompt_tokens"):
+                    if len(safe_msgs) < len(msgs):
+                        _p_est = 64 + tools_est + sum(KVManager._estimate_message_tokens(m, tok_fn) for m in safe_msgs)
+                    else:
+                        _p_est = max(0, int(est_needed) - int(reserve_tokens))
+                    _bt.set_live_prompt_tokens(_p_est)
+            except Exception:
+                pass
 
         call_params = dict(params or {})
         call_params["stream"] = True
@@ -2146,6 +2291,13 @@ class ChatbotApp:
             try:
                 raw_iter = iter(self.model.create_chat_completion(messages=safe_msgs, **call_params))
                 first_chunk = next(raw_iter)
+                try:
+                    _bt = getattr(self, "budget_tracker", None)
+                    _nt = getattr(self.model, "n_tokens", None)
+                    if _bt is not None and hasattr(_bt, "set_live_prompt_tokens") and isinstance(_nt, int) and not isinstance(_nt, bool) and _nt > 0:
+                        _bt.set_live_prompt_tokens(_nt)
+                except Exception:
+                    pass
                 return self._wrap_inference_stream(itertools.chain([first_chunk], raw_iter)), safe_msgs
             except StopIteration:
                 return self._wrap_inference_stream(iter(())), safe_msgs
@@ -2228,6 +2380,12 @@ class ChatbotApp:
             tok_fn = self._get_model_tokenize_fn()
             cur_ctx = self._get_loaded_model_n_ctx(t, lvl)
         safe_prompt = KVManager.clamp_string_to_window(prompt_str, cur_ctx, reserve_tokens=reserve_tokens, tokenize_fn=tok_fn)
+        try:
+            _bt = getattr(self, "budget_tracker", None)
+            if _bt is not None and hasattr(_bt, "set_live_prompt_tokens"):
+                _bt.set_live_prompt_tokens(max(0, int(est_needed) - int(reserve_tokens)))
+        except Exception:
+            pass
 
         call_params = {k: v for k, v in dict(params or {}).items() if k not in ("chat_template_kwargs", "tools", "tool_choice")}
         call_params["stream"] = True
@@ -2236,6 +2394,13 @@ class ChatbotApp:
             try:
                 raw_iter = iter(self.model(safe_prompt, echo=False, **call_params))
                 first_chunk = next(raw_iter)
+                try:
+                    _bt = getattr(self, "budget_tracker", None)
+                    _nt = getattr(self.model, "n_tokens", None)
+                    if _bt is not None and hasattr(_bt, "set_live_prompt_tokens") and isinstance(_nt, int) and not isinstance(_nt, bool) and _nt > 0:
+                        _bt.set_live_prompt_tokens(_nt)
+                except Exception:
+                    pass
                 return self._wrap_inference_stream(itertools.chain([first_chunk], raw_iter)), safe_prompt
             except StopIteration:
                 return self._wrap_inference_stream(iter(())), safe_prompt
@@ -2357,10 +2522,10 @@ class ChatbotApp:
         self.btn_video = btn_vid
         ToolTip(btn_vid, "Initiate video multimodal frame analysis.", app=self)
         
-        # Quick Settings Button (2-row label; configurable in Settings > Interface)
+        # Quick Settings Button (2-row label; configurable in Settings > Additional)
         btn_sizes = self._add_btn(top, "Quick\nSettings", self.toggle_sizes_popup)
         self.btn_sizes = btn_sizes
-        ToolTip(btn_sizes, "Open Quick Settings (Reasoning, Length, KV Cache, Headroom — configurable in Settings > Interface).", app=self)
+        ToolTip(btn_sizes, "Open Quick Settings (Reasoning, Length, KV Cache, Headroom, DMN/Research — configurable in Settings > Additional).", app=self)
         
         btn_clr = self._add_btn(top, "Clear", self._reset_multimodal_ui)
         self.btn_clear_queue = btn_clr
@@ -3735,6 +3900,7 @@ class ChatbotApp:
                 tag = "user" if m['role'] == 'user' else "ai"
 
                 content = self._clean_latex_artifacts(m['content'])
+                content = re.sub(r"\n{3,}", "\n\n", str(content)).strip()
                 entry = f"{who}: {content}\n{'-'*50}\n\n"
                 self.past_history_view.insert(tk.END, entry, (tag,))
             
@@ -3856,7 +4022,7 @@ class ChatbotApp:
                     persona = "Serenity"
                 elif p0 == "system": role = "system"
                 
-            entry = {"role": role, "content": content.strip()}
+            entry = {"role": role, "content": re.sub(r"\n{3,}", "\n\n", content).strip()}
             if role == "assistant":
                 if is_sub7_file:
                     entry["persona"] = "Serenity"
@@ -4125,6 +4291,12 @@ class ChatbotApp:
         _render_queue()
 
     def clear_chat_ui(self, preserve_pending=True):
+        try:
+            _bt = getattr(self, "budget_tracker", None)
+            if _bt is not None and hasattr(_bt, "set_live_prompt_tokens"):
+                _bt.set_live_prompt_tokens(0)
+        except Exception:
+            pass
         # Clear the Pinned Prompt
         prompt_display = getattr(self, 'prompt_display', None)
         if prompt_display is not None and prompt_display.winfo_exists():
@@ -4154,6 +4326,7 @@ class ChatbotApp:
                     self.state["current_visible_segment_start"] = None
                     self.state["thought_streamed"] = False
                     self.state["tool_calls_rendered"] = False
+                    self._dmn_turn_tool_records = []
                     for _mk in ("last_chronological_end", "last_tool_call_end", "response_start", "user_prompt_end"):
                         try:
                             self.chat_history.mark_unset(_mk)
@@ -4196,14 +4369,15 @@ class ChatbotApp:
         self.lock_logout_btn.bind("<Button-1>", lambda e: self.lock_and_logout())
         ToolTip(self.lock_logout_btn, "Lock & Logout active user profile.", app=self)
         
-        # High-DPI dynamic sizing for backend log switch
+        # High-DPI dynamic sizing for backend log switch (Subagents | Thought | Tools | Errors | Diag)
         scale_ratio = max(getattr(self, 'scale_factor', 1.0), getattr(self, '_window_scale_factor', 1.0), float(self.config.get("text_scale", 100) or 100) / 100.0)
         self._log_slot_w = max(34, int(32 * scale_ratio))
         self._log_canv_h = max(28, int(26 * scale_ratio))
-        self._log_canv_w = 4 * self._log_slot_w + 4
+        self._log_canv_w = 5 * self._log_slot_w + 4
 
         self.log_switch_canvas = tk.Canvas(header, width=self._log_canv_w, height=self._log_canv_h, bg=THEME["bg_color"], highlightthickness=0)
         self.log_switch_canvas.pack(side=tk.RIGHT, padx=(4, 6))
+        ToolTip(self.log_switch_canvas, "Switch Backend Logs: Subagents (🤖) | Thought (🗨) | Tools (🛠) | Errors (⚠) | Diagnostics (🔍)", app=self)
         
         self.clear_log_btn = tk.Label(header, text="🗑", font=self.fonts["log"], bg=THEME["bg_color"], fg=THEME["electric_blue"], cursor="hand2")
         self.clear_log_btn.pack(side=tk.RIGHT, padx=(6, 4))
@@ -4213,18 +4387,37 @@ class ChatbotApp:
             ch = self._log_canv_h
             cw = self._log_canv_w
             self.log_switch_canvas.create_rectangle(2, 2, cw - 2, ch - 2, outline=THEME["electric_blue"], width=2, fill=THEME["widget_bg_color"])
-            self.switch_knob = int(self.log_switch_canvas.create_rectangle(2, 2, sw + 2, ch - 2, fill=THEME["electric_blue"]))
+            self.switch_knob = int(self.log_switch_canvas.create_rectangle(2 + sw, 2, 2 + sw * 2, ch - 2, fill=THEME["electric_blue"]))
             icon_font = self.fonts.get("ui_small", self.fonts.get("log", None))
             y_mid = ch // 2
-            self.log_switch_canvas.create_text(2 + sw // 2, y_mid, text="🗨", fill=THEME["bg_color"], font=icon_font)
-            self.log_switch_canvas.create_text(2 + sw + sw // 2, y_mid, text="🛠", fill=THEME["electric_blue"], font=icon_font)
-            self.log_switch_canvas.create_text(2 + sw * 2 + sw // 2, y_mid, text="⚠", fill=THEME["electric_blue"], font=icon_font)
-            self.log_switch_canvas.create_text(2 + sw * 3 + sw // 2, y_mid, text="🔍", fill=THEME["electric_blue"], font=icon_font)
+            self._log_switch_icon_ids = {}
+            for _idx, (_vkey, _icon) in enumerate([
+                ("subagent", "🤖"),
+                ("thought", "🗨"),
+                ("tool", "🛠"),
+                ("error", "⚠"),
+                ("diag", "🔍"),
+            ]):
+                _iid = self.log_switch_canvas.create_text(
+                    2 + _idx * sw + sw // 2,
+                    y_mid,
+                    text=_icon,
+                    fill=THEME["bg_color"] if _vkey == "thought" else THEME["electric_blue"],
+                    font=icon_font,
+                )
+                self._log_switch_icon_ids[_vkey] = _iid
             self.log_switch_canvas.bind("<Button-1>", self._flip_log_view)
 
         self.log_frame = tk.Frame(self.log_container, bg=THEME["bg_color"])
         self.log_frame.grid(row=1, column=0, sticky="nsew")
         self.log_frame.grid_rowconfigure(0, weight=1); self.log_frame.grid_columnconfigure(0, weight=1)
+
+        self.subagent_log = scrolledtext.ScrolledText(self.log_frame, font=self.fonts["log"], bg=THEME["widget_bg_color"], fg="#7dd3fc", relief=tk.FLAT)
+        self.subagent_log.grid(row=0, column=0, sticky="nsew")
+        self.subagent_log.tag_config("subagent_hdr", foreground=THEME["electric_blue"], font=self.fonts["log_bold"])
+        self.subagent_log.tag_config("subagent_body", foreground="#c8e6ff")
+        self.subagent_log.tag_config("subagent_warn", foreground="#ffaa44")
+        self.subagent_log.grid_remove()
 
         self.thought_log = scrolledtext.ScrolledText(self.log_frame, font=self.fonts["log"], bg=THEME["widget_bg_color"], fg="#cccccc", relief=tk.FLAT)
         self.thought_log.grid(row=0, column=0, sticky="nsew")
@@ -4283,24 +4476,185 @@ class ChatbotApp:
         self.log_container.rowconfigure(1, weight=1)
         self.log_container.columnconfigure(0, weight=1)
 
+        # Single-line Token / Context readout between GPU/CPU stats & Avatar (expands on long hover)
+        self._budget_bar_expanded = False
+        self._budget_expand_after = None
+        self._budget_collapse_after = None
+        self._budget_tick_after = None
+        self.budget_bar_frame = tk.Frame(
+            self.right_panel,
+            bg=THEME["widget_bg_color"],
+            highlightthickness=1,
+            highlightbackground=THEME["electric_blue"],
+        )
+        self.budget_bar_label = tk.Label(
+            self.budget_bar_frame,
+            text="Tok: 0/5.0M (0.0%) | Ctx: ~0/32.8k (0.0%)",
+            font=self.fonts["stats"],
+            bg=THEME["widget_bg_color"],
+            fg=THEME["fg_color"],
+            anchor="w",
+            padx=6,
+            pady=2,
+            cursor="hand2",
+        )
+        self.budget_bar_label.pack(fill=tk.X)
+        self.budget_detail_label = tk.Label(
+            self.budget_bar_frame,
+            text="",
+            font=self.fonts["stats"],
+            bg=THEME["widget_bg_color"],
+            fg=THEME["fg_color"],
+            anchor="w",
+            justify=tk.LEFT,
+            padx=6,
+            pady=3,
+        )
+        self.budget_bar_window_item = self.right_panel.create_window(
+            0, 0, window=self.budget_bar_frame, anchor="n"
+        )
+        for _bw in (self.budget_bar_frame, self.budget_bar_label, self.budget_detail_label):
+            _bw.bind("<Enter>", self._on_budget_enter)
+            _bw.bind("<Leave>", self._on_budget_leave)
+            _bw.bind("<Button-1>", self._toggle_budget_bar)
+        if getattr(self, "root", None) is not None:
+            try:
+                self._budget_tick_after = self.root.after(800, self._tick_budget_bar)
+            except Exception:
+                pass
+
+    def _on_budget_enter(self, _event=None):
+        root = getattr(self, "root", None)
+        if root is None:
+            return
+        if getattr(self, "_budget_collapse_after", None) is not None:
+            try:
+                root.after_cancel(self._budget_collapse_after)
+            except Exception:
+                pass
+            self._budget_collapse_after = None
+        if not getattr(self, "_budget_bar_expanded", False) and getattr(self, "_budget_expand_after", None) is None:
+            try:
+                self._budget_expand_after = root.after(650, self._expand_budget_bar)
+            except Exception:
+                pass
+
+    def _on_budget_leave(self, _event=None):
+        root = getattr(self, "root", None)
+        if root is None:
+            return
+        if getattr(self, "_budget_expand_after", None) is not None:
+            try:
+                root.after_cancel(self._budget_expand_after)
+            except Exception:
+                pass
+            self._budget_expand_after = None
+        if getattr(self, "_budget_collapse_after", None) is not None:
+            try:
+                root.after_cancel(self._budget_collapse_after)
+            except Exception:
+                pass
+        try:
+            self._budget_collapse_after = root.after(160, self._collapse_budget_bar)
+        except Exception:
+            pass
+
+    def _expand_budget_bar(self):
+        self._budget_expand_after = None
+        if getattr(self, "_budget_bar_expanded", False):
+            return
+        detail = getattr(self, "budget_detail_label", None)
+        if detail is None:
+            return
+        self._budget_bar_expanded = True
+        tracker = getattr(self, "budget_tracker", None)
+        if tracker is not None and hasattr(tracker, "expanded_lines"):
+            try:
+                detail.config(text=tracker.expanded_lines(self))
+            except Exception:
+                pass
+        else:
+            detail.config(text="Budget tracker unavailable.")
+        try:
+            detail.pack(fill=tk.X)
+            if self.right_panel is not None and self.budget_bar_window_item is not None:
+                self.right_panel.lift(self.budget_bar_window_item)
+        except Exception:
+            pass
+
+    def _collapse_budget_bar(self):
+        self._budget_collapse_after = None
+        if not getattr(self, "_budget_bar_expanded", False):
+            return
+        self._budget_bar_expanded = False
+        detail = getattr(self, "budget_detail_label", None)
+        if detail is not None:
+            try:
+                detail.pack_forget()
+            except Exception:
+                pass
+
+    def _toggle_budget_bar(self, _event=None):
+        if getattr(self, "_budget_bar_expanded", False):
+            self._collapse_budget_bar()
+        else:
+            self._expand_budget_bar()
+
+    def _tick_budget_bar(self):
+        self._budget_tick_after = None
+        frame = getattr(self, "budget_bar_frame", None)
+        lbl = getattr(self, "budget_bar_label", None)
+        detail = getattr(self, "budget_detail_label", None)
+        if frame is None or lbl is None:
+            return
+        try:
+            if not frame.winfo_exists():
+                return
+        except Exception:
+            return
+        try:
+            tracker = getattr(self, "budget_tracker", None)
+            if tracker is not None and hasattr(tracker, "compact_line"):
+                text, warn = tracker.compact_line(self)
+                lbl.config(
+                    text=text,
+                    fg=THEME.get("accent_highlight", "#ff8800") if warn else THEME.get("fg_color", "#ffaa44"),
+                )
+                if getattr(self, "_budget_bar_expanded", False) and detail is not None and hasattr(tracker, "expanded_lines"):
+                    detail.config(text=tracker.expanded_lines(self))
+            else:
+                lbl.config(text="Tok: tracker unavailable")
+        except Exception:
+            pass
+        root = getattr(self, "root", None)
+        if root is not None:
+            try:
+                if frame.winfo_exists():
+                    self._budget_tick_after = root.after(1000, self._tick_budget_bar)
+            except Exception:
+                pass
+
     def _flip_log_view(self, e):
         canvas_sw = self.log_switch_canvas
         if canvas_sw is None: return
         
         sw = getattr(self, '_log_slot_w', 34)
-        slot_idx = min(3, max(0, int((e.x - 2) // sw)))
-        target_map = ["thought", "tool", "error", "diag"]
+        slot_idx = min(4, max(0, int((e.x - 2) // sw)))
+        target_map = ["subagent", "thought", "tool", "error", "diag"]
         target = target_map[slot_idx]
         self.state["log_view"] = target
         
         # UI Update Logic
+        if getattr(self, "subagent_log", None) is not None: self.subagent_log.grid_remove()
         if self.thought_log is not None: self.thought_log.grid_remove()
         if self.tool_log is not None: self.tool_log.grid_remove()
         if self.error_log is not None: self.error_log.grid_remove()
         if self.diag_log is not None: self.diag_log.grid_remove()
         if self.stats_frame is not None: self.stats_frame.grid_remove()
         
-        if target == "thought":
+        if target == "subagent":
+            if getattr(self, "subagent_log", None) is not None: self.subagent_log.grid()
+        elif target == "thought":
             if self.thought_log is not None: self.thought_log.grid()
         elif target == "tool":
             if self.tool_log is not None: self.tool_log.grid()
@@ -4315,10 +4669,13 @@ class ChatbotApp:
             try:
                 canvas_sw.moveto(knob, 2 + slot_idx * sw, 2)
                 canvas_sw.itemconfig(knob, fill=THEME["electric_blue"])
-                canvas_sw.itemconfig(3, fill=THEME["bg_color"] if slot_idx == 0 else THEME["electric_blue"])
-                canvas_sw.itemconfig(4, fill=THEME["bg_color"] if slot_idx == 1 else THEME["electric_blue"])
-                canvas_sw.itemconfig(5, fill=THEME["bg_color"] if slot_idx == 2 else THEME["electric_blue"])
-                canvas_sw.itemconfig(6, fill=THEME["bg_color"] if slot_idx == 3 else THEME["electric_blue"])
+                icon_map = getattr(self, "_log_switch_icon_ids", None) or {}
+                if icon_map:
+                    for vkey, item_id in icon_map.items():
+                        canvas_sw.itemconfig(item_id, fill=THEME["bg_color"] if target == vkey else THEME["electric_blue"])
+                else:
+                    for idx, item_id in enumerate((3, 4, 5, 6), start=1):
+                        canvas_sw.itemconfig(item_id, fill=THEME["bg_color"] if slot_idx == idx else THEME["electric_blue"])
             except Exception: pass
 
     def _clear_active_log(self, e=None):
@@ -4398,13 +4755,133 @@ class ChatbotApp:
         except Exception:
             pass
 
-    def halt_process(self):
-        if self.state["running"]:
-            halt_mode = self.config.get("halt_behavior_mode", "off")
+    def _cancel_active_tools(self):
+        """Signal cooperative tool cancellation and terminate active tool subprocess trees."""
+        c_ev = getattr(self, "tool_cancel_event", None)
+        if c_ev is not None:
+            c_ev.set()
+        lock = getattr(self, "_active_tool_procs_lock", None)
+        procs_set = getattr(self, "_active_tool_procs", None)
+        procs = []
+        if procs_set is not None:
+            if lock is not None:
+                with lock:
+                    procs = list(procs_set)
+            else:
+                procs = list(procs_set)
+        for p in procs:
+            try:
+                if os.name == "nt" and getattr(p, "pid", None):
+                    subprocess.run(
+                        ["taskkill", "/F", "/T", "/PID", str(p.pid)],
+                        capture_output=True,
+                        timeout=2,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    )
+            except Exception:
+                pass
+            try:
+                p.kill()
+            except Exception:
+                pass
+        dw = getattr(self, "diffusion_wrapper", None)
+        if dw is not None and getattr(dw, "process", None) is not None:
+            try:
+                dw.process.terminate()
+                dw.process.kill()
+            except Exception:
+                pass
+        for ev in list(getattr(self, "_active_confirm_events", None) or ()):
+            try:
+                ev.set()
+            except Exception:
+                pass
+
+    def _execute_tool_cancellable(self, call_name: str, args: Dict[str, Any]):
+        """Execute a tool call while polling tool_cancel_event / stop_process every 50ms."""
+        state_d = getattr(self, "state", None)
+        prev_phase = state_d.get("active_phase") if isinstance(state_d, dict) else None
+        prev_tool = state_d.get("active_tool_name") if isinstance(state_d, dict) else None
+        if isinstance(state_d, dict):
+            state_d["active_phase"] = "tool_call"
+            state_d["active_tool_name"] = call_name
+
+        done_ev = threading.Event()
+        box = {"obs": None, "err": None}
+
+        def _worker():
+            try:
+                box["obs"] = self.tool_registry.execute(call_name, args)
+            except Exception as exc:
+                box["err"] = exc
+            finally:
+                done_ev.set()
+
+        t = threading.Thread(target=_worker, name=f"tool-{call_name}", daemon=True)
+        t.start()
+        try:
+            while not done_ev.wait(0.05):
+                c_ev = getattr(self, "tool_cancel_event", None)
+                s_ev = getattr(self, "stop_process", None)
+                if (c_ev is not None and c_ev.is_set() is True) or (s_ev is not None and s_ev.is_set() is True):
+                    self._cancel_active_tools()
+                    done_ev.wait(0.25)
+                    return (
+                        f"[TOOL HALTED BY USER: Tool '{call_name}' was stopped by user. "
+                        "Do not retry this stuck tool; continue your response with available information.]",
+                        True,
+                    )
+            if box["err"] is not None:
+                raise box["err"]
+            return box["obs"], False
+        finally:
+            if isinstance(state_d, dict):
+                state_d["active_phase"] = prev_phase or "generating"
+                state_d["active_tool_name"] = prev_tool
+
+    def halt_process(self, force_off: bool = False):
+        if self.state.get("running"):
+            halt_mode = "off" if force_off else str(self.config.get("halt_behavior_mode", "off") or "off").strip().lower()
+            if halt_mode not in ("off", "wrapup", "autocont", "respond"):
+                halt_mode = "off"
+            if (
+                not force_off
+                and halt_mode != "off"
+                and self.state.get("active_phase") != "tool_call"
+                and self.state.get("soft_halt_mode")
+            ):
+                self._log_and_display("Halt pressed again during soft-halt -> forcing hard stop (off)...")
+                halt_mode = "off"
+
+            if halt_mode == "autocont":
+                has_active_tool = (
+                    self.state.get("active_phase") == "tool_call"
+                    or bool(getattr(self, "_active_tool_procs", None))
+                )
+                if has_active_tool:
+                    self._log_and_display("Halt (autocont): stopping stuck tool call & resuming generation...")
+                    self._cancel_active_tools()
+                    return
+                self._log_and_display("Halt (autocont): interrupting current pass & auto-continuing...")
+                self.state["soft_halt_mode"] = "autocont"
+                if getattr(self, "soft_halt_event", None) is not None:
+                    self.soft_halt_event.set()
+                return
+
+            if halt_mode in ("wrapup", "respond"):
+                self._log_and_display(f"Halt ({halt_mode}): {'wrapping up' if halt_mode == 'wrapup' else 'skipping to final response'}...")
+                self._cancel_active_tools()
+                self.state["soft_halt_mode"] = halt_mode
+                if getattr(self, "soft_halt_event", None) is not None:
+                    self.soft_halt_event.set()
+                return
+
             self._log_and_display(f"Halt triggered ({halt_mode})...")
+            self._cancel_active_tools()
             self.stop_process.set()
             self.state["was_halted"] = True
             self.state["running"] = False
+            self.state["soft_halt_mode"] = None
             self.set_ui_state(model_loaded=True, generating=False)
             if self.thinking_display and self.thinking_display.winfo_exists():
                 self.thinking_display.stop()
@@ -4441,8 +4918,8 @@ class ChatbotApp:
                         if not ai_text:
                             ai_text = "[Halted by user]"
                         self.messages.extend([
-                            {"role": "user", "content": last_u},
-                            {"role": "assistant", "content": ai_text}
+                            {"role": "user", "content": re.sub(r"\n{3,}", "\n\n", str(last_u)).strip()},
+                            {"role": "assistant", "content": re.sub(r"\n{3,}", "\n\n", str(ai_text)).strip()}
                         ])
                         if self.config.get("history_autosave_mode", "End") == "End" and hasattr(self, "save_history"):
                             self.save_history()
@@ -4955,6 +5432,15 @@ class ChatbotApp:
         else:
             self.model = None
 
+    def _refresh_prompt_profiles(self):
+        """Reload customizable subagent profiles/prompts from disk on OTL/model swaps."""
+        orch = getattr(self, "orchestration_manager", None)
+        if orch is not None and hasattr(orch, "reload_subagent_profiles"):
+            try:
+                orch.reload_subagent_profiles()
+            except Exception:
+                pass
+
     def model_swap_synchronous(self, target_level=None, target_tier=None, timeout_sec=120.0):
         """
         Synchronously swaps model for multi-agent delegation without halting generation,
@@ -4984,6 +5470,7 @@ class ChatbotApp:
 
         self.load_params(target_tier)
         if self.current_model_tier == target_tier and self.model and getattr(self, "loaded_persona_level", -1) == level and getattr(self, "model_path", None) == path:
+            self._refresh_prompt_profiles()
             print(f"[MODEL SWAP SYNC] Tier {target_tier.upper()} (Lvl {level}) already active.")
             return True
 
@@ -4993,6 +5480,7 @@ class ChatbotApp:
             self.active_persona_level = int(level)
             self.loaded_persona_level = int(level)
             ChatbotApp._flush_cuda_gc()
+            self._refresh_prompt_profiles()
             return True
 
         ChatbotApp._evacuate_model_vram(self, f"[APEX] Evacuating VRAM for synchronous model swap to {target_tier.upper()}...", sleep_sec=0.5)
@@ -5027,6 +5515,7 @@ class ChatbotApp:
             return False
 
         print(f"[MODEL SWAP SYNC SUCCESS] Model {target_tier.upper()} (Lvl {level}) loaded synchronously.")
+        self._refresh_prompt_profiles()
         return True
 
     def model_swap(self, value=None, target_level=None, target_tier=None):
@@ -5050,6 +5539,7 @@ class ChatbotApp:
 
         self.load_params(target_tier)
         if self.current_model_tier == target_tier and self.model and getattr(self, "loaded_persona_level", -1) == level:
+            self._refresh_prompt_profiles()
             self._log_and_display("Model and Persona already active.")
             if self.pending_task:
                 t = self.pending_task
@@ -5066,6 +5556,7 @@ class ChatbotApp:
             
             self.current_model_tier = target_tier
             self.active_persona_level = int(level)
+            self._refresh_prompt_profiles()
             self._log_and_display(f"Swapped to {target_tier.upper()} tier (Soft Clear)")
             ChatbotApp._flush_cuda_gc()
             
@@ -5908,11 +6399,13 @@ class ChatbotApp:
             "loop_end": 0,
             "loop_count": 0,
             "head_count_kv": 0,
+            "attn_layer_count": 0,
             "key_length": 0,
             "value_length": 0,
             "non_exp_mb": 0.0,
             "exp_mb": 0.0,
             "exp_block_count": 0,
+            "exp_block_indices": [],
             "header_parsed": False,
         }
         if not model_path or not os.path.exists(model_path):
@@ -6030,6 +6523,20 @@ class ChatbotApp:
                             val = _unpack_gguf_int(f, val_type)
                             if val is not None:
                                 meta["head_count_kv"] = int(val)
+                            elif val_type == 9:
+                                item_type = struct.unpack("<I", f.read(4))[0]
+                                array_len = struct.unpack("<Q", f.read(8))[0]
+                                arr_vals = []
+                                for _ in range(array_len):
+                                    iv = _unpack_gguf_int(f, item_type)
+                                    if iv is not None:
+                                        arr_vals.append(int(iv))
+                                    else:
+                                        skip_value(f, item_type)
+                                pos_vals = [v for v in arr_vals if v > 0]
+                                if pos_vals:
+                                    meta["head_count_kv"] = max(pos_vals)
+                                    meta["attn_layer_count"] = len(pos_vals)
                             else:
                                 skip_value(f, val_type)
                         elif key.endswith(".attention.key_length"):
@@ -6106,6 +6613,7 @@ class ChatbotApp:
                         meta["non_exp_mb"] = non_exp_bytes / (1024 * 1024)
                         meta["exp_mb"] = exp_bytes / (1024 * 1024)
                         meta["exp_block_count"] = len(exp_blks)
+                        meta["exp_block_indices"] = sorted(exp_blks)
                     meta["header_parsed"] = True
         except Exception as e:
             print(f"[DYNAMIC AUTO-OFFLOAD] Binary header parser failed: {e}")
@@ -6132,10 +6640,19 @@ class ChatbotApp:
         head_count_kv: int = 0,
         key_length: int = 0,
         value_length: int = 0,
+        attn_layer_count: int = 0,
     ) -> float:
-        """Estimate KV cache VRAM footprint in MiB for quantized KV, hybrid DeltaNet/QSA, and SWA models."""
+        """Estimate KV cache VRAM footprint in MiB for quantized KV, hybrid Mamba/DeltaNet/QSA, and SWA models."""
         bpe_k = ChatbotApp._KV_TYPE_BPE.get(str(k_fmt or "q8_0").lower(), 1.0625)
         bpe_v = ChatbotApp._KV_TYPE_BPE.get(str(v_fmt or "q8_0").lower(), 1.0625)
+        if attn_layer_count > 0 and head_count_kv > 0 and key_length > 0 and (sliding_window <= 0 or swa_full):
+            n_trunk = max(1, int(block_count or attn_layer_count))
+            n_full = max(1, int(attn_layer_count))
+            n_recr = max(0, n_trunk - n_full)
+            v_len = int(value_length or key_length)
+            kv_mb = (n_full * head_count_kv * ctx_size * (key_length * bpe_k + v_len * bpe_v)) / (1024.0 * 1024.0)
+            rs_mb = n_recr * 2.15
+            return max(96.0, kv_mb + rs_mb)
         if (arch == "qwen4exp" or full_attn_interval > 1) and head_count_kv > 0 and key_length > 0:
             n_trunk = max(1, int(block_count or 40))
             interval = max(1, int(full_attn_interval or 4))
@@ -6160,7 +6677,7 @@ class ChatbotApp:
         per_layer_exp_mb: float,
         total_blocks: int,
         n_ubatch: int = 512,
-        vram_floor_mb: float = 550.0,
+        vram_floor_mb: float = 250.0,
         layer_offset: int = 0,
     ) -> tuple:
         """Compute safe GPU-resident MoE expert layer count and leftover VRAM without WDDM spill."""
@@ -6178,20 +6695,27 @@ class ChatbotApp:
         gpu_exp_layers: int,
         loop_start: int = 0,
         loop_end: int = 0,
+        exp_block_indices: Optional[Sequence[int]] = None,
     ) -> List[str]:
         """Keep `gpu_exp_layers` experts in CUDA0 VRAM (pinning looped core [loop_start, loop_end) first); send rest to CPU_REPACK RAM."""
-        k = max(0, min(total_blocks, int(gpu_exp_layers)))
+        if exp_block_indices:
+            moe_blocks = sorted({int(i) for i in exp_block_indices if 0 <= int(i) < total_blocks})
+        else:
+            moe_blocks = list(range(total_blocks))
+        if not moe_blocks:
+            return []
+        k = max(0, min(len(moe_blocks), int(gpu_exp_layers)))
         if k <= 0:
             return ["exps=CPU"]
-        if k >= total_blocks:
+        if k >= len(moe_blocks):
             return []
         if 0 <= loop_start < loop_end <= total_blocks:
-            core = list(range(loop_start, loop_end))
-            outer = list(range(0, loop_start)) + list(range(loop_end, total_blocks))
+            core = [i for i in moe_blocks if loop_start <= i < loop_end]
+            outer = [i for i in moe_blocks if not (loop_start <= i < loop_end)]
             gpu_set = set((core + outer)[:k])
-            cpu_blocks = "|".join(str(i) for i in range(total_blocks) if i not in gpu_set)
         else:
-            cpu_blocks = "|".join(str(i) for i in range(k, total_blocks))
+            gpu_set = set(moe_blocks[:k])
+        cpu_blocks = "|".join(str(i) for i in moe_blocks if i not in gpu_set)
         if not cpu_blocks:
             return []
         return [rf"blk\.({cpu_blocks})\.ffn_.*_exps=CPU"]
@@ -6403,7 +6927,16 @@ class ChatbotApp:
         else:
             gpu_exp_layers = 0
             leftover_vram_mb = max(0, int(available_weight_vram - (fitted_blocks * vram_per_layer) - 650))
-        moe_cache_mib = leftover_vram_mb if (exps_to_cpu and fitted_blocks >= total_layers and leftover_vram_mb >= 256) else 0
+        cache_leftover_mb = (
+            max(0, int(leftover_vram_mb - (gpu_exp_layers * per_layer_exp_mb)))
+            if per_layer_exp_mb > 0
+            else leftover_vram_mb
+        )
+        moe_cache_mib = (
+            cache_leftover_mb
+            if (exps_to_cpu and gpu_exp_layers < exp_blocks and fitted_blocks >= total_layers and cache_leftover_mb >= 256)
+            else 0
+        )
         # High CPU miss-share on tight VRAM caches (<= 2 GiB, e.g. 6GB cards), low share on large caches
         moe_cache_cpu_share = 0.90 if moe_cache_mib <= 2048 else 0.15
         self._last_moe_plan = {
@@ -6418,6 +6951,8 @@ class ChatbotApp:
             "non_exp_mb": effective_weight_vram_mb,
             "per_layer_exp_mb": per_layer_exp_mb,
             "architecture": meta.get("architecture", ""),
+            "attn_layer_count": int(meta.get("attn_layer_count", 0) or 0),
+            "exp_block_indices": list(meta.get("exp_block_indices") or []),
             "loop_start": int(meta.get("loop_start", 0) or 0),
             "loop_end": int(meta.get("loop_end", 0) or 0),
         }
@@ -6610,10 +7145,10 @@ class ChatbotApp:
         if ChatbotApp._is_qwen4_model(model, model_path):
             return True
         arch = str((getattr(model, "metadata", None) or {}).get("general.architecture", "")).lower()
-        if arch.startswith(("qwen3", "qwen4")):
+        if arch.startswith(("qwen3", "qwen4")) or any(k in arch for k in ("muse", "glimmer", "atem")):
             return True
         base = os.path.basename(model_path or "").lower()
-        return any(k in base for k in ("qwen3", "qwen3.5", "qwen3_5", "qwen4"))
+        return any(k in base for k in ("qwen3", "qwen3.5", "qwen3_5", "qwen4", "muse", "glimmer", "atem"))
 
     def _build_chat_template_kwargs(self, thinking_enabled: bool, r_strength: str = "medium") -> Dict[str, Any]:
         rs = str(r_strength or "medium").lower().strip()
@@ -6639,6 +7174,8 @@ class ChatbotApp:
             pass
         use_cuda_host = bool(llama_kwargs.pop("use_cuda_host", False))
         n_rs_seq = int(llama_kwargs.pop("n_rs_seq", 0) or 0)
+        moe_cache_mib = int(llama_kwargs.pop("moe_cache_mib", 0) or 0)
+        moe_cache_cpu_share = float(llama_kwargs.pop("moe_cache_cpu_share", 0.90) or 0.90)
         override_tensors = llama_kwargs.get("override_tensors")
         try:
             import inspect as _inspect
@@ -6648,6 +7185,10 @@ class ChatbotApp:
 
         if "n_rs_seq" in _sig_params and n_rs_seq > 0:
             llama_kwargs["n_rs_seq"] = n_rs_seq
+        if "moe_cache_mib" in _sig_params and moe_cache_mib > 0:
+            llama_kwargs["moe_cache_mib"] = moe_cache_mib
+        if "moe_cache_cpu_share" in _sig_params and moe_cache_mib > 0:
+            llama_kwargs["moe_cache_cpu_share"] = moe_cache_cpu_share
 
         c_arr, keepalive = (None, [])
         if (
@@ -6658,9 +7199,10 @@ class ChatbotApp:
         ):
             c_arr, keepalive = ChatbotApp._build_tensor_buft_overrides(override_tensors)
 
+        need_rs_wrap = n_rs_seq > 0 and "n_rs_seq" not in _sig_params
+        need_moe_cache_wrap = moe_cache_mib > 0 and "moe_cache_mib" not in _sig_params
         need_ctx_wrap = (
-            n_rs_seq > 0
-            and "n_rs_seq" not in _sig_params
+            (need_rs_wrap or need_moe_cache_wrap)
             and llama_cpp is not None
             and Llama is getattr(llama_cpp, "Llama", None)
         )
@@ -6691,10 +7233,17 @@ class ChatbotApp:
 
                     def _wrapped_lc_init(self_lc, *args, **kwargs):
                         pending_rs = int(getattr(ChatbotApp._LLAMA_OVERRIDE_TLS, "pending_ctx_n_rs_seq", 0) or 0)
-                        if pending_rs > 0:
-                            cparams = kwargs.get("params")
-                            if cparams is not None and hasattr(cparams, "n_rs_seq"):
+                        pending_moe = getattr(ChatbotApp._LLAMA_OVERRIDE_TLS, "pending_ctx_moe_cache", None)
+                        cparams = kwargs.get("params")
+                        if cparams is not None:
+                            if pending_rs > 0 and hasattr(cparams, "n_rs_seq"):
                                 cparams.n_rs_seq = pending_rs
+                            if pending_moe is not None:
+                                _mc_bytes, _mc_share = pending_moe
+                                if _mc_bytes > 0 and hasattr(cparams, "moe_cache_size"):
+                                    cparams.moe_cache_size = int(_mc_bytes)
+                                    if hasattr(cparams, "moe_cache_cpu_share"):
+                                        cparams.moe_cache_cpu_share = float(_mc_share)
                         return _orig_lc_init(self_lc, *args, **kwargs)
 
                     _wrapped_lc_init._serenity_ctx_wrapped = True
@@ -6702,8 +7251,10 @@ class ChatbotApp:
 
             if c_arr is not None:
                 ChatbotApp._LLAMA_OVERRIDE_TLS.pending_buft = (c_arr, keepalive, use_cuda_host)
-            if need_ctx_wrap:
+            if need_rs_wrap:
                 ChatbotApp._LLAMA_OVERRIDE_TLS.pending_ctx_n_rs_seq = n_rs_seq
+            if need_moe_cache_wrap:
+                ChatbotApp._LLAMA_OVERRIDE_TLS.pending_ctx_moe_cache = (int(moe_cache_mib) * 1024 * 1024, moe_cache_cpu_share)
             try:
                 if "mtp_model_path" not in _sig_params:
                     llama_kwargs.pop("mtp_model_path", None)
@@ -6713,10 +7264,13 @@ class ChatbotApp:
             finally:
                 ChatbotApp._LLAMA_OVERRIDE_TLS.pending_buft = None
                 ChatbotApp._LLAMA_OVERRIDE_TLS.pending_ctx_n_rs_seq = 0
+                ChatbotApp._LLAMA_OVERRIDE_TLS.pending_ctx_moe_cache = None
             if c_arr is not None:
                 mdl._c_buft_overrides_keepalive = (c_arr, keepalive)
                 _host_label = "CUDA_Host (no_host=False)" if use_cuda_host else "CPU_REPACK (no_host=True)"
                 print(f"[ENGINE] Applied Ctypes tensor_buft_overrides: {override_tensors} -> {_host_label}")
+            if need_moe_cache_wrap:
+                print(f"[ENGINE] Applied Ctypes MoE GPU Cache: {moe_cache_mib} MiB (cpu_share={moe_cache_cpu_share:.2f})")
             return mdl
 
         if "mtp_model_path" not in _sig_params:
@@ -6748,10 +7302,12 @@ class ChatbotApp:
         exact_spine_mb = 0.0
         exact_exp_mb = 0.0
         exp_block_count = 0
+        exp_block_indices: List[int] = []
         has_lazy_ple = False
         arch = ""
         full_attn_interval = 0
         head_count_kv = 0
+        attn_layer_count = 0
         key_length = 0
         value_length = 0
         trunk_blocks = 0
@@ -6766,6 +7322,8 @@ class ChatbotApp:
             arch = str(matching_plan.get("architecture", "") or "")
             full_attn_interval = int(matching_plan.get("full_attention_interval", 0) or 0)
             head_count_kv = int(matching_plan.get("head_count_kv", 0) or 0)
+            attn_layer_count = int(matching_plan.get("attn_layer_count", 0) or 0)
+            exp_block_indices = list(matching_plan.get("exp_block_indices") or [])
             key_length = int(matching_plan.get("key_length", 0) or 0)
             value_length = int(matching_plan.get("value_length", 0) or 0)
             trunk_blocks = int(matching_plan.get("trunk_blocks", 0) or 0) or total_blocks
@@ -6778,10 +7336,12 @@ class ChatbotApp:
             exact_spine_mb = float(meta.get("non_exp_mb", 0.0) or 0.0)
             exact_exp_mb = float(meta.get("exp_mb", 0.0) or 0.0)
             exp_block_count = int(meta.get("exp_block_count", 0) or 0)
+            exp_block_indices = list(meta.get("exp_block_indices") or [])
             has_lazy_ple = bool(meta.get("has_lazy_ple"))
             arch = str(meta.get("architecture", "") or "")
             full_attn_interval = int(meta.get("full_attention_interval", 0) or 0)
             head_count_kv = int(meta.get("head_count_kv", 0) or 0)
+            attn_layer_count = int(meta.get("attn_layer_count", 0) or 0)
             key_length = int(meta.get("key_length", 0) or 0)
             value_length = int(meta.get("value_length", 0) or 0)
             nextn_cnt = int(meta.get("nextn_predict_layers", 0) or 0)
@@ -6795,10 +7355,14 @@ class ChatbotApp:
                     k in os.path.basename(model_path).lower() for k in ("a4b", "a3b", "moe", "26b")
                 )
 
+        effective_plan = dict(matching_plan) if matching_plan else {}
         if is_moe_model and hao_preset == "exps=CPU":
             override_tensors = ["exps=CPU"]
         elif is_moe_model and hao_preset in ("Auto", "CUDA_Host"):
             gpu_exp_layers = 0
+            if arch == "qwen4exp" and not matching_plan and len(exp_block_indices) == 1 and (trunk_blocks or total_blocks) > 1:
+                exp_block_indices = []
+            moe_count = len(exp_block_indices) or exp_block_count or trunk_blocks or total_blocks
             if matching_plan and "gpu_exp_layers" in matching_plan:
                 gpu_exp_layers = int(matching_plan.get("gpu_exp_layers", 0) or 0)
             elif total_blocks > 0 and model_path and os.path.exists(model_path):
@@ -6809,8 +7373,7 @@ class ChatbotApp:
                 if free_vram_mb and free_vram_mb > 0:
                     file_mb = os.path.getsize(model_path) / (1024 * 1024)
                     spine_mb = exact_spine_mb if exact_spine_mb > 0 else (file_mb * 0.12)
-                    exp_blocks = exp_block_count or trunk_blocks or total_blocks
-                    per_layer_exp_mb = (exact_exp_mb if exact_exp_mb > 0 else (file_mb * 0.88)) / exp_blocks
+                    per_layer_exp_mb = (exact_exp_mb if exact_exp_mb > 0 else (file_mb * 0.88)) / max(1, moe_count)
                     kv_mb = ChatbotApp._estimate_kv_cache_vram_mb(
                         n_ctx,
                         sliding_window,
@@ -6824,28 +7387,37 @@ class ChatbotApp:
                         head_count_kv=head_count_kv,
                         key_length=key_length,
                         value_length=value_length,
+                        attn_layer_count=attn_layer_count,
                     )
                     st = getattr(self, "state", {}) or {}
                     extra_safety = max(0.0, float(st.get("safety_margin_mb", 200) or 200) - 200.0)
-                    gpu_exp_layers, _ = ChatbotApp._compute_moe_gpu_exp_layers(
+                    gpu_exp_layers, leftover_vram_mb = ChatbotApp._compute_moe_gpu_exp_layers(
                         vram_budget_mb=float(free_vram_mb),
                         spine_mb=spine_mb,
                         kv_mb=kv_mb,
                         per_layer_exp_mb=per_layer_exp_mb,
-                        total_blocks=trunk_blocks or total_blocks,
+                        total_blocks=moe_count,
                         n_ubatch=n_ubatch,
-                        vram_floor_mb=550.0 + extra_safety,
+                        vram_floor_mb=250.0 + extra_safety,
                         layer_offset=int(st.get("vram_layer_offset", 0) or 0),
                     )
+                    cache_leftover_mb = max(0, int(leftover_vram_mb - (gpu_exp_layers * per_layer_exp_mb)))
+                    moe_cache_mib = cache_leftover_mb if (gpu_exp_layers < moe_count and cache_leftover_mb >= 256) else 0
+                    moe_cache_cpu_share = 0.90 if moe_cache_mib <= 2048 else 0.15
+                    if moe_cache_mib > 0:
+                        effective_plan["moe_cache_mib"] = moe_cache_mib
+                        effective_plan["moe_cache_cpu_share"] = moe_cache_cpu_share
+                    effective_plan["gpu_exp_layers"] = gpu_exp_layers
+                    cache_tag = f", moe_cache={moe_cache_mib} MiB" if moe_cache_mib > 0 else ""
                     print(
-                        f"[ENGINE] MoE Auto Split: {gpu_exp_layers}/{trunk_blocks or total_blocks} expert layers in VRAM "
-                        f"(free={free_vram_mb:.0f} MiB, spine={spine_mb:.0f} MiB, kv={kv_mb:.0f} MiB, exp/blk={per_layer_exp_mb:.0f} MiB)"
+                        f"[ENGINE] MoE Auto Split: {gpu_exp_layers}/{moe_count} expert layers in VRAM "
+                        f"(free={free_vram_mb:.0f} MiB, spine={spine_mb:.0f} MiB, kv={kv_mb:.0f} MiB, exp/blk={per_layer_exp_mb:.0f} MiB{cache_tag})"
                     )
             if arch.lower() == "inkling2_loop" and loop_end <= loop_start and total_blocks > 6:
                 loop_start, loop_end = 6, min(18, total_blocks)
             override_tensors = (
                 ChatbotApp._build_partial_moe_exps_override(
-                    total_blocks, gpu_exp_layers, loop_start=loop_start, loop_end=loop_end
+                    total_blocks, gpu_exp_layers, loop_start=loop_start, loop_end=loop_end, exp_block_indices=exp_block_indices
                 )
                 if total_blocks > 0
                 else ["exps=CPU"]
@@ -6858,7 +7430,7 @@ class ChatbotApp:
             print(f"[ENGINE] Lazy PLE/Engram detected ({arch or 'ple'}): keeping use_mmap=True for SSD on-demand reads.")
         else:
             use_mmap_val = False if (override_tensors and HardwareProfile.get_total_ram_gb() >= 20) else True
-        return override_tensors, use_mmap_val, matching_plan, is_moe_model
+        return override_tensors, use_mmap_val, effective_plan, is_moe_model
 
     def _load_model_worker(self, target_level, target_tier, is_subagent_swap=False, load_gen=None):
         lock = getattr(self, "_model_load_lock", None)
@@ -7135,14 +7707,10 @@ class ChatbotApp:
             resolved_n_batch = max(2048 if override_tensors else 1024, self.n_batch_config.get(target_tier, 512))
             use_cuda_host = bool(override_tensors and str(self.config.get("hao_preset", "Auto") or "Auto") == "CUDA_Host")
 
+            # Pass llama.cpp GPU MoE popular-expert cache flags (bridged to cparams.moe_cache_size in _create_llama_instance)
             if override_tensors and moe_plan.get("moe_cache_mib", 0) > 0:
-                try:
-                    if "moe_cache_mib" in _llama_sig_params:
-                        params["moe_cache_mib"] = int(moe_plan["moe_cache_mib"])
-                    if "moe_cache_cpu_share" in _llama_sig_params:
-                        params["moe_cache_cpu_share"] = float(moe_plan.get("moe_cache_cpu_share", 0.90))
-                except Exception as _moe_cache_err:
-                    print(f"[ENGINE] MoE cache capability check note: {_moe_cache_err}")
+                params["moe_cache_mib"] = int(moe_plan["moe_cache_mib"])
+                params["moe_cache_cpu_share"] = float(moe_plan.get("moe_cache_cpu_share", 0.90))
 
             # --- Hardware Priority Lock ---
             HardwareProfile.pin_to_p_cores()
@@ -7651,6 +8219,17 @@ class ChatbotApp:
                 sys_content = resolve_prompt(_p_cat, _p_tgt, sys_content, app=self)
             except Exception:
                 pass
+            try:
+                if delegation_on and self.active_persona_level in (6, 7) and not is_true_signal:
+                    from System.orchestration_manager import build_delegation_directive, build_subagent_capabilities_summary
+                    _sub_caps = build_subagent_capabilities_summary(self)
+                    if _sub_caps:
+                        sys_content += f"\n{_sub_caps}"
+                    _deleg_directive = build_delegation_directive(self, user_message)
+                    if _deleg_directive:
+                        sys_content += f"\n{_deleg_directive}"
+            except Exception:
+                pass
             r_strength = str(self.config.get("reasoning_strength", self.config.get("muse_reasoning_strength", "medium"))).lower().strip()
             if r_strength == "minimal": r_strength = "low"
             elif r_strength == "maximum": r_strength = "xhigh"
@@ -7699,14 +8278,22 @@ class ChatbotApp:
                 if "<turn|>" not in params.get("stop", []):
                     params.setdefault("stop", []).append("<turn|>")
 
-            # Autonomous Multi-Agent Delegation Pipeline (Lvls 6 & 7)
-            # Default 'tool_driven': Orchestrator prefills first and invokes `delegate_subtask` as a tool on demand.
-            delegation_arch = str(self.config.get("delegation_architecture", "tool_driven")).lower().strip()
-            if delegation_on and delegation_arch == "auto_pipeline" and (self.active_persona_level == 6 or (self.active_persona_level == 7 and cecilia_mode == "shadow_wizard")):
+            # Custom Setup pipeline execution (when user selects Custom Setup routing)
+            try:
+                from serenity_resources import resolve_delegation_routing_key
+                _deleg_routing = resolve_delegation_routing_key(
+                    self.config.get("delegation_routing", ""),
+                    self.config.get("delegation_mode", ""),
+                    self.config.get("delegation_architecture", ""),
+                )
+            except Exception:
+                _deleg_routing = "custom" if str(self.config.get("delegation_routing", "")).lower() == "custom" else "orchestrator"
+            if delegation_on and _deleg_routing == "custom" and (self.active_persona_level == 6 or (self.active_persona_level == 7 and cecilia_mode == "shadow_wizard")):
                 if hasattr(self, "orchestration_manager") and self.orchestration_manager:
                     try:
                         self.process_queue.put({"status": "thinking_status", "content": "Orchestrating subagents..."})
-                        del_res = self.orchestration_manager.execute_delegation_chain(self.active_persona_level, user_message, params)
+                        _chain_orch_lvl = getattr(self, "orchestrator_persona_level", self.active_persona_level)  # Part A (F2 fix)
+                        del_res = self.orchestration_manager.execute_delegation_chain(_chain_orch_lvl, user_message, params)
                         if del_res and del_res.get("compiled_briefing"):
                             sys_content += f"\n\n{del_res['compiled_briefing']}\n[DIRECTIVE]: Synthesize the above subagent findings into your direct final response. Deliver the full solution now."
                     except Exception as e:
@@ -7851,6 +8438,14 @@ class ChatbotApp:
                 if self.config.get("expanded_file_access", False):
                     sys_clean += "\n[LOCAL FILE ACCESS]: The user has explicitly authorized local file access via `read_file`, `read_file_range`, `list_directory`, `write_file`, `patch_file`, and `organize_files`. Fulfill local file requests directly using these tools instead of refusing on security grounds; protected OS and secret files are enforced automatically by the tool layer. Always pass exact full verbatim paths in tool calls; never abbreviate with '...'."
 
+                try:
+                    from System.serenity_mail_courier import build_s2s_runtime_context
+                    _s2s_ctx = build_s2s_runtime_context(self, self.active_persona_level)
+                    if _s2s_ctx:
+                        sys_clean += f"\n{_s2s_ctx}"
+                except Exception:
+                    pass
+
             # Level 3+ or Deep Cook need the thought channel constraint
             is_diffusion = "diffusion" in (self.model_path or "").lower()
             model_name_lower = os.path.basename(self.model_path or "").lower()
@@ -7933,9 +8528,12 @@ class ChatbotApp:
                 msg_tok_est = 64 + sum(KVManager._estimate_message_tokens(m, tok_fn) for m in temp_messages)
                 total_needed_tokens = sys_tok_est + msg_tok_est + 512
                 if self._auto_scale_context_as_needed(total_needed_tokens, tier=self.current_model_tier, level=self.active_persona_level):
+                    prev_ctk = dict(params.get("chat_template_kwargs") or {})
                     params = self._get_inference_params(temp_messages)
                     if native_tools:
                         params["tools"] = native_tools
+                    if prev_ctk:
+                        params.setdefault("chat_template_kwargs", {}).update(prev_ctk)
                     if is_gemma and "<turn|>" not in params.get("stop", []):
                         params.setdefault("stop", []).append("<turn|>")
 
@@ -7990,8 +8588,8 @@ class ChatbotApp:
                     content = re.sub(r'(?s)<\|channel>thought.*?(?:<channel\|>|$)', '', content, flags=re.IGNORECASE)
                     content = re.sub(r'<\|think\|>.*?(?:<\/\|think\|>|$)', '', content, flags=re.IGNORECASE | re.DOTALL)
                     content = re.sub(r'<thought(?:>|\b).*?(?:<\/thought>|$)', '', content, flags=re.IGNORECASE | re.DOTALL)
-                    content = re.sub(r'(?s)(?:<\|start\|>assistant\s+)?to=self<\|message\|>.*?(?:<\|eom\|>|$)', '', content, flags=re.IGNORECASE)
-                    content = re.sub(r'(?s)<\|start\|>assistant\s+to=user(?:<\|message\|>)?', '', content, flags=re.IGNORECASE)
+                    content = re.sub(r'(?s)(?:<\|start\|>assistant\s+)?to=self(?:<\|message\|>)?.*?(?:<\|eom\|>|$)', '', content, flags=re.IGNORECASE)
+                    content = re.sub(r'(?i)(?:<\|start\|>assistant\s+)?to=[^<|\r\n]{1,120}<\|message\|>|<\|start\|>assistant\s+to=[\w.-]+|<\|message\|>|<\|eom\|>|<\|eot\|>|<\|end_of_text\|>', '', content)
                     content = re.sub(r'(?s)(?:<\|message_model\|>[^<]*)?<\|content_thinking\|>.*?(?:<\|end_message\|>|$)', '', content, flags=re.IGNORECASE)
                     content = re.sub(r'<\|eot\|>|<\|end_of_text\|>|<\|message_model\|>|<\|content_text\|>|<\|end_message\|>|<\|content_model_end_sampling\|>', '', content, flags=re.IGNORECASE)
                     content = content.strip()
@@ -8236,6 +8834,14 @@ class ChatbotApp:
             elapsed_total = max(0.001, time.time() - t_gen_start)
             final_speed = token_count / elapsed_total if token_count > 0 else 0.0
             self.process_queue.put({"status": "status_phase", "phase": "complete", "tokens": token_count, "speed": final_speed})
+            # --- Budget: record real generation tokens (EnvM port) ---
+            try:
+                if getattr(self, "budget_tracker", None) is not None:
+                    _raw_nt = getattr(getattr(self, "model", None), "n_tokens", None)
+                    _live_nt = _raw_nt if isinstance(_raw_nt, int) and not isinstance(_raw_nt, bool) and _raw_nt > 0 else None
+                    self.budget_tracker.add_step_tokens(int(token_count), prompt_tokens=_live_nt)
+            except Exception:
+                pass
 
             think_log = ""
             final_answer = full_resp.strip()
@@ -8268,7 +8874,7 @@ class ChatbotApp:
                 r'<\|channel>text', r'<\|channel>assistant', r'<\|channel\|>final', r'<\|channel\|>text', r'<\|channel\|>assistant',
                 r'<channel\|>', r'<\/channel\|>',
                 r'[\u27e7⟧]\s*<\/think>', r'[\u27e7⟧]',
-                r'<\|start\|>assistant\s+to=user(?:<\|message\|>)?', r'to=user<\|message\|>',
+                r'<\|start\|>assistant\s+to=(?:user|commentary|final)(?:<\|message\|>)?', r'(?:<\|start\|>assistant\s+)?to=(?!self\b)[^<|\r\n]{1,120}<\|message\|>',
                 r'(?:<\|end_message\|>\s*)?(?:<\|message_model\|>)?<\|content_text\|>',
 
                 r'(?i)\n(?:Final Output|Final Polish|Grandmaster Verdict|Final Answer|Execution complete)[\s:]+'
@@ -8418,7 +9024,7 @@ class ChatbotApp:
 
                 if detected_initial_calls and raw_tool_candidate:
                     if streamed_draft_to_ui or streamed_answer_chars > 0:
-                        self.process_queue.put({"status": "streaming_replace", "content": ""})
+                        self.process_queue.put({"status": "streaming_replace", "content": final_answer or ""})
                     self.process_queue.put({"status": "thinking_status", "content": "Executing tool chain..."})
                     tool_out = self._run_tool_loop(
                         raw_tool_candidate,
@@ -8680,6 +9286,14 @@ class ChatbotApp:
 
                 # Separate thought channel from step output before tool check & history append
                 step_thought, step_out = self._split_deep_cook_thought_and_output(result_text)
+                # --- Budget: record real Deep Cook step tokens (EnvM port) ---
+                try:
+                    if getattr(self, "budget_tracker", None) is not None:
+                        _raw_nt = getattr(getattr(self, "model", None), "n_tokens", None)
+                        _live_nt = _raw_nt if isinstance(_raw_nt, int) and not isinstance(_raw_nt, bool) and _raw_nt > 0 else None
+                        self.budget_tracker.add_step_tokens(int(dc_token_count), prompt_tokens=_live_nt)
+                except Exception:
+                    pass
                 if step_thought:
                     self.process_queue.put({"status": "thought_log_update", "content": f"\n[{log_title} Thought]\n{step_thought}\n"})
 
@@ -8880,6 +9494,7 @@ class ChatbotApp:
                     return 5
 
                 def _otl_swap_to_subagent(sub_lvl: int, context_label: str = ""):
+                    self._otl_tool_recursion_depth = 0
                     sub_tier = lvl_to_tier_dc.get(sub_lvl, "high")
                     sub_name = subagent_names.get(sub_lvl, f"Level {sub_lvl}")
                     sub_path = self.model_paths.get(sub_tier, "") if hasattr(self, "model_paths") else ""
@@ -8888,16 +9503,17 @@ class ChatbotApp:
                     log_line = f"[SUBAGENT OTL] {context_label}: Engaging Lvl {sub_lvl} ({sub_name})"
                     print(log_line)
                     self.process_queue.put({"status": "log_update", "content": f"{log_line}\n"})
-                    self.process_queue.put({"status": "tool_log_update", "content": f"\n{log_line} [Model: {disp_model}]"})
+                    self.process_queue.put({"status": "subagent_log_update", "content": f"{log_line} [Model: {disp_model}]", "tag": "subagent_hdr"})
                     if model_swap_mode == "per_subagent_model" and sub_path and sub_path != getattr(self, "model_path", "") and hasattr(self, "model_swap_synchronous"):
-                        self.process_queue.put({"status": "tool_log_update", "content": f"\n[DEEP COOK OTL]: Offloading Lvl {orch_level} -> Loading Subagent Lvl {sub_lvl} ({sub_tier})..."})
+                        self.process_queue.put({"status": "subagent_log_update", "content": f"[DEEP COOK OTL]: Offloading Lvl {orch_level} -> Loading Subagent Lvl {sub_lvl} ({sub_tier})..."})
                         self.model_swap_synchronous(target_level=sub_lvl, target_tier=sub_tier)
 
                 def _otl_restore_orchestrator():
+                    self._otl_tool_recursion_depth = 0
                     self.process_queue.put({"status": "subagent_status", "active": False})
                     if getattr(self, "active_persona_level", orch_level) != orch_level or getattr(self, "current_model_tier", orch_tier) != orch_tier:
                         if hasattr(self, "model_swap_synchronous"):
-                            self.process_queue.put({"status": "tool_log_update", "content": f"\n[DEEP COOK OTL]: Offloading Subagent -> Restoring Orchestrator Lvl {orch_level} ({orch_tier}) for review..."})
+                            self.process_queue.put({"status": "subagent_log_update", "content": f"[DEEP COOK OTL]: Offloading Subagent -> Restoring Orchestrator Lvl {orch_level} ({orch_tier}) for review..."})
                             self.model_swap_synchronous(target_level=orch_level, target_tier=orch_tier)
 
                 cyc_sub_lvl = None
@@ -9273,6 +9889,16 @@ class ChatbotApp:
                 else:
                     hist.tag_config(tag, elide=True)
                     if b: b.config(text="[+] View Thinking Process")
+                ChatbotApp._sync_chat_layout(hist)
+                if not is_elided and b and b.winfo_exists():
+                    try:
+                        hist.see(b)
+                    except Exception:
+                        pass
+                try:
+                    self._check_user_scroll()
+                except Exception:
+                    pass
             
             btn_bg = THEME.get("button_bg_color", "#24201c")
             accent = THEME.get("electric_blue", "#00bfff")
@@ -9319,6 +9945,16 @@ class ChatbotApp:
                 else:
                     hist.tag_config(tag, elide=True)
                     if b: b.config(text="[+] View Agentic Actions")
+                ChatbotApp._sync_chat_layout(hist)
+                if not is_elided and b and b.winfo_exists():
+                    try:
+                        hist.see(b)
+                    except Exception:
+                        pass
+                try:
+                    self._check_user_scroll()
+                except Exception:
+                    pass
 
             btn_bg = THEME.get("button_bg_color", "#24201c")
             accent = THEME.get("electric_blue", "#00bfff")
@@ -9399,6 +10035,11 @@ class ChatbotApp:
             top_idx = hist.index("@0,0")
             if isinstance(top_idx, str) and re.match(r"^\d+\.\d+$", top_idx):
                 saved_top = top_idx
+                try:
+                    hist.mark_set("_chat_scroll_anchor", top_idx)
+                    hist.mark_gravity("_chat_scroll_anchor", tk.LEFT)
+                except Exception:
+                    pass
         except Exception:
             saved_top = None
         return (True, saved_y0, saved_top)
@@ -9409,6 +10050,12 @@ class ChatbotApp:
             return
         try:
             if should_lock:
+                try:
+                    if "_chat_scroll_anchor" in hist.mark_names():
+                        hist.yview("_chat_scroll_anchor")
+                        return
+                except Exception:
+                    pass
                 if saved_top:
                     try:
                         hist.yview(saved_top)
@@ -9476,6 +10123,56 @@ class ChatbotApp:
                 pass
         return best
 
+    @staticmethod
+    def _sync_chat_layout(hist):
+        """Force Tk Text to recompute display-line geometry and scrollbar range immediately."""
+        if hist is None:
+            return
+        try:
+            hist.tk.call(hist._w, "sync")
+        except Exception:
+            pass
+        try:
+            hist.update_idletasks()
+        except Exception:
+            pass
+
+    @staticmethod
+    def _insert_proxy_body(hist, entry: Dict[str, Any], text: str, tags):
+        """Insert dropdown body text at end_mark using temporary RIGHT gravity, then restore LEFT gravity."""
+        if hist is None or not text:
+            return
+        end_mk = entry["end_mark"]
+        try:
+            hist.mark_gravity(end_mk, tk.RIGHT)
+            hist.insert(end_mk, text, tags)
+        finally:
+            try:
+                hist.mark_gravity(end_mk, tk.LEFT)
+            except Exception:
+                pass
+
+    @staticmethod
+    def _clear_proxy_body(hist, block_id: str, entry: Dict[str, Any]):
+        """Delete ONLY spans tagged with block_id so later chat history can never be swallowed."""
+        if hist is None:
+            return
+        try:
+            ranges = hist.tag_ranges(block_id)
+        except Exception:
+            ranges = ()
+        for i in range(len(ranges) - 2, -1, -2):
+            try:
+                hist.delete(ranges[i], ranges[i + 1])
+            except Exception:
+                pass
+        try:
+            start_idx = hist.index(entry["start_mark"])
+            hist.mark_set(entry["end_mark"], start_idx)
+            hist.mark_gravity(entry["end_mark"], tk.LEFT)
+        except Exception:
+            pass
+
     def _create_proxy_dropdown(
         self,
         block_id: str,
@@ -9535,7 +10232,7 @@ class ChatbotApp:
         hist.mark_set(start_mark, anchor_idx)
         hist.mark_gravity(start_mark, tk.LEFT)
         hist.mark_set(end_mark, anchor_idx)
-        hist.mark_gravity(end_mark, tk.RIGHT)
+        hist.mark_gravity(end_mark, tk.LEFT)
 
         if kind == "thought":
             hist.tag_config(body_tag, elide=not expanded, lmargin1=20, lmargin2=20)
@@ -9564,7 +10261,7 @@ class ChatbotApp:
             base_tag = "md_thought" if kind == "thought" else "ai"
             tags = tuple(t for t in (nested_cyc_tag, body_tag, block_id, base_tag) if t)
             disp = initial_text if initial_text.endswith("\n") else (initial_text + "\n")
-            hist.insert(end_mark, disp, tags)
+            ChatbotApp._insert_proxy_body(hist, entry, disp, tags)
 
         self._advance_chronological_end(tk.END + "-1c")
         hist.config(state='disabled')
@@ -9584,7 +10281,7 @@ class ChatbotApp:
             base_tag = "md_thought" if entry.get("kind") == "thought" else "ai"
             tags = tuple(t for t in (entry.get("nested_cyc_tag"), entry.get("body_tag"), block_id, base_tag) if t)
             hist.config(state='normal')
-            hist.insert(entry["end_mark"], chunk, tags)
+            ChatbotApp._insert_proxy_body(hist, entry, chunk, tags)
             self._advance_chronological_end(entry["end_mark"])
             hist.config(state='disabled')
 
@@ -9605,15 +10302,12 @@ class ChatbotApp:
             if hist is None:
                 return
             hist.config(state='normal')
-            try:
-                hist.delete(entry["start_mark"], entry["end_mark"])
-            except Exception:
-                pass
+            ChatbotApp._clear_proxy_body(hist, block_id, entry)
             if entry["text"]:
                 base_tag = "md_thought" if entry.get("kind") == "thought" else "ai"
                 tags = tuple(t for t in (entry.get("nested_cyc_tag"), entry.get("body_tag"), block_id, base_tag) if t)
                 disp = entry["text"] if entry["text"].endswith("\n") else (entry["text"] + "\n")
-                hist.insert(entry["end_mark"], disp, tags)
+                ChatbotApp._insert_proxy_body(hist, entry, disp, tags)
             self._advance_chronological_end(entry["end_mark"])
             hist.config(state='disabled')
 
@@ -9630,10 +10324,7 @@ class ChatbotApp:
         if collapse and entry.get("expanded") and hist is not None:
             entry["expanded"] = False
             hist.config(state='normal')
-            try:
-                hist.delete(entry["start_mark"], entry["end_mark"])
-            except Exception:
-                pass
+            ChatbotApp._clear_proxy_body(hist, block_id, entry)
             try:
                 hist.tag_config(block_id, elide=True)
                 hist.tag_config(entry["body_tag"], elide=True)
@@ -9645,7 +10336,7 @@ class ChatbotApp:
             btn.config(text=f"{'[-]' if entry.get('expanded') else '[+]'} {entry['title']}")
 
     def _toggle_proxy_dropdown(self, block_id: str):
-        """Lazily insert body text on expand and delete it from Tk.Text on collapse."""
+        """Lazily insert body text on expand and delete it from Tk.Text on collapse without scroll cliff."""
         store = getattr(self, "_dropdown_store", None) or {}
         entry = store.get(block_id)
         hist = getattr(self, "chat_history", None)
@@ -9653,12 +10344,40 @@ class ChatbotApp:
             return
         new_expanded = not bool(entry.get("expanded"))
         entry["expanded"] = new_expanded
+
+        was_at_bottom = False
+        try:
+            was_at_bottom = self._is_chat_at_bottom()
+        except Exception:
+            pass
+        btn = entry.get("btn")
+        btn_idx = None
+        try:
+            btn_idx = hist.index(btn) if btn is not None else hist.index(entry["start_mark"])
+        except Exception:
+            try:
+                btn_idx = hist.index(entry["start_mark"])
+            except Exception:
+                btn_idx = None
+        top_was_inside_body = False
+        has_top_anchor = False
+        try:
+            top_idx = hist.index("@0,0")
+            if isinstance(top_idx, str) and re.match(r"^\d+\.\d+$", top_idx):
+                hist.mark_set("_toggle_top_anchor", top_idx)
+                hist.mark_gravity("_toggle_top_anchor", tk.LEFT)
+                has_top_anchor = True
+                if not new_expanded:
+                    s_idx = hist.index(entry["start_mark"])
+                    e_idx = hist.index(entry["end_mark"])
+                    if hist.compare(top_idx, ">=", s_idx) and hist.compare(top_idx, "<=", e_idx):
+                        top_was_inside_body = True
+        except Exception:
+            pass
+
         hist.config(state='normal')
         if new_expanded:
-            try:
-                hist.delete(entry["start_mark"], entry["end_mark"])
-            except Exception:
-                pass
+            ChatbotApp._clear_proxy_body(hist, block_id, entry)
             try:
                 hist.tag_config(block_id, elide=False)
                 hist.tag_config(entry["body_tag"], elide=False)
@@ -9669,7 +10388,7 @@ class ChatbotApp:
                 base_tag = "md_thought" if entry.get("kind") == "thought" else "ai"
                 tags = tuple(t for t in (entry.get("nested_cyc_tag"), entry.get("body_tag"), block_id, base_tag) if t)
                 disp = txt if txt.endswith("\n") else (txt + "\n")
-                hist.insert(entry["end_mark"], disp, tags)
+                ChatbotApp._insert_proxy_body(hist, entry, disp, tags)
                 if (
                     entry.get("kind") == "thought"
                     and self.config.get("media_rendering", 2) > 0
@@ -9686,19 +10405,42 @@ class ChatbotApp:
                         pass
             ChatbotApp._advance_chronological_end(self, entry["end_mark"])
         else:
-            try:
-                hist.delete(entry["start_mark"], entry["end_mark"])
-            except Exception:
-                pass
+            ChatbotApp._clear_proxy_body(hist, block_id, entry)
             try:
                 hist.tag_config(block_id, elide=True)
                 hist.tag_config(entry["body_tag"], elide=True)
             except Exception:
                 pass
         hist.config(state='disabled')
-        btn = entry.get("btn")
         if btn and hasattr(btn, "winfo_exists") and btn.winfo_exists():
             btn.config(text=f"{'[-]' if new_expanded else '[+]'} {entry['title']}")
+
+        ChatbotApp._sync_chat_layout(hist)
+        try:
+            if not new_expanded:
+                if top_was_inside_body and btn_idx:
+                    hist.yview(btn_idx)
+                elif has_top_anchor and "_toggle_top_anchor" in hist.mark_names():
+                    hist.yview("_toggle_top_anchor")
+                elif btn_idx:
+                    hist.see(btn_idx)
+            else:
+                if was_at_bottom:
+                    hist.see(entry["end_mark"])
+                elif has_top_anchor and "_toggle_top_anchor" in hist.mark_names():
+                    hist.yview("_toggle_top_anchor")
+        except Exception:
+            pass
+        finally:
+            try:
+                if "_toggle_top_anchor" in hist.mark_names():
+                    hist.mark_unset("_toggle_top_anchor")
+            except Exception:
+                pass
+        try:
+            self._check_user_scroll()
+        except Exception:
+            pass
 
     def _handle_thought_close(self):
         """Seal the active thought proxy dropdown so later thoughts open a new chronological block."""
@@ -9720,7 +10462,7 @@ class ChatbotApp:
         if hist is None or not chunk: return
         
         clean_chunk = re.sub(
-            r'(?i)<think>|<thought>|\[DRAFT\]|<\|channel>thought|<channel\|thought>|<\|channel\|?>analysis|<\|channel\|?>thought|<\|channel\|?>final|<\|channel\|?>text|<\|channel\|?>assistant|<channel\s*\|?>|<\/think>|<\/thought>|<\/\|think\|>|<\|think\|>|<\|im_start\|?>thought|<\|im_end\|?>|\[\/DRAFT\]|<\|channel>text|<\|channel>assistant|<channel\|>|<\/channel\|>|<\|start\|>assistant\s+to=user(?:<\|message\|>)?|<\|start\|>assistant\s+to=self(?:<\|message\|>)?|to=self<\|message\|>|to=user<\|message\|>|<\|eom\|>|<\|eot\|>',
+            r'(?i)<think>|<thought>|\[DRAFT\]|<\|channel>thought|<channel\|thought>|<\|channel\|?>analysis|<\|channel\|?>thought|<\|channel\|?>final|<\|channel\|?>text|<\|channel\|?>assistant|<channel\s*\|?>|<\/think>|<\/thought>|<\/\|think\|>|<\|think\|>|<\|im_start\|?>thought|<\|im_end\|?>|\[\/DRAFT\]|<\|channel>text|<\|channel>assistant|<channel\|>|<\/channel\|>|(?:<\|start\|>assistant\s+)?to=[^<|\r\n]{1,120}<\|message\|>|<\|start\|>assistant\s+to=[\w.-]+|<\|message\|>|<\|start\|>|<\|end\|>|<\|eom\|>|<\|eot\|>',
             '',
             chunk
         )
@@ -9792,6 +10534,43 @@ class ChatbotApp:
         if not content: return
         self.log_update_buffer += content
         self._flush_log_buffer()
+
+    def _ensure_nvme_spool(self):
+        if getattr(self, "_nvme_spool", None) is None:
+            from System.nvme_log_spool import NvmeLogSpool
+            self._nvme_spool = NvmeLogSpool(os.path.dirname(os.path.abspath(__file__)))
+        return self._nvme_spool
+
+    def _buffer_subagent_log(self, content: str, tag: str = "subagent_body", append_newline: bool = True):
+        if not content:
+            return
+        w = getattr(self, "subagent_log", None)
+        if w is not None and w.winfo_exists():
+            try:
+                w.config(state='normal')
+                text = (content if content.endswith("\n") else content + "\n") if append_newline else content
+                w.insert(tk.END, text, tag)
+                if int(float(w.index("end-1c"))) > 6000:
+                    spilled = w.get("1.0", "2000.0")
+                    w.delete("1.0", "2000.0")
+                    pages = self._ensure_nvme_spool().spill("subagent_log", spilled, tag="subagent_body")
+                    w.tag_configure("subagent_spool_link", foreground=THEME.get("electric_blue", "#00d4ff"), underline=True)
+                    def _on_spool_click(_e=None, widget=w):
+                        try:
+                            loaded = self._ensure_nvme_spool().load_latest("subagent_log", n=500)
+                            if loaded:
+                                widget.config(state='normal')
+                                widget.insert("2.0", "\n".join(loaded) + "\n", "subagent_body")
+                                widget.config(state='disabled')
+                        except Exception:
+                            pass
+                    w.tag_bind("subagent_spool_link", "<Button-1>", _on_spool_click)
+                    w.insert("1.0", f"[NVMe Spool: {pages} archived page(s) saved — click to load]\n", ("subagent_hdr", "subagent_spool_link"))
+                if w.yview()[1] >= 0.9:
+                    w.see(tk.END)
+                w.config(state='disabled')
+            except Exception:
+                pass
 
     def _buffer_tool_log(self, content):
         if not content: return
@@ -10106,9 +10885,10 @@ class ChatbotApp:
     def _flush_log_buffer(self, force=False):
         now = time.time()
         if self.log_update_buffer and (force or now - self.last_log_dispatch > 0.2 or len(self.log_update_buffer) > 1000):
-            # MISSION: Safety limit to prevent UI lock if buffer is massive
             if len(self.log_update_buffer) > 20000:
-                self.log_update_buffer = self.log_update_buffer[:10000] + "\n[LOG TRUNCATED FOR STABILITY]\n" + self.log_update_buffer[-5000:]
+                overflow = self.log_update_buffer[:-8000]
+                pages = self._ensure_nvme_spool().spill("thought_log", overflow, tag="stdout")
+                self.log_update_buffer = f"\n[NVMe Spool: saved overflow chunk #{pages}]\n" + self.log_update_buffer[-8000:]
             
             if self.thought_log and self.thought_log.winfo_exists():
                 try:
@@ -10919,6 +11699,110 @@ class ChatbotApp:
         return bool(re.search(r'\{%-?\s*if\b[^%]*\btools\b', tpl))
 
     @staticmethod
+    def _accumulate_delta_tool_calls(acc: Dict[int, Dict[str, Any]], tc_deltas: Any) -> None:
+        """Accumulate OpenAI-style streaming delta.tool_calls chunks by index."""
+        if not isinstance(tc_deltas, (list, tuple)):
+            return
+        for pos, item in enumerate(tc_deltas):
+            if not isinstance(item, dict):
+                continue
+            try:
+                idx = int(item.get("index", pos))
+            except (TypeError, ValueError):
+                idx = pos
+            entry = acc.setdefault(idx, {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+            if item.get("id"):
+                entry["id"] = str(item["id"])
+            fn = item.get("function")
+            if isinstance(fn, dict):
+                if fn.get("name"):
+                    entry["function"]["name"] += str(fn["name"])
+                arg_chunk = fn.get("arguments")
+                if arg_chunk is not None:
+                    if isinstance(arg_chunk, dict):
+                        cur = entry["function"]["arguments"]
+                        if isinstance(cur, dict):
+                            cur.update(arg_chunk)
+                        else:
+                            entry["function"]["arguments"] = dict(arg_chunk)
+                    else:
+                        cur = entry["function"]["arguments"]
+                        prefix = json.dumps(cur, ensure_ascii=False) if isinstance(cur, dict) else str(cur or "")
+                        entry["function"]["arguments"] = prefix + str(arg_chunk)
+
+    @staticmethod
+    def _finalize_structured_tool_calls(acc: Dict[int, Dict[str, Any]]) -> List[Tuple[str, Dict[str, Any]]]:
+        """Convert accumulated delta.tool_calls map into validated (name, args_dict) pairs."""
+        results: List[Tuple[str, Dict[str, Any]]] = []
+        for idx in sorted(acc.keys()):
+            fn = acc[idx].get("function") or {}
+            name = str(fn.get("name") or "").strip()
+            if not name:
+                continue
+            raw_args = fn.get("arguments")
+            if isinstance(raw_args, dict):
+                parsed_args = dict(raw_args)
+            elif isinstance(raw_args, str):
+                s = raw_args.strip()
+                if not s:
+                    parsed_args = {}
+                else:
+                    try:
+                        loaded = json.loads(s)
+                        parsed_args = loaded if isinstance(loaded, dict) else {}
+                    except Exception:
+                        parsed_args = {}
+            else:
+                parsed_args = {}
+            results.append((name, parsed_args))
+        return results
+
+    @staticmethod
+    def _build_native_tool_call_msg(
+        executed_records: List[Dict[str, Any]],
+        step_thought: str = "",
+        model_obj: Any = None,
+    ) -> Dict[str, Any]:
+        """Serialize assistant tool_calls history matching the active GGUF Jinja template's arguments expectation."""
+        meta = getattr(model_obj, "metadata", None) if model_obj is not None else None
+        tpl = str(meta.get("tokenizer.chat_template", "")) if isinstance(meta, dict) else ""
+        wants_json_str = ("arguments is string" in tpl and "arguments is mapping" not in tpl)
+        tool_calls_list = []
+        for r in executed_records:
+            raw_args = r["args"] if isinstance(r.get("args"), dict) else {}
+            serialized_args = json.dumps(raw_args, ensure_ascii=False) if wants_json_str else raw_args
+            tool_calls_list.append({
+                "id": r["call_id"],
+                "type": "function",
+                "function": {"name": r["call_name"], "arguments": serialized_args},
+            })
+        msg: Dict[str, Any] = {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": tool_calls_list,
+        }
+        if step_thought:
+            msg["reasoning_content"] = step_thought
+        return msg
+
+    @staticmethod
+    def _restore_orchestrator_after_batch(self_app, batch_level, batch_tier):
+        """Re-anchor orchestrator after a deferred subagent batch even when model tier matches."""
+        if getattr(self_app, "current_model_tier", None) != batch_tier and hasattr(self_app, "model_swap_synchronous"):
+            self_app.model_swap_synchronous(target_level=batch_level, target_tier=batch_tier)
+        if getattr(self_app, "active_persona_level", None) != batch_level:
+            self_app.active_persona_level = batch_level
+
+    @staticmethod
+    def _get_tool_calling_mode(model_obj: Any, model_path: str = "") -> str:
+        """Return single source-of-truth tool calling mode: 'native_jinja', 'gemma_manual', or 'ptc_fallback'."""
+        if ChatbotApp._supports_native_tool_declarations(model_obj):
+            return "native_jinja"
+        if "gemma" in str(model_path or "").lower():
+            return "gemma_manual"
+        return "ptc_fallback"
+
+    @staticmethod
     def _supports_native_tool_messages(model_obj: Any) -> bool:
         """Returns True when active GGUF model has a native Jinja chat_template supporting tool_calls + role:tool."""
         if model_obj is None or getattr(model_obj, "chat_handler", None) is not None:
@@ -10928,6 +11812,10 @@ class ChatbotApp:
             return False
         tpl = meta.get("tokenizer.chat_template", "")
         if not isinstance(tpl, str) or "tool_calls" not in tpl:
+            return False
+        chat_fmt = getattr(model_obj, "chat_format", None)
+        handlers = getattr(model_obj, "_chat_handlers", None)
+        if chat_fmt is not None and isinstance(handlers, dict) and chat_fmt not in handlers:
             return False
         return any(k in tpl for k in ("tool_response", "role == 'tool'", 'role == "tool"', "!= 'tool'", '!= "tool"'))
 
@@ -11063,6 +11951,33 @@ class ChatbotApp:
             pre = re.sub(r'(?i)^(?:\s*<\|channel>thought|\s*(?:<\|message_model\|>)?<\|content_thinking\|>|\s*<(?:think|thought)>|\s*thought\b)\s*', '', raw_text[:closer_m[-1].start()]).strip()
             post = raw_text[idx:].strip()
             return pre, post
+        # Harmony / ATEM thought channels
+        if raw_text.lstrip().lower().startswith(("<|message|>", "to=self", "<|start|>assistant to=self")) or re.search(
+            r'(?i)(?:<\|start\|>assistant\s+)?to=self(?:<\|message\|>)?', raw_text
+        ):
+            h_headers = list(re.finditer(
+                r'(?i)(?:<\|start\|>assistant\s+)?to=(?!self\b)[^<|\r\n]{1,120}<\|message\|>|<\|start\|>assistant\s+to=(?!self\b)[\w.-]+',
+                raw_text,
+            ))
+            cut_pos = -1
+            for hm in h_headers:
+                if not re.search(r'(?i)\bto=self\b', raw_text[hm.end():]):
+                    cut_pos = hm.end()
+                    break
+            if cut_pos != -1:
+                pre = re.sub(
+                    r'(?i)^(?:\s*(?:<\|start\|>assistant\s+to=self(?:<\|message\|>)?|to=self<\|message\|>|<\|message\|>))+|<\|eom\|>',
+                    '',
+                    raw_text[:hm.start()],
+                ).strip()
+                post = raw_text[cut_pos:].strip()
+                return pre, post
+            pre_only = re.sub(
+                r'(?i)^(?:\s*(?:<\|start\|>assistant\s+to=self(?:<\|message\|>)?|to=self<\|message\|>|<\|message\|>))+|<\|eom\|>',
+                '',
+                raw_text,
+            ).strip()
+            return pre_only, ""
         return "", raw_text.strip()
 
     _looks_like_tool_hesitation = _is_tool_hesitation
@@ -11086,23 +12001,77 @@ class ChatbotApp:
         nested_cyc_tag=None,
         hesitation_retries=0,
         cache_hit_streak=0,
+        structured_tool_calls=None,
     ):
         """
-        Parses tool calls from model output (supporting Programmatic Tool Calling Python syntax,
-        aliases, XML, JSON, and Gemma-4 native tags), executes multi-call batches & multi-hop chains,
-        recovers from mid-chain hesitation, emits per-call UI dropdown events, and generates follow-up output.
-        Configurable recursion limit (default 100, virtually unlimited).
+        Iterative tool-execution loop (supporting PTC Python, aliases, XML, JSON, and Gemma-4 native tags),
+        with reset-on-delegation and an exact-tuple stall circuit breaker.
         """
+        if tool_cache is None:
+            tool_cache = {}
+        loop_state: Dict[str, Any] = {
+            "total_tool_steps": 0,
+            "last_call_sig": None,
+            "same_call_streak": 0,
+            "stall_nudged": False,
+        }
+        while True:
+            status, payload = ChatbotApp._run_tool_loop_step(
+                self,
+                full_resp,
+                prompt_str,
+                params,
+                depth=depth,
+                system_prompt_override=system_prompt_override,
+                tool_cache=tool_cache,
+                original_query=original_query,
+                collect_evidence=collect_evidence,
+                nested_cyc_tag=nested_cyc_tag,
+                hesitation_retries=hesitation_retries,
+                cache_hit_streak=cache_hit_streak,
+                structured_tool_calls=structured_tool_calls,
+                _loop_state=loop_state,
+            )
+            if status == "DONE":
+                return payload
+            (
+                full_resp,
+                prompt_str,
+                params,
+                depth,
+                hesitation_retries,
+                cache_hit_streak,
+                structured_tool_calls,
+            ) = payload
+
+    def _run_tool_loop_step(
+        self,
+        full_resp,
+        prompt_str,
+        params,
+        depth=0,
+        system_prompt_override=None,
+        tool_cache=None,
+        original_query=None,
+        collect_evidence=None,
+        nested_cyc_tag=None,
+        hesitation_retries=0,
+        cache_hit_streak=0,
+        structured_tool_calls=None,
+        _loop_state=None,
+    ):
+        if _loop_state is None:
+            _loop_state = {"total_tool_steps": 0, "last_call_sig": None, "same_call_streak": 0, "stall_nudged": False}
         if getattr(self, "stop_process", None) and self.stop_process.is_set() is True:
-            return full_resp
+            return "DONE", full_resp
         cfg = getattr(self, "config", {})
         if not isinstance(cfg, dict):
             cfg = {}
         if tool_cache is None:
             tool_cache = {}
-        max_tool_depth = int(cfg.get("max_tool_recursion_depth", 100))
+        max_tool_depth = int(cfg.get("max_tool_recursion_depth", 420000))
         if depth >= max_tool_depth:
-            return f"{full_resp}\n\n[SYSTEM]: Tool recursion safety bound ({max_tool_depth}) reached. Returning current output."
+            return "DONE", f"{full_resp}\n\n[SYSTEM]: Tool recursion safety bound ({max_tool_depth}) reached. Returning current output."
 
         if tool_cache is None:
             tool_cache = {}
@@ -11128,8 +12097,33 @@ class ChatbotApp:
             "exact_circuit_sandbox": ("expr",),
         }
 
+        allowed_tool_names: Optional[set] = None
+        if hasattr(self, "tool_registry") and callable(getattr(self.tool_registry, "get_definitions", None)):
+            try:
+                _orch_lvl_raw = getattr(self, "orchestrator_persona_level", None)
+                if isinstance(_orch_lvl_raw, int) and not isinstance(_orch_lvl_raw, bool) and _orch_lvl_raw > 0:
+                    _eff_lvl = _orch_lvl_raw
+                else:
+                    _act_lvl_raw = getattr(self, "active_persona_level", 3)
+                    _eff_lvl = int(_act_lvl_raw) if isinstance(_act_lvl_raw, (int, str)) and not isinstance(_act_lvl_raw, bool) else 3
+            except (TypeError, ValueError):
+                _eff_lvl = 3
+            try:
+                _defs = self.tool_registry.get_definitions(level=_eff_lvl, user_query=original_query)
+                if isinstance(_defs, list):
+                    allowed_tool_names = {
+                        str(d.get("function", {}).get("name", ""))
+                        for d in _defs
+                        if isinstance(d, dict) and d.get("function", {}).get("name")
+                    }
+            except Exception:
+                allowed_tool_names = None
+
         def _is_valid_call(c_name: Optional[str], c_args: Any) -> bool:
             if not c_name:
+                return False
+            if allowed_tool_names is not None and c_name not in allowed_tool_names:
+                print(f"[SECURITY] Blocking tool '{c_name}' not permitted at persona Lvl {_eff_lvl}.")
                 return False
             if c_name in req_arg_tools:
                 req_keys = req_arg_tools[c_name]
@@ -11143,8 +12137,14 @@ class ChatbotApp:
 
         valid_calls: List[Tuple[str, Dict[str, Any]]] = []
 
+        if structured_tool_calls:
+            for c_name, c_args in structured_tool_calls:
+                norm_name = GemmaToolRegistry.TOOL_ALIAS_MAP.get(str(c_name).lower(), str(c_name))
+                if _is_valid_call(norm_name, c_args):
+                    valid_calls.append((norm_name, dict(c_args) if isinstance(c_args, dict) else {}))
+
         # 0. Modular multi-format tool parser (supporting PTC, Nemotron, MiniCPM, Spark, Olmo, Mistral, JSON)
-        if hasattr(self, "tool_registry") and hasattr(self.tool_registry, "parse_tool_calls"):
+        if not valid_calls and hasattr(self, "tool_registry") and hasattr(self.tool_registry, "parse_tool_calls"):
             try:
                 parsed_tools = self.tool_registry.parse_tool_calls(parse_target)
                 if isinstance(parsed_tools, (list, tuple)):
@@ -11166,94 +12166,199 @@ class ChatbotApp:
                     continue
 
         if not valid_calls or (getattr(self, "stop_process", None) and self.stop_process.is_set() is True):
-            return full_resp
+            return "DONE", full_resp
 
         if step_thought and depth > 0:
+            _prev_st = getattr(self, "_last_step_thought_sig", "")
+            _cur_st = step_thought.strip()[:300]
+            if _cur_st != _prev_st:
+                self._last_step_thought_sig = _cur_st
+                try:
+                    self.process_queue.put({"status": "thought_log_update", "content": f"\n[Tool Chain Step {depth} Thought]\n{step_thought}\n"})
+                except Exception:
+                    pass
+        if getattr(self, "budget_tracker", None) is not None:
             try:
-                self.process_queue.put({"status": "thought_log_update", "content": f"\n[Tool Chain Step {depth} Thought]\n{step_thought}\n"})
+                _est_step = max(1, (len(str(full_resp or "")) + len(str(step_thought or ""))) // 4)
+                self.budget_tracker.add_step_tokens(_est_step, estimated=True)
             except Exception:
                 pass
 
         READ_ONLY_CACHEABLE = {"list_directory", "read_file", "read_file_range", "web_search", "get_system_stats"}
         executed_records: List[Dict[str, Any]] = []
 
+        # --- Budget: Session Cap enforcement (EnvM port, soft halt) ---
         try:
-            for idx, (call_name, args) in enumerate(valid_calls):
-                if getattr(self, "stop_process", None) and self.stop_process.is_set() is True:
-                    return full_resp
-
-                call_id = f"tc_{depth}_{idx}_{int(time.time() * 1000) % 1000000}"
-                self.process_queue.put({"status": "thinking_status", "content": f"Executing tool: {call_name}..."})
-                self.process_queue.put({"status": "tool_log_update", "content": f"\n[{time.strftime('%H:%M:%S')}] Executing: {call_name}\nArgs: {args}"})
+            from System.budget_limits import load_limits as _load_budget_limits
+            _sess_cap = int(_load_budget_limits(cfg).get("max_session_tokens", 5000000))
+            _tracker = getattr(self, "budget_tracker", None)
+            if _tracker is not None and _tracker.session_tokens >= _sess_cap:
                 self.process_queue.put({
-                    "status": "tool_call_start",
-                    "call_id": call_id,
-                    "call_name": call_name,
-                    "args": args,
-                    "nested_cyc_tag": nested_cyc_tag,
+                    "status": "log_update",
+                    "content": (
+                        f"\n[BUDGET] Session token cap reached "
+                        f"({_tracker.session_tokens:,} >= {_sess_cap:,}). "
+                        f"Tool loop halted; synthesizing from gathered context. "
+                        f"Raise 'Session Cap' in Settings > Agents & Deep Cook to continue tokenmaxxing.\n"
+                    ),
                 })
+                return "DONE", full_resp
+        except Exception:
+            pass
 
-                cache_key = (call_name, json.dumps(args, sort_keys=True, default=str))
-                cached = False
-                if tool_cache is not None and call_name in READ_ONLY_CACHEABLE and cache_key in tool_cache:
-                    cached = True
-                    observation = (
-                        "[CACHED — ALREADY FETCHED EARLIER. Do NOT call this again with the same arguments; "
-                        "chain to unread files/next tools or synthesize the complete answer if all data is gathered.]\n"
-                        + tool_cache[cache_key]
-                    )
-                    ok = True
-                    dur_ms = 0.0
-                else:
-                    t_tool = time.time()
-                    try:
-                        observation = self.tool_registry.execute(call_name, args)
-                    except Exception as e:
-                        observation = f"Notice: Tool '{call_name}' execution encountered an issue ({str(e)}). Proceeding with baseline knowledge."
-                        self.process_queue.put({"status": "log_update", "content": f"\n[TOOL FALLBACK] {call_name}: {str(e)}\n"})
-                    dur_ms = (time.time() - t_tool) * 1000.0
+        try:
+            _sub_calls = sum(1 for c_name, _ in valid_calls if c_name == "delegate_subtask")
+            _defer_batch = _sub_calls >= 2 and cfg.get("delegation_model_mode", "lvl6_7_model") == "per_subagent_model"
+            _batch_orch_level = getattr(self, "active_persona_level", 6)
+            _batch_orch_tier = getattr(self, "current_model_tier", "transcendent")
+            if _defer_batch:
+                self._defer_subagent_orch_restore = True
+            try:
+                for idx, (call_name, args) in enumerate(valid_calls):
+                    if getattr(self, "stop_process", None) and self.stop_process.is_set() is True:
+                        return "DONE", full_resp
+                    if _defer_batch and call_name != "delegate_subtask":
+                        self._defer_subagent_orch_restore = False
+                        if getattr(self, "current_model_tier", None) != _batch_orch_tier and hasattr(self, "model_swap_synchronous"):
+                            self.model_swap_synchronous(target_level=_batch_orch_level, target_tier=_batch_orch_tier)
+
+                    call_id = f"tc_{depth}_{idx}_{int(time.time() * 1000) % 1000000}"
+                    self.process_queue.put({"status": "thinking_status", "content": f"Executing tool: {call_name}..."})
+                    self.process_queue.put({"status": "tool_log_update", "content": f"\n[{time.strftime('%H:%M:%S')}] Executing: {call_name}\nArgs: {args}"})
+                    self.process_queue.put({
+                        "status": "tool_call_start",
+                        "call_id": call_id,
+                        "call_name": call_name,
+                        "args": args,
+                        "nested_cyc_tag": nested_cyc_tag,
+                    })
+
+                    cache_key = (call_name, json.dumps(args, sort_keys=True, default=str))
+                    cached = False
+                    if tool_cache is not None and call_name in READ_ONLY_CACHEABLE and cache_key in tool_cache:
+                        cached = True
+                        observation = (
+                            "[CACHED — ALREADY FETCHED EARLIER. Do NOT call this again with the same arguments; "
+                            "chain to unread files/next tools or synthesize the complete answer if all data is gathered.]\n"
+                            + tool_cache[cache_key]
+                        )
+                        ok = True
+                        dur_ms = 0.0
+                    else:
+                        t_tool = time.time()
+                        try:
+                            observation = self.tool_registry.execute(call_name, args)
+                        except Exception as e:
+                            observation = f"Notice: Tool '{call_name}' execution encountered an issue ({str(e)}). Proceeding with baseline knowledge."
+                            self.process_queue.put({"status": "log_update", "content": f"\n[TOOL FALLBACK] {call_name}: {str(e)}\n"})
+                        dur_ms = (time.time() - t_tool) * 1000.0
+                        obs_str = str(observation)
+                        ok = not (obs_str.startswith("Notice:") or obs_str.startswith("[SECURITY RESTRICTION]") or obs_str.startswith("[USER DENIED]"))
+                        if tool_cache is not None and call_name in READ_ONLY_CACHEABLE and ok:
+                            tool_cache[cache_key] = obs_str
+                        if collect_evidence is not None:
+                            collect_evidence.append({
+                                "tool": call_name,
+                                "args": dict(args),
+                                "result": obs_str[:4000],
+                                "ok": ok,
+                            })
+
                     obs_str = str(observation)
-                    ok = not (obs_str.startswith("Notice:") or obs_str.startswith("[SECURITY RESTRICTION]") or obs_str.startswith("[USER DENIED]"))
-                    if tool_cache is not None and call_name in READ_ONLY_CACHEABLE and ok:
-                        tool_cache[cache_key] = obs_str
-                    if collect_evidence is not None:
-                        collect_evidence.append({
-                            "tool": call_name,
-                            "args": dict(args),
-                            "result": obs_str[:4000],
-                            "ok": ok,
-                        })
-
-                obs_str = str(observation)
-                self.process_queue.put({
-                    "status": "tool_call_done",
-                    "call_id": call_id,
-                    "call_name": call_name,
-                    "args": args,
-                    "result": obs_str,
-                    "ok": ok,
-                    "cached": cached,
-                    "duration_ms": round(dur_ms, 1),
-                })
-                self.process_queue.put({"status": "tool_log_update", "content": f"Result:\n{obs_str[:1200]}"})
-                executed_records.append({
-                    "call_id": call_id,
-                    "call_name": call_name,
-                    "args": args,
-                    "observation": obs_str,
-                    "ok": ok,
-                    "cached": cached,
-                })
+                    _reg_inner = getattr(getattr(self, "tool_registry", None), "registry", None)
+                    _is_known_tool = bool(
+                        _reg_inner is not None
+                        and hasattr(_reg_inner, "has")
+                        and isinstance(getattr(_reg_inner, "_handlers", None), dict)
+                        and _reg_inner.has(call_name)
+                    )
+                    unrecognized_tool = (
+                        (not cached)
+                        and (not ok)
+                        and (not _is_known_tool)
+                        and obs_str.startswith(f"Notice: Tool '{call_name}' is not recognized in the registry.")
+                    )
+                    self.process_queue.put({
+                        "status": "tool_call_done",
+                        "call_id": call_id,
+                        "call_name": call_name,
+                        "args": args,
+                        "result": obs_str,
+                        "ok": ok,
+                        "cached": cached,
+                        "duration_ms": round(dur_ms, 1),
+                    })
+                    self.process_queue.put({"status": "tool_log_update", "content": f"Result:\n{obs_str[:1200]}"})
+                    executed_records.append({
+                        "call_id": call_id,
+                        "call_name": call_name,
+                        "args": args,
+                        "observation": obs_str,
+                        "ok": ok,
+                        "cached": cached,
+                        "unrecognized_tool": unrecognized_tool,
+                    })
+                    # Optional DMN trace bucket: buffer SUCCESSFUL tool calls only
+                    # (exceptions/timeouts/Notice-restricted results never enter here).
+                    if ok:
+                        try:
+                            _trace_buf = getattr(self, "_dmn_turn_tool_records", None)
+                            if _trace_buf is None:
+                                _trace_buf = []
+                                self._dmn_turn_tool_records = _trace_buf
+                            _trace_buf.append({
+                                "kind": "tool_call",
+                                "tool": call_name,
+                                "args": args if isinstance(args, dict) else {},
+                                "result_preview": obs_str[:2000],
+                                "ok": True,
+                                "cached": bool(cached),
+                                "source": "main_agent_loop",
+                            })
+                        except Exception:
+                            pass
+            finally:
+                if _defer_batch:
+                    self._defer_subagent_orch_restore = False
+                    if getattr(self, "current_model_tier", None) != _batch_orch_tier and hasattr(self, "model_swap_synchronous"):
+                        self.model_swap_synchronous(target_level=_batch_orch_level, target_tier=_batch_orch_tier)
 
             clean_resp = parse_target
 
             if (
                 executed_records
-                and all("is not recognized in the registry" in r["observation"] for r in executed_records)
+                and all(r.get("unrecognized_tool", False) for r in executed_records)
                 and len(clean_resp.strip()) > 50
             ):
                 print("[TOOL] Unrecognized tool notice received and substantial output exists; preserving original output.")
-                return full_resp
+                return "DONE", full_resp
+
+            _loop_state["total_tool_steps"] = int(_loop_state.get("total_tool_steps", 0)) + len(executed_records)
+            _delegated_ok = any(r.get("call_name") == "delegate_subtask" and r.get("ok") for r in executed_records)
+            _next_depth = 0 if _delegated_ok else (depth + 1)
+
+            _stall_nudge_msg = ""
+            import hashlib as _hashlib
+            for _rec in executed_records:
+                try:
+                    _args_bytes = json.dumps(_rec.get("args") or {}, sort_keys=True, default=str).encode("utf-8", errors="replace")
+                except Exception:
+                    _args_bytes = repr(_rec.get("args")).encode("utf-8", errors="replace")
+                _sig = (_rec.get("call_name", ""), _hashlib.sha256(_args_bytes).hexdigest()[:12], bool(_rec.get("ok")))
+                if _sig == _loop_state.get("last_call_sig"):
+                    _loop_state["same_call_streak"] = int(_loop_state.get("same_call_streak", 0)) + 1
+                else:
+                    _loop_state["last_call_sig"] = _sig
+                    _loop_state["same_call_streak"] = 1
+                    _loop_state["stall_nudged"] = False
+            if int(_loop_state.get("same_call_streak", 0)) >= 5:
+                return "DONE", f"{full_resp}\n\n[STALL BREAKER]: Identical tool call repeated 5x; halting tool loop and returning current output."
+            if int(_loop_state.get("same_call_streak", 0)) >= 3 and not _loop_state.get("stall_nudged"):
+                _loop_state["stall_nudged"] = True
+                _stall_nudge_msg = (
+                    "\n[STALL BREAKER] Identical tool call repeated 3x; "
+                    "change arguments, inspect a different path, or synthesize final answer."
+                )
 
             max_obs_chars = max(12000, int((getattr(self, "config", {}) or {}).get("tool_output_token_cap", 3072) or 3072) * 4)
             from System.autonomy_core import truncate_tool_output as _truncate_obs
@@ -11283,8 +12388,8 @@ class ChatbotApp:
                     _cs_demux = _ChatStreamDemux(self.process_queue, start_in_thought=_cs_think)
                     _cs_out = self._run_blocking_inference(_stop_p, _stop_params, stream_callback=_cs_demux.feed)
                     _cs_demux.finish()
-                    return _cs_out or _res_str
-                return self._run_blocking_inference(_stop_p, _stop_params) or _res_str
+                    return "DONE", (_cs_out or _res_str)
+                return "DONE", (self._run_blocking_inference(_stop_p, _stop_params) or _res_str)
             use_native_tool_msgs = ChatbotApp._supports_native_tool_messages(getattr(self, "model", None))
             use_native_tool_decls = ChatbotApp._supports_native_tool_declarations(getattr(self, "model", None))
             loop_params = dict(params or {})
@@ -11317,20 +12422,20 @@ class ChatbotApp:
                         {"role": "user", "content": f"{orig_hdr}{ctx_body}".strip()},
                     ]
 
-                assistant_tc_msg: Dict[str, Any] = {
-                    "role": "assistant",
-                    "content": "",
-                    "tool_calls": [
-                        {
-                            "id": r["call_id"],
-                            "type": "function",
-                            "function": {"name": r["call_name"], "arguments": r["args"]},
-                        }
-                        for r in executed_records
-                    ],
-                }
-                if step_thought:
-                    assistant_tc_msg["reasoning_content"] = step_thought
+                _inline_pre = re.sub(
+                    r'(?is)<(?:tool_call|function_calls?|tools|functions)[\s\S]*?(?:</(?:tool_call|function_calls?|tools|functions)>|$)'
+                    r'|\[TOOL_CALLS\][\s\S]*?(?=\n\n|$)'
+                    r'|<\|tool_call>[\s\S]*?(?:<tool_call\|>|$)'
+                    r'|<ctrl42>call:[\s\S]*?(?:</ctrl42>|<ctrl42>|$)',
+                    '',
+                    parse_target or "",
+                ).strip()
+                assistant_tc_msg = ChatbotApp._build_native_tool_call_msg(
+                    executed_records,
+                    step_thought=step_thought,
+                    model_obj=getattr(self, "model", None),
+                )
+                assistant_tc_msg["content"] = _inline_pre
 
                 tool_resp_msgs = [
                     {
@@ -11396,7 +12501,12 @@ class ChatbotApp:
                     ]
 
             if getattr(self, "stop_process", None) and self.stop_process.is_set() is True:
-                return full_resp
+                return "DONE", full_resp
+            if _stall_nudge_msg:
+                if isinstance(new_prompt, list):
+                    new_prompt = list(new_prompt) + [{"role": "user", "content": _stall_nudge_msg.strip()}]
+                elif isinstance(new_prompt, str):
+                    new_prompt = f"{new_prompt}{_stall_nudge_msg}"
             self.process_queue.put({"status": "thinking_status", "content": f"Chaining / evaluating tool results (step {depth + 1})..."})
 
             use_live_ui_stream = (not system_prompt_override and nested_cyc_tag is None)
@@ -11412,15 +12522,18 @@ class ChatbotApp:
                 except Exception:
                     ui_demux = None
 
+            infer_sig_params = inspect.signature(self._run_blocking_inference).parameters
+            next_structured_calls: List[Tuple[str, Dict[str, Any]]] = []
+            infer_kw: Dict[str, Any] = {}
+            if "out_tool_calls" in infer_sig_params:
+                infer_kw["out_tool_calls"] = next_structured_calls
             if ui_demux is not None:
-                new_text = self._run_blocking_inference(new_prompt, loop_params, stream_callback=ui_demux.feed)
+                new_text = self._run_blocking_inference(new_prompt, loop_params, stream_callback=ui_demux.feed, **infer_kw)
                 ui_demux.finish()
-                if ui_demux.streamed_visible and ChatbotApp._detect_any_tool_calls(self, new_text):
-                    self.process_queue.put({"status": "streaming_replace", "content": ""})
             else:
-                new_text = self._run_blocking_inference(new_prompt, loop_params)
+                new_text = self._run_blocking_inference(new_prompt, loop_params, **infer_kw)
 
-            if (not new_text or len(new_text.strip()) < 5) and not ChatbotApp._detect_any_tool_calls(self, new_text):
+            if not next_structured_calls and (not new_text or len(new_text.strip()) < 5) and not ChatbotApp._detect_any_tool_calls(self, new_text):
                 new_text = results_block if not use_native_tool_msgs else "\n\n".join(r["observation"] for r in executed_records)
 
             # Mid-chain Anti-Hesitation Gate: if model emitted no next tool call yet stalled/asked permission
@@ -11430,6 +12543,7 @@ class ChatbotApp:
             )
             if (
                 not has_hard_block
+                and not next_structured_calls
                 and hesitation_retries < int((getattr(self, "config", {}) or {}).get("max_tool_hesitation_nudges", 2) or 0)
                 and not ChatbotApp._detect_any_tool_calls(self, new_text)
             ):
@@ -11455,42 +12569,40 @@ class ChatbotApp:
                             ),
                         },
                     ]
-                    if use_live_ui_stream and "stream_callback" in inspect.signature(self._run_blocking_inference).parameters:
+                    hes_structured_calls: List[Tuple[str, Dict[str, Any]]] = []
+                    hes_kw: Dict[str, Any] = {"out_tool_calls": hes_structured_calls} if "out_tool_calls" in infer_sig_params else {}
+                    if use_live_ui_stream and "stream_callback" in infer_sig_params:
                         _hes_think = bool(
                             self._is_preopened_thought_model(getattr(self, "model", None), getattr(self, "model_path", ""))
                             and bool((loop_params.get("chat_template_kwargs") or {}).get("enable_thinking", True))
                         )
                         hes_demux = _ChatStreamDemux(self.process_queue, start_in_thought=_hes_think)
-                        recovered_text = self._run_blocking_inference(hesitation_prompt, loop_params, stream_callback=hes_demux.feed)
+                        recovered_text = self._run_blocking_inference(hesitation_prompt, loop_params, stream_callback=hes_demux.feed, **hes_kw)
                         hes_demux.finish()
-                        if hes_demux.streamed_visible and ChatbotApp._detect_any_tool_calls(self, recovered_text):
-                            self.process_queue.put({"status": "streaming_replace", "content": ""})
                     else:
-                        recovered_text = self._run_blocking_inference(hesitation_prompt, loop_params)
-                    if recovered_text and len(recovered_text.strip()) >= 5:
+                        recovered_text = self._run_blocking_inference(hesitation_prompt, loop_params, **hes_kw)
+                    if hes_structured_calls or (recovered_text and len(recovered_text.strip()) >= 5):
                         new_text = recovered_text
                         new_prompt = hesitation_prompt
                         hesitation_retries += 1
+                        if hes_structured_calls:
+                            next_structured_calls = hes_structured_calls
 
-            return self._run_tool_loop(
+            return "NEXT", (
                 new_text,
                 new_prompt,
                 loop_params,
-                depth=depth + 1,
-                system_prompt_override=system_prompt_override,
-                tool_cache=tool_cache,
-                original_query=original_query,
-                collect_evidence=collect_evidence,
-                nested_cyc_tag=nested_cyc_tag,
-                hesitation_retries=hesitation_retries,
-                cache_hit_streak=next_cache_streak,
+                _next_depth,
+                hesitation_retries,
+                next_cache_streak,
+                next_structured_calls or None,
             )
 
         except Exception as e:
             last_obs = executed_records[-1]["observation"] if executed_records else str(e)
             last_name = executed_records[-1]["call_name"] if executed_records else "tool"
             fallback_msg = f"I retrieved tool context for `{last_name}`, but encountered a formatting issue ({str(e)}). Here is the tool output:\n\n{last_obs}"
-            return fallback_msg
+            return "DONE", fallback_msg
       
     def _detect_repetition(self, text, mode=None):
         """
@@ -11605,7 +12717,7 @@ class ChatbotApp:
             r'<\/think>', r'<\/thought>', r'<\/\|think\|>', r'<channel\|>', r'<\/channel\|>',
             r'<\|channel>text', r'<\|channel>assistant', r'<\|channel\|>final',
             r'<\|channel\|>text', r'<\|channel\|>assistant',
-            r'<\|start\|>assistant\s+to=user(?:<\|message\|>)?', r'to=user<\|message\|>',
+            r'<\|start\|>assistant\s+to=(?:user|commentary|final)(?:<\|message\|>)?', r'(?:<\|start\|>assistant\s+)?to=(?!self\b)[^<|\r\n]{1,120}<\|message\|>',
             r'(?:<\|end_message\|>\s*)?(?:<\|message_model\|>)?<\|content_text\|>',
         )
         last_end = -1
@@ -11935,7 +13047,10 @@ class ChatbotApp:
         try:
             hist.config(state='normal')
             end_mk = f"{block_id}_end"
-            cmp_target = hist.index(end_mk) if end_mk in hist.mark_names() else hist.index(tk.END + "-1c")
+            if end_mk in hist.mark_names() and hist.compare(f"{end_mk} + 1c", "<=", "end-1c"):
+                cmp_target = hist.index(f"{end_mk} + 1c")
+            else:
+                cmp_target = hist.index(tk.END + "-1c")
             if "last_tool_call_end" not in hist.mark_names() or hist.compare(cmp_target, ">", "last_tool_call_end"):
                 hist.mark_set("last_tool_call_end", cmp_target)
                 hist.mark_gravity("last_tool_call_end", tk.LEFT)
@@ -12312,21 +13427,47 @@ class ChatbotApp:
             enabled_items = list(default_items)
 
         save_hooks = []
-        col_count = 0
+        compact_items = [i for i in enabled_items if i != "autonomy_research"]
+        has_dmn_panel = ("autonomy_research" in enabled_items)
+        cols_per_row = 4 if (len(compact_items) == 4 and not has_dmn_panel) else 3
+        row_frames = []
+        row_col_counts = []
 
-        def _make_col(title_line1, title_line2):
-            nonlocal col_count
-            if col_count > 0:
-                sep = tk.Frame(content_frame, width=1, bg=THEME["widget_bg_color"])
+        def _get_row_frame(row_idx):
+            while len(row_frames) <= row_idx:
+                if row_frames:
+                    tk.Frame(content_frame, height=1, bg=THEME["widget_bg_color"]).pack(fill=tk.X, pady=4)
+                rf = tk.Frame(content_frame, bg=THEME["bg_color"])
+                rf.pack(fill=tk.X)
+                row_frames.append(rf)
+                row_col_counts.append(0)
+            return row_frames[row_idx], row_idx
+
+        compact_idx = 0
+
+        def _make_col(title_line1, title_line2, full_row=False):
+            nonlocal compact_idx
+            if full_row:
+                rf, _ = _get_row_frame(len(row_frames))
+                col = tk.Frame(rf, bg=THEME["bg_color"])
+                col.pack(fill=tk.X, padx=2)
+                tk.Label(col, text=f"{title_line1} {title_line2}".strip(), font=self.fonts["ui_small"], bg=THEME["bg_color"], fg=THEME.get("electric_blue", "#00d4ff")).pack(anchor="center")
+                return col
+            r_i = compact_idx // cols_per_row
+            rf, _ = _get_row_frame(r_i)
+            c_in_row = row_col_counts[r_i]
+            if c_in_row > 0:
+                sep = tk.Frame(rf, width=1, bg=THEME["widget_bg_color"])
                 sep.pack(side=tk.LEFT, fill=tk.Y, padx=4)
-            col = tk.Frame(content_frame, bg=THEME["bg_color"])
-            col.pack(side=tk.LEFT, padx=(6 if col_count > 0 else 2, 6), fill=tk.Y)
+            col = tk.Frame(rf, bg=THEME["bg_color"])
+            col.pack(side=tk.LEFT, padx=(6 if c_in_row > 0 else 2, 6), fill=tk.Y)
             tk.Label(col, text=title_line1, font=self.fonts["ui_small"], bg=THEME["bg_color"], fg=THEME.get("electric_blue", "#00d4ff")).pack(anchor="center")
             tk.Label(col, text=title_line2, font=self.fonts["ui_small"], bg=THEME["bg_color"], fg=THEME.get("electric_blue", "#00d4ff")).pack(anchor="center")
-            col_count += 1
+            row_col_counts[r_i] = c_in_row + 1
+            compact_idx += 1
             return col
 
-        for item_id in enabled_items:
+        for item_id in compact_items + (["autonomy_research"] if has_dmn_panel else []):
             if item_id == "reasoning_strength":
                 col = _make_col("Reasoning", "Strength")
                 reasoning_opts = ["off", "low", "medium", "high", "xhigh"]
@@ -12346,6 +13487,7 @@ class ChatbotApp:
                 reason_menu = ttk.Combobox(col, textvariable=reason_var, values=reasoning_opts, state="readonly", width=9)
                 reason_menu.pack(anchor="center", pady=(4, 0))
                 reason_menu.bind("<<ComboboxSelected>>", lambda e, m=reason_menu, v=reason_var, fn=_on_reason_change: fn(m.get() or v.get()))
+                ToolTip(reason_menu, "Internal thinking effort (off to xhigh) for reasoning-capable models.", app=self)
 
                 def _save_reason(m=reason_menu, v=reason_var, opts=reasoning_opts):
                     vr = m.get() or v.get()
@@ -12372,6 +13514,7 @@ class ChatbotApp:
                 len_menu = ttk.Combobox(col, textvariable=len_var, values=length_opts, state="readonly", width=9)
                 len_menu.pack(anchor="center", pady=(4, 0))
                 len_menu.bind("<<ComboboxSelected>>", lambda e, m=len_menu, v=len_var, fn=_on_len_change: fn(m.get() or v.get()))
+                ToolTip(len_menu, "Target reply verbosity (natural, mini, short, medium, long, or matched).", app=self)
 
                 def _save_len(m=len_menu, v=len_var, opts=length_opts):
                     vl = m.get() or v.get()
@@ -12401,6 +13544,7 @@ class ChatbotApp:
                 kv_menu = ttk.Combobox(col, textvariable=kv_var, values=kv_opts, state="readonly", width=10)
                 kv_menu.pack(anchor="center", pady=(4, 0))
                 kv_menu.bind("<<ComboboxSelected>>", lambda e, m=kv_menu, v=kv_var, fn=_on_kv_change: fn(m.get() or v.get()))
+                ToolTip(kv_menu, "KV cache quantization format (applies on next model load/swap).", app=self)
 
                 def _save_kv(m=kv_menu, v=kv_var, opts=kv_opts):
                     vk = m.get() or v.get()
@@ -12434,6 +13578,7 @@ class ChatbotApp:
                 hr_menu = ttk.Combobox(col, textvariable=hr_var, values=[lbl for lbl, _ in hr_map], state="readonly", width=11)
                 hr_menu.pack(anchor="center", pady=(4, 0))
                 hr_menu.bind("<<ComboboxSelected>>", lambda e, m=hr_menu, v=hr_var, fn=_on_hr_change: fn(m.get() or v.get()))
+                ToolTip(hr_menu, "Context reserve ratio for reply generation (smaller divisor = larger output budget).", app=self)
 
                 def _save_hr(m=hr_menu, v=hr_var, mapping=lbl_to_val):
                     lbl = m.get() or v.get()
@@ -12460,6 +13605,7 @@ class ChatbotApp:
                 hm_menu = ttk.Combobox(col, textvariable=hm_var, values=hist_opts, state="readonly", width=9)
                 hm_menu.pack(anchor="center", pady=(4, 0))
                 hm_menu.bind("<<ComboboxSelected>>", lambda e, m=hm_menu, v=hm_var, fn=_on_hm_change: fn(m.get() or v.get()))
+                ToolTip(hm_menu, "Long-term memory retrieval method (TurboVec semantic, Keyword match, or Off).", app=self)
 
                 def _save_hm(m=hm_menu, v=hm_var, opts=hist_opts):
                     vh = m.get() or v.get()
@@ -12488,6 +13634,7 @@ class ChatbotApp:
                 mg_menu = ttk.Combobox(col, textvariable=mg_var, values=mg_opts, state="readonly", width=8)
                 mg_menu.pack(anchor="center", pady=(4, 0))
                 mg_menu.bind("<<ComboboxSelected>>", lambda e, m=mg_menu, v=mg_var, fn=_on_mg_change: fn(m.get() or v.get()))
+                ToolTip(mg_menu, "Toolbar media synthesis mode (off, image, gif, or video).", app=self)
 
                 def _save_mg(m=mg_menu, v=mg_var, opts=mg_opts):
                     vm = m.get() or v.get()
@@ -12498,7 +13645,7 @@ class ChatbotApp:
                 save_hooks.append(_save_mg)
 
             elif item_id == "autonomy_research":
-                col = _make_col("Autonomy &", "Research")
+                col = _make_col("DMN /", "Research", full_row=True)
                 try:
                     from System.autonomy_ui_wiring import build_quick_settings_autonomy_col
                     build_quick_settings_autonomy_col(
@@ -12514,6 +13661,12 @@ class ChatbotApp:
         try:
             bx = self.btn_sizes.winfo_rootx()
             by = self.btn_sizes.winfo_rooty() + self.btn_sizes.winfo_height() + 2
+            pw = popup.winfo_reqwidth()
+            ph = popup.winfo_reqheight()
+            sw = self.root.winfo_screenwidth()
+            sh = self.root.winfo_screenheight()
+            bx = max(8, min(bx, sw - pw - 8))
+            by = max(8, min(by, sh - ph - 8))
             popup.geometry(f"+{bx}+{by}")
         except Exception:
             pass
@@ -12598,18 +13751,110 @@ class ChatbotApp:
             if hasattr(self, 'btn_watch') and self.btn_watch and self.btn_watch.winfo_exists():
                 self.btn_watch.config(text="[🔥] Aggregating", bg="#4a0000")
             self._log_and_display("xMemory active: Decoupling semantic math nodes...")
-            threading.Thread(target=self._dmn_pondering_cycle, daemon=True).start()
+            self._start_dmn_pondering_thread()
+
+    def _start_dmn_pondering_thread(self):
+        """Start the DMN ponder loop at most once. A live thread resumes on its
+        own if xmemory_active is re-enabled before it exits its sleep, so a
+        second concurrent _run_blocking_inference on the same model never
+        happens. Returns True iff a new thread was started."""
+        try:
+            cur = getattr(self, "_dmn_thread", None)
+            if cur is not None and cur.is_alive():
+                return False
+            t = threading.Thread(target=self._dmn_pondering_cycle, daemon=True)
+            self._dmn_thread = t
+            t.start()
+            return True
+        except Exception as exc:
+            print(f"[DMN] Failed to start ponder thread: {exc}")
+            return False
+
+    def _run_dmn_closed_loop_tick(self):
+        """Runs one resumable, interruptible closed-loop DMN training step."""
+        import sys
+        from pathlib import Path
+        ts_dir = os.path.join(self.script_dir, "Training Station")
+        if ts_dir not in sys.path:
+            sys.path.insert(0, ts_dir)
+        from crucible.dmn_training_loop import DmnClosedLoopRunner
+
+        stop_ev = self.state.get("dmn_training_stop")
+        if not isinstance(stop_ev, threading.Event):
+            stop_ev = threading.Event()
+            self.state["dmn_training_stop"] = stop_ev
+        if stop_ev.is_set() or self.state.get("running"):
+            return
+
+        user_dir = self.get_active_user_dir() if hasattr(self, "get_active_user_dir") else self.dirs["System"]
+        raw_sources = str(self.config.get("dmn_study_sources", "S:/Wikiwiki"))
+        sources = [p.strip() for p in raw_sources.replace(";", ",").split(",") if p.strip()]
+        runner = DmnClosedLoopRunner(
+            state_path=Path(user_dir) / "dmn_training_state.json",
+            station_config_path=Path(ts_dir) / "station_config.json",
+            study_sources=sources,
+            merge_threshold=float(self.config.get("dmn_merge_threshold", 0.15)),
+            level_plans=self.config.get("dmn_level_plans", {}),
+            evacuate_vram_cb=lambda: ChatbotApp._evacuate_model_vram(
+                self, "[DMN-LOOP] Evacuating VRAM for QLoRA step...", sleep_sec=0.5
+            ),
+            log_cb=lambda m: self.process_queue.put({"status": "log_update", "content": f"\n{m}\n"}),
+            dry_run=False,
+        )
+        runner.run_one_step(
+            paused_level=getattr(self, "active_persona_level", 3),
+            stop_event=stop_ev,
+            base_model=getattr(self, "model_path", ""),
+        )
 
     def _dmn_pondering_cycle(self):
         """The Transcendent DMN: Background reflection on current project logic."""
-        last_simmer = 0
+        _prev_ts = (self.state.get("dmn_backbone") or {}).get("timestamp") if isinstance(self.state, dict) else None
+        last_simmer = float(_prev_ts) if isinstance(_prev_ts, (int, float)) and not isinstance(_prev_ts, bool) else 0.0
         while self.state.get("xmemory_active"):
+            raw_mode = str(self.config.get("dmn_mode", "dmn") or "dmn").strip().lower()
+            if raw_mode == "off" or not self.config.get("dmn_enabled", True):
+                self.state["xmemory_active"] = False
+                break
             # MISSION: Only simmer when idle to prevent GPU/thread collision
-            if not self.state["running"] and self.model:
+            if not self.state["running"] and (raw_mode == "closed_loop" or (raw_mode in ("dmn", "simmer", "classic") and bool(self.config.get("dmn_step_closed_loop", False)))):
                 try:
+                    self._run_dmn_closed_loop_tick()
+                except Exception as e:
+                    print(f"[DMN-LOOP ERROR] {e}")
+                time.sleep(60)
+                continue
+            if not self.state["running"] and raw_mode == "research":
+                try:
+                    from System.autonomy_ui_wiring import ensure_research_orchestrator
+                    orch = ensure_research_orchestrator(self)
+                    goal = str(getattr(self, "active_research_goal", "") or self.config.get("research_default_goal", "")).strip()
+                    if goal and not orch.is_running:
+                        sess_id = getattr(self, "active_research_session_id", f"res_{orch.preset}")
+                        orch.run_research_loop(
+                            session_id=sess_id,
+                            problem_title=goal[:120],
+                            initial_goal=goal,
+                            preset=orch.preset,
+                        )
+                except Exception as e:
+                    print(f"[DMN-RESEARCH ERROR] {e}")
+                time.sleep(60)
+                continue
+            if not self.state["running"] and self.model and raw_mode in ("dmn", "simmer", "classic"):
+                # Cooldown gate first: do not walk the tree / re-infer until due.
+                # last_simmer is the last ATTEMPT time (success or failure), so a
+                # persistently empty/stopped inference backs off instead of
+                # hammering the model every 60 s sleep.
+                if time.time() - last_simmer <= 300:
+                    time.sleep(60)
+                    continue
+                try:
+                    do_peek = bool(self.config.get("dmn_step_workspace_peek", True))
                     peek_parts = []
                     # 1. Semantic Node Extraction (Workspace Awareness)
                     nodes = []
+                    max_mtime = 0.0
                     for root, dirs, files in os.walk(self.script_dir):
                         # Filter out noise and protected user/secret paths
                         if any(x in root for x in [".git", "node_modules", "__pycache__", ".gemini", "tmp", ".venv", "Users"]):
@@ -12618,12 +13863,19 @@ class ChatbotApp:
                             if f in ("vault_state.json", "rlhf_logs.json", ".env"):
                                 continue
                             if f.endswith(('.py', '.json', '.md', '.agent.md')):
-                                rel_p = os.path.relpath(os.path.join(root, f), self.script_dir)
+                                full_p = os.path.join(root, f)
+                                rel_p = os.path.relpath(full_p, self.script_dir)
                                 nodes.append(rel_p)
+                                try:
+                                    mt = os.path.getmtime(full_p)
+                                    if mt > max_mtime:
+                                        max_mtime = mt
+                                except OSError:
+                                    pass
                                 # Semantic Peeking: Read architectural files for high-level insights
-                                if len(nodes) < 8 and os.path.getsize(os.path.join(root, f)) < 10000:
+                                if do_peek and len(nodes) < 8 and os.path.getsize(full_p) < 10000:
                                     try:
-                                        with open(os.path.join(root, f), 'r', encoding='utf-8') as sf:
+                                        with open(full_p, 'r', encoding='utf-8') as sf:
                                             peek = sf.read(600)
                                             peek_parts.append(f"[PEEK {f}]: {peek}")
                                     except Exception:
@@ -12649,8 +13901,13 @@ class ChatbotApp:
 
                     # 3. Simmer Phase: Active Background Reflection
                     now = time.time()
+                    simmer_fp = (len(nodes), round(max_mtime, 1), len(hist_ctx))
+                    if bool(self.config.get("dmn_skip_unchanged", True)) and getattr(self, "_last_dmn_simmer_fp", None) == simmer_fp:
+                        last_simmer = now
+                        time.sleep(60)
+                        continue
                     # Dynamic Simmer Cooldown: 5m if idle and xMemory active, else 10m
-                    cooldown = 300 if (TRI_ATTENTION_ENABLED and not self.state["running"]) else 600
+                    cooldown = 300  # outer guard already guarantees not running
                     if now - last_simmer > cooldown:
                         print(f"[DMN] Initiating Simmer cycle on {len(nodes)} semantic nodes.")
                         self.process_queue.put({"status": "log_update", "content": f"\n[DMN] Simmering on {len(nodes)} workspace nodes...\n"})
@@ -12669,22 +13926,56 @@ class ChatbotApp:
                             "Output ONLY the backbone summary. Be concise and profound."
                         )
                         
-                        # Use low-priority parameters for background inference
-                        params = {"max_tokens": 100, "temperature": 0.4, "top_p": 0.9}
+                        _dmn_step_cap = min(512, max(128, int(self.config.get("max_tokens_per_step", 4096) or 4096)))
+                        params = {"max_tokens": _dmn_step_cap, "temperature": 0.4, "top_p": 0.9}
                         summary = self._run_blocking_inference(simmer_prompt, params)
                         
-                        if summary and not self.state["running"]: # Final check before commit
+                        if summary and not self.state["running"] and self.state.get("xmemory_active") and not (getattr(self, "stop_process", None) and self.stop_process.is_set()): # Final check before commit
                             sanitized = self._sanitize_synthesis_output(summary) if hasattr(self, "_sanitize_synthesis_output") else summary
                             summary_clean = str(sanitized or "").strip().replace("\n", " ")
                             if summary_clean:
-                                self.state["dmn_backbone"]["last_simmer"] = summary_clean
-                                self.state["dmn_backbone"]["timestamp"] = time.time()
-                                self.state["dmn_backbone"]["node_count"] = len(nodes)
+                                self._last_dmn_simmer_fp = simmer_fp
+                                _bb = dict(self.state.get("dmn_backbone") or {})
+                                _bb.update({"last_simmer": summary_clean, "timestamp": time.time(), "node_count": len(nodes)})
+                                self.state["dmn_backbone"] = _bb
                                 self._save_dmn_backbone()
                                 if getattr(self, "semantic_vault", None) is not None:
                                     try:
                                         self.semantic_vault.store_insight(summary_clean, concept_family="dmn_simmer")
-                                        self.semantic_vault.simmer()
+                                        do_llm_distill = bool(self.config.get("dmn_step_llm_distill", True))
+                                        do_consolidate = bool(self.config.get("dmn_step_consolidate", True))
+                                        passes = max(1, min(4, int(self.config.get("dmn_consolidation_passes", 2) or 2))) if do_consolidate else 1
+                                        def _dmn_distill(u_in, resp, t_stream, tool_calls_json=None, reasoning_trace=None):
+                                            if self.state.get("running") or not self.model or self.stop_process.is_set():
+                                                return ""
+                                            extra = f"\nTools: {str(tool_calls_json)[:400]}" if tool_calls_json else ""
+                                            p_distill = (
+                                                "Distill ONE concise, durable technical/conceptual insight (<= 2 sentences) from this turn.\n"
+                                                f"User: {str(u_in)[:300]}\nResponse: {str(resp)[:400]}{extra}"
+                                            )
+                                            out_d = self._run_blocking_inference(p_distill, {"max_tokens": 160, "temperature": 0.3})
+                                            if hasattr(self, "_sanitize_synthesis_output"):
+                                                out_d = self._sanitize_synthesis_output(out_d)
+                                            return str(out_d or "").strip()
+                                        self.semantic_vault.simmer(
+                                            model_distill_func=_dmn_distill if do_llm_distill else None,
+                                            max_passes=passes,
+                                            consolidate_insights=do_consolidate,
+                                        )
+                                    except Exception:
+                                        pass
+                                if bool(self.config.get("dmn_step_dream_harvest", False)):
+                                    try:
+                                        import sys as _sys
+                                        from pathlib import Path as _Path
+                                        ts_dir = os.path.join(self.script_dir, "Training Station")
+                                        if ts_dir not in _sys.path:
+                                            _sys.path.insert(0, ts_dir)
+                                        from harvesters.dmn_dream_harvester import DmnDreamHarvester
+                                        user_dir = self.get_active_user_dir() if hasattr(self, "get_active_user_dir") else self.dirs["System"]
+                                        dream_out = _Path(user_dir) / "dmn_runs" / "dream_curriculum.jsonl"
+                                        dream_out.parent.mkdir(parents=True, exist_ok=True)
+                                        DmnDreamHarvester().export_dream_curriculum(str(dream_out))
                                     except Exception:
                                         pass
                                 if getattr(self, "active_persona_level", 3) == 7 and getattr(self, "affect_engine", None) is not None:
@@ -12696,6 +13987,13 @@ class ChatbotApp:
                                         pass
                                 self.process_queue.put({"status": "log_update", "content": f"[DMN] Backbone Optimized: {summary_clean}\n"})
                                 last_simmer = now
+                            else:
+                                # Sanitized-empty summary: back off a full cooldown.
+                                last_simmer = now
+                        else:
+                            # Inference returned nothing / was stopped / DMN toggled
+                            # off mid-inference: back off instead of retrying in 60 s.
+                            last_simmer = now
                         
                 except Exception as e:
                     print(f"[DMN ERROR] Cycle failure: {e}")
@@ -13109,6 +14407,7 @@ class ChatbotApp:
                 daemon=True
             ).start()
         self.update_persona_display()
+        self._refresh_prompt_profiles()
         self.set_avatar_state("pleased")
         self._log_and_display(f"Loaded {os.path.basename(self.model_path)}")
         if not self.pending_task:
@@ -13158,8 +14457,121 @@ class ChatbotApp:
         if not running:
             self._revert_status_label()
 
+    def _get_display_persona_level(self) -> int:
+        """Return active subagent level if one is running, else active_persona_level (display-only)."""
+        st = getattr(self, "state", None)
+        sub = st.get("active_subagent") if isinstance(st, dict) else None
+        if isinstance(sub, dict) and sub.get("level") not in (None, ""):
+            try:
+                slvl = int(sub["level"])
+                if 1 <= slvl <= 7:
+                    return slvl
+            except (TypeError, ValueError):
+                pass
+        try:
+            return int(getattr(self, "active_persona_level", 3) or 3)
+        except (TypeError, ValueError):
+            return 3
+
+    def _update_orch_corner_avatar(self, orch_lvl: Optional[int], display_lvl: Optional[int]) -> None:
+        """Render translucent Orchestrator corner avatar overlay in bottom-right of avatar box during subagent runs."""
+        rp = getattr(self, "right_panel", None)
+        if rp is None or not getattr(rp, "winfo_exists", lambda: False)():
+            return
+        item = getattr(self, "orch_corner_avatar_item", None)
+        if (
+            orch_lvl is None
+            or display_lvl is None
+            or int(orch_lvl) == int(display_lvl)
+            or not (isinstance(getattr(self, "state", None), dict) and self.state.get("active_subagent"))
+        ):
+            if item is not None:
+                try:
+                    rp.itemconfig(item, state="hidden")
+                except Exception:
+                    pass
+            return
+        try:
+            olvl = int(orch_lvl)
+            fname = "Cecilia_01.png" if olvl == 7 else PERSONA_IDLE_MAP.get(olvl, f"lvl{olvl}_serenity_idle.png")
+            if olvl == 6 and not os.path.exists(os.path.join(self.dirs.get("Media", ""), fname)):
+                fname = "transcendent_serenity.png"
+            media_dir = self.dirs.get("Media", "")
+            p = os.path.join(media_dir, fname)
+            if not os.path.exists(p) and os.path.isdir(media_dir):
+                _by_low = {f.lower(): f for f in os.listdir(media_dir)}
+                p = os.path.join(media_dir, _by_low.get(fname.lower(), fname))
+            if not os.path.exists(p):
+                return
+            tw, th = self._get_avatar_target_size()
+            cw = max(28, int(tw * 0.28))
+            ch = max(28, int(th * 0.28))
+            raw = Image.open(p).convert("RGBA")
+            fit_img = self._fit_image_aspect(raw, cw, ch).convert("RGBA")
+            alpha_band = fit_img.split()[3].point(lambda px: int(px * 0.82))
+            fit_img.putalpha(alpha_band)
+            self._orch_corner_tk_img = ImageTk.PhotoImage(fit_img)
+            w_pan, h_pan = rp.winfo_width(), rp.winfo_height()
+            bar_win = getattr(self, "budget_bar_window_item", None)
+            scale_ratio = max(getattr(self, "scale_factor", 1.0), getattr(self, "_window_scale_factor", 1.0), 1.0)
+            bar_h = max(24, int(24 * scale_ratio)) if bar_win is not None else 0
+            log_h = max(10, h_pan // 2 - 20 - (bar_h // 2 if bar_win is not None else 0))
+            av_y = (10 + log_h + 4 + bar_h + h_pan) / 2 if bar_win is not None else h_pan * 0.75
+            cx = (w_pan / 2) + (tw / 2) - (cw / 2) - 4
+            cy = av_y + (th / 2) - (ch / 2) - 4
+            if item is None:
+                self.orch_corner_avatar_item = rp.create_image(cx, cy, image=self._orch_corner_tk_img, anchor="center", state="normal")
+            else:
+                rp.coords(item, cx, cy)
+                rp.itemconfig(item, image=self._orch_corner_tk_img, state="normal")
+            rp.lift(self.orch_corner_avatar_item)
+        except Exception:
+            pass
+
+    def _refresh_subagent_persona_ui(self, display_lvl: int, orch_lvl: Optional[int] = None) -> None:
+        """Refresh borders, persona_name_button, avatar, and corner overlay for active subagent or restored orchestrator."""
+        try:
+            lvl = max(1, min(7, int(display_lvl)))
+        except (TypeError, ValueError):
+            lvl = 3
+        try:
+            from serenity_resources import apply_theme_to_global
+            apply_theme_to_global(
+                self.config.get("theme", "apex"),
+                self.config.get("texture_style", "default"),
+                self.config.get("dark_mode", False),
+                lvl,
+                (getattr(self, "model", None) is not None),
+                float(self.config.get("texture_intensity", 1.0)),
+                color_overrides=self.config.get("color_overrides", {}),
+            )
+        except Exception:
+            pass
+        if hasattr(self, "apply_current_theme"):
+            try:
+                self.apply_current_theme()
+            except Exception:
+                pass
+        if hasattr(self, "persona_name_button") and self.persona_name_button and getattr(self.persona_name_button, "winfo_exists", lambda: False)():
+            try:
+                name = PERSONA_DISPLAY_INFO.get(lvl, (f"Lvl {lvl}", ""))[0]
+                self.persona_name_button.config(text=name, fg=THERMO_COLORS.get(lvl, THEME.get("electric_blue", "#00bfff")))
+            except Exception:
+                pass
+        if hasattr(self, "set_avatar_state"):
+            try:
+                is_sub = bool(isinstance(getattr(self, "state", None), dict) and self.state.get("active_subagent"))
+                av_state = "thinking" if is_sub else PERSONA_IDLE_MAP.get(lvl, "listening")
+                self.set_avatar_state(av_state)
+            except Exception:
+                pass
+        self._update_orch_corner_avatar(orch_lvl, lvl)
+
     def _handle_subagent_status(self, msg):
-        """Updates the status banner when autonomous subagents are active/inactive."""
+        """Updates the status banner, borders, persona button, and avatar when subagents are active/inactive."""
+        orch_lvl = getattr(self, "orchestrator_persona_level", None)
+        if orch_lvl is None:
+            orch_lvl = getattr(self, "active_persona_level", 3)
         if msg.get("active"):
             lvl = msg.get("level", "")
             model_name = msg.get("model", "")
@@ -13193,29 +14605,74 @@ class ChatbotApp:
             self._update_status_label_text(banner, tooltip_text=tip)
             if hasattr(self, 'thinking_display') and self.thinking_display and self.thinking_display.winfo_exists():
                 self.thinking_display.update_status(banner)
+            try:
+                self._refresh_subagent_persona_ui(int(lvl), orch_lvl=orch_lvl)
+            except (TypeError, ValueError):
+                pass
         else:
             self.state.pop("active_subagent", None)
             self._revert_status_label()
+            self._refresh_subagent_persona_ui(int(orch_lvl or 3), orch_lvl=orch_lvl)
 
     def _handle_subagent_spawn(self, msg):
-        """Consume orchestration_manager 'subagent_spawn' lifecycle events.
-
-        These were previously dropped into the void: the dispatcher only had a
-        'subagent_status' entry, so spawn/stream/done never reached the UI.
-        """
+        """Consume orchestration_manager 'subagent_spawn' lifecycle events."""
         lvl = msg.get("level", "?")
         label = msg.get("label", f"Lvl {lvl}")
         sub_id = msg.get("subagent_id", "")
         if sub_id:
             self.state.setdefault("active_subagents", {})[sub_id] = {"level": lvl, "label": label}
+        try:
+            self._active_subagent_run_id = int(getattr(self, "_active_subagent_run_id", 0)) + 1
+        except Exception:
+            self._active_subagent_run_id = 1
+        run_id = int(self._active_subagent_run_id)
+        self._configure_subrun_tags(run_id)
+        self._buffer_subagent_log(f"[{time.strftime('%H:%M:%S')}] ▶ {label}", tag="subagent_hdr")
+        self._buffer_subagent_log("[▸ Reasoning]", tag=f"subrun_{run_id}_reason_hdr")
+        self._buffer_subagent_log("[▾ Response]", tag=f"subrun_{run_id}_resp_hdr")
         self._update_status_label_text(
             f"Spawning: {label}...",
             tooltip_text=f"Initializing Subagent {label}",
         )
 
+    def _configure_subrun_tags(self, run_id: int):
+        """Register per-run collapsible reasoning/response tags in the subagent log."""
+        w = getattr(self, "subagent_log", None)
+        if w is None or not getattr(w, "winfo_exists", lambda: False)():
+            return
+        try:
+            w.config(state='normal')
+            w.tag_config(f"subrun_{run_id}_reason", elide=True)
+            w.tag_config(f"subrun_{run_id}_resp", elide=False)
+            w.tag_config(f"subrun_{run_id}_reason_hdr", foreground="#7aa2c4", elide=False)
+            w.tag_config(f"subrun_{run_id}_resp_hdr", foreground="#7aa2c4", elide=False)
+            w.tag_bind(f"subrun_{run_id}_reason_hdr", "<Button-1>", lambda _e, rid=run_id, sec="reason": self._toggle_subrun_collapse(rid, sec))
+            w.tag_bind(f"subrun_{run_id}_resp_hdr", "<Button-1>", lambda _e, rid=run_id, sec="resp": self._toggle_subrun_collapse(rid, sec))
+            w.config(state='disabled')
+        except Exception:
+            pass
+
+    def _toggle_subrun_collapse(self, run_id: int, section: str):
+        """Toggle elide on a subrun's body section when its header is clicked."""
+        w = getattr(self, "subagent_log", None)
+        if w is None or not getattr(w, "winfo_exists", lambda: False)():
+            return
+        try:
+            raw = str(w.tag_cget(f"subrun_{run_id}_{section}", "elide") or "").strip()
+            cur = raw not in ("", "0")
+            w.config(state='normal')
+            w.tag_config(f"subrun_{run_id}_{section}", elide=not cur)
+            w.config(state='disabled')
+        except Exception:
+            pass
+
     def _handle_subagent_stream(self, msg):
-        """Stream subagent reasoning/output chunks into the thinking display."""
+        """Streams subagent reasoning/output to the thinking display and collapsible subagent log."""
         chunk = msg.get("chunk", "")
+        is_thought = bool(msg.get("is_thought", False))
+        run_tag = f"subrun_{getattr(self, '_active_subagent_run_id', 0)}_{'reason' if is_thought else 'resp'}"
+        if chunk:
+            self._buffer_subagent_log(chunk, tag=run_tag, append_newline=False)
         if self.thinking_display and self.thinking_display.winfo_exists():
             preview = chunk[:40].strip() if len(chunk) > 40 else chunk.strip()
             if preview:
@@ -13229,6 +14686,7 @@ class ChatbotApp:
         active = self.state.get("active_subagents")
         if isinstance(active, dict) and sub_id:
             active.pop(sub_id, None)
+        self._buffer_subagent_log(f"[{time.strftime('%H:%M:%S')}] ✔ Subagent Lvl {lvl} Finished ({dur:.1f}s)", tag="subagent_hdr")
         self._update_status_label_text(
             f"Subagent Lvl {lvl} Finished ({dur:.1f}s)",
             tooltip_text=f"Completed in {dur:.1f} seconds.",
@@ -13270,7 +14728,7 @@ class ChatbotApp:
         closers = [
             r'<\/think>', r'<\/thought>', r'<\/\|think\|>', r'<channel\|>', r'<\/channel\|>',
             r'<\|channel>text', r'<\|channel>assistant', r'<\|channel\|>final', r'<\|channel\|>text', r'<\|channel\|>assistant', r'\[\/DRAFT\]',
-            r'<\|start\|>assistant\s+to=user(?:<\|message\|>)?', r'to=user<\|message\|>',
+            r'<\|start\|>assistant\s+to=(?:user|commentary|final)(?:<\|message\|>)?', r'(?:<\|start\|>assistant\s+)?to=(?!self\b)[^<|\r\n]{1,120}<\|message\|>',
             r'<\|turn>model', r'<turn\|>'
         ]
         best_split = -1
@@ -13297,6 +14755,7 @@ class ChatbotApp:
         cleaned = re.sub(r'(?si)\[TOTAL RESOLUTION\]', '', cleaned)
         cleaned = re.sub(r'(?si)\[COMPLETE\]', '', cleaned)
         cleaned = re.sub(r'(?si)\[CYCLE\s*\d+[^\]]*\]', '', cleaned)
+        cleaned = re.sub(r'(?si)<(?:[a-zA-Z_][\w.-]*:)?function_calls?>[\s\S]*?(?:<\/(?:[a-zA-Z_][\w.-]*:)?function_calls?>|$)', '', cleaned)
         cleaned = re.sub(r'(?si)--- Cycle \d+ ---', '', cleaned)
 
         # 3. Strip residual structural / turn tokens
@@ -13306,9 +14765,9 @@ class ChatbotApp:
             r'<\|channel\|?>final', r'<\|channel\|?>text', r'<\|channel\|?>assistant',
             r'<\|im_start\|>', r'<\|im_end\|>', r'<\|endoftext\|>', r'<\|eom\|>', r'<\|eot\|>', r'<\|end_of_text\|>',
             r'<\|turn>system', r'<\|turn>user', r'<\|turn>model', r'<turn\|>',
-            r'<\|start\|>assistant to=user<\|message\|>', r'<\|start\|>assistant to=self<\|message\|>',
-            r'<\|start\|>assistant to=user', r'<\|start\|>assistant to=self',
-            r'to=self<\|message\|>', r'to=user<\|message\|>', r'to=self', r'to=user',
+            r'<\|start\|>assistant\s+to=[^<|\r\n]{1,120}(?:<\|message\|>)?',
+            r'to=[^<|\r\n]{1,120}<\|message\|>', r'<\|message\|>', r'<\|start\|>', r'<\|end\|>',
+            r'to=self', r'to=user', r'to=commentary',
             r'\[DIRECT STRIKE MODE\]:?', r'\[DIRECT STRIKE\]:?', r'\[TASK\]:?',
             r'Final Response:', r'Final Answer:'
         ]
@@ -13871,7 +15330,7 @@ class ChatbotApp:
                     pass
             self.state["was_halted"] = False
             if not error and user_msg and saved_answer:
-                final_answer_history = saved_answer.replace("<|file_separator|>", "").strip()
+                final_answer_history = re.sub(r"\n{3,}", "\n\n", saved_answer.replace("<|file_separator|>", "")).strip()
                 is_cecilia_turn = (getattr(self, "active_persona_level", 2) >= 7) or getattr(self, "is_cecilia_active", False)
                 ai_entry = {
                     "role": "assistant",
@@ -13881,9 +15340,9 @@ class ChatbotApp:
                 }
 
                 if think_log and isinstance(think_log, str) and think_log.strip():
-                    ai_entry["reasoning_content"] = str(think_log.strip())
+                    ai_entry["reasoning_content"] = re.sub(r"\n{3,}", "\n\n", str(think_log)).strip()
                 self.messages.extend([
-                    {"role": "user", "content": str(user_msg)}, 
+                    {"role": "user", "content": re.sub(r"\n{3,}", "\n\n", str(user_msg)).strip()}, 
                     ai_entry
                 ])
                 if self.config.get("ghost_mode", False):
@@ -13920,11 +15379,47 @@ class ChatbotApp:
                             )
                         })
 
+                    # Optional DMN bucket storage for successful tool calls & cleaned reasoning traces.
+                    # Gated behind config flags; default chat history stays unpolluted.
+                    _tool_calls_json_arg = None
+                    _reasoning_trace_arg = None
+                    try:
+                        _save_tools = bool(self.config.get("dmn_save_tool_traces", False))
+                        _save_reason = bool(self.config.get("dmn_save_reasoning_traces", False))
+                        if _save_tools or _save_reason:
+                            _recs = list(getattr(self, "_dmn_turn_tool_records", []) or [])
+                            try:
+                                from System.orchestration_manager import drain_dmn_trace_records
+                                _recs.extend(drain_dmn_trace_records())
+                            except Exception:
+                                pass
+                            _tool_recs = [r for r in _recs if r.get("kind", "tool_call") == "tool_call" and r.get("ok") is True]
+                            _sub_traces = [str(r.get("trace", "")).strip() for r in _recs if r.get("kind") == "reasoning" and r.get("ok") is True]
+                            if _save_tools and _tool_recs:
+                                _tool_calls_json_arg = json.dumps(_tool_recs[:64], ensure_ascii=False, default=str)
+                            if _save_reason:
+                                _own_trace = re.sub(r"\n{3,}", "\n\n", str(think_log or "")).strip()
+                                _all_traces = ([_own_trace] if _own_trace else []) + [t for t in _sub_traces if t]
+                                _reasoning_trace_arg = ("\n\n---\n\n".join(_all_traces)[:12000]) if _all_traces else None
+                    except Exception:
+                        _tool_calls_json_arg = None
+                        _reasoning_trace_arg = None
+                    else:
+                        # Flags off: drain-and-discard so buffered subagent traces
+                        # are never attributed to a later turn.
+                        if not (_save_tools or _save_reason):
+                            try:
+                                from System.orchestration_manager import drain_dmn_trace_records
+                                drain_dmn_trace_records()
+                            except Exception:
+                                pass
                     self.semantic_vault.ingest_interaction(
                         user_input=str(user_msg),
                         thought_stream=str(think_log or ""),
                         final_response=str(final_answer),
-                        affect_state=affect_dict
+                        affect_state=affect_dict,
+                        tool_calls_json=_tool_calls_json_arg,
+                        reasoning_trace=_reasoning_trace_arg
                     )
                     threading.Thread(target=self.semantic_vault.simmer, daemon=True).start()
         except Exception as e:
@@ -13949,6 +15444,7 @@ class ChatbotApp:
         self.state["current_dropdown_frame"] = None
         self.state["current_deep_cook_cyc_tag"] = None
         self.state["tool_calls_rendered"] = False
+        self._dmn_turn_tool_records = []
         self.state["thought_stream_lead_cleaned"] = False
         self.text_buffer = ""
         self.thought_stream_buffer = ""
@@ -14222,8 +15718,12 @@ class ChatbotApp:
     def update_persona_display(self, val=None):
         if self.depth_slider is None: return
         
-        lvl = int(val) if val is not None else self.active_persona_level
-        self.active_persona_level = lvl
+        if val is not None:
+            lvl = int(val)
+            self.active_persona_level = lvl
+            self.orchestrator_persona_level = lvl
+        else:
+            lvl = self.active_persona_level
         
         # --- Level 7 Dynamic Hiding: auto-collapse slider to 6 when moving to standard levels 1-6 (unless show_cecilia_slider is active) ---
         show_cecilia = bool(self.config.get("show_cecilia_slider", False)) if hasattr(self, 'config') and self.config else False
@@ -14553,13 +16053,29 @@ class ChatbotApp:
         except Exception as e:
             print(f"History save error: {e}", file=sys.stderr)
 
-    def _render_messages_to_active_chat(self, msg_list):
-        """Renders prompt and AI responses inline in the active chat view."""
+    def _render_messages_to_active_chat(self, msg_list, visible_limit=None):
+        """Renders recent prompt and AI responses inline in the active chat view (virtualized window)."""
         hist = self.chat_history
         if hist is None: return
+        full_list = list(msg_list or [])
+        self._active_full_msg_list = full_list
+        if visible_limit is None:
+            base_lim = max(20, min(200, int(self.config.get("ui_visible_turns", 30) or 30)))
+            vis_n = base_lim
+        else:
+            vis_n = max(20, int(visible_limit))
+        hidden_count = max(0, len(full_list) - vis_n)
+        render_slice = full_list[-vis_n:] if hidden_count > 0 else full_list
+
         hist.config(state='normal')
         hist.delete('1.0', tk.END)
-        for m in msg_list:
+        if hidden_count > 0:
+            hist.tag_configure("load_older_link", foreground=THEME.get("electric_blue", "#00d4ff"), underline=True)
+            def _load_older_cb(_e=None, next_lim=vis_n + 30):
+                self._render_messages_to_active_chat(self._active_full_msg_list, visible_limit=next_lim)
+            hist.tag_bind("load_older_link", "<Button-1>", _load_older_cb)
+            hist.insert(tk.END, f"⬆ Load older turns ({hidden_count} hidden)\n\n", ("system", "load_older_link"))
+        for m in render_slice:
             role = m.get('role', '')
             content = m.get('content', '')
             if isinstance(content, list):
@@ -14567,6 +16083,7 @@ class ChatbotApp:
                 content_str = " ".join(text_parts)
             else:
                 content_str = str(content)
+            content_str = re.sub(r"\n{3,}", "\n\n", content_str).strip()
             
             if role == 'user':
                 s_idx = hist.index(tk.END + "-1c")
@@ -14820,7 +16337,8 @@ class ChatbotApp:
         self._current_avatar_dim = (target_w // 20, target_h // 20)
         
         # --- MISSION: Force Cecilia for Level 7 ---
-        if self.active_persona_level == 7:
+        disp_lvl = self._get_display_persona_level() if hasattr(self, "_get_display_persona_level") else self.active_persona_level
+        if disp_lvl == 7:
             fname = "Cecilia_01.png"
             p = os.path.join(self.dirs["Media"], fname)
             if os.path.exists(p):
@@ -14875,7 +16393,8 @@ class ChatbotApp:
         
         fname = mapping.get(state)
         if not fname:
-            fname = f"lvl{self.active_persona_level}_serenity_idle.png"
+            disp_lvl = self._get_display_persona_level() if hasattr(self, "_get_display_persona_level") else self.active_persona_level
+            fname = f"lvl{disp_lvl}_serenity_idle.png"
         
         raw_img = self.avatar_pil_images.get(state)
         if raw_img is not None:
@@ -14909,9 +16428,23 @@ class ChatbotApp:
             self.state["dmn_active"] = True
             if not self.state.get("dmn_entry_time"):
                 self.state["dmn_entry_time"] = time.time()
+            stop_ev = self.state.get("dmn_training_stop")
+            if isinstance(stop_ev, threading.Event):
+                stop_ev.clear()
+            _raw_dm = str(self.config.get("dmn_mode", "dmn") or "dmn").strip().lower()
+            _cl_on = self.config.get("dmn_enabled", True) and (_raw_dm == "closed_loop" or (_raw_dm in ("dmn", "simmer", "classic") and bool(self.config.get("dmn_step_closed_loop", False))))
+            if _cl_on and not self.state.get("running"):
+                t = self.state.get("dmn_training_thread")
+                if t is None or not t.is_alive():
+                    t = threading.Thread(target=self._run_dmn_closed_loop_tick, daemon=True)
+                    self.state["dmn_training_thread"] = t
+                    t.start()
         else:
             self.state["dmn_active"] = False
             self.state["dmn_entry_time"] = None
+            stop_ev = self.state.get("dmn_training_stop")
+            if isinstance(stop_ev, threading.Event):
+                stop_ev.set()
 
         if state == "ecstatic":
             self.ecstatic_timer_id = self.root.after(4500, self._revert_ecstatic_avatar)
@@ -14926,7 +16459,21 @@ class ChatbotApp:
                 self.idle_timer_id = None
             timeout_sec = self._parse_dmn_timeout_sec()
             if timeout_sec > 0:
-                self.idle_timer_id = self.root.after(timeout_sec * 1000, lambda *args: self.set_avatar_state(f"dmn_lvl{self.active_persona_level}"))
+                def _on_dmn_idle_timeout():
+                    if self.state.get("xmemory_active"):
+                        self.set_avatar_state(f"dmn_lvl{self.active_persona_level}")
+                        return
+                    if self.config.get("dmn_enabled", True) and self.model and not self.state.get("running"):
+                        self.state["xmemory_active"] = True
+                        _started = self._start_dmn_pondering_thread()
+                        _cur = getattr(self, "_dmn_thread", None)
+                        if _started or (_cur is not None and _cur.is_alive()):
+                            self.set_avatar_state(f"dmn_lvl{self.active_persona_level}")
+                        else:
+                            self.state["xmemory_active"] = False
+                    # Else: model busy / DMN disabled -> leave idle avatar; the
+                    # next listening/idle transition re-arms the timer.
+                self.idle_timer_id = self.root.after(timeout_sec * 1000, _on_dmn_idle_timeout)
 
     def _revert_ecstatic_avatar(self):
         """Auto-reverts ecstatic avatar state to listening/idle after 4.5s."""
@@ -14937,17 +16484,24 @@ class ChatbotApp:
     def _parse_dmn_timeout_sec(self):
         if not self.config.get("dmn_enabled", True):
             return 0
+        if str(self.config.get("dmn_mode", "dmn") or "dmn").strip().lower() == "off":
+            return 0
         val = self.config.get("dmn_timeout", "05:00")
-        if str(val).strip().lower() in ("off", "0", "00:00", "none", "disabled", "false"):
+        if isinstance(val, bool):
             return 0
         if isinstance(val, (int, float)):
-            return max(1, int(val))
+            return int(val) if val > 0 else 0
+        s = str(val).strip().lower()
+        if s in ("off", "0", "00:00", "none", "disabled", "false", ""):
+            return 0
         try:
-            parts = str(val).strip().split(":")
-            if len(parts) == 2:
-                return max(1, int(parts[0]) * 60 + int(parts[1]))
-            return max(1, int(parts[0]))
-        except Exception:
+            parts = [int(p) for p in s.split(":")] if ":" in s else [int(float(s))]
+            if not parts or any(p < 0 for p in parts):
+                return 0
+            # mm:ss or hh:mm:ss; rightmost component is seconds, each step x60.
+            total = sum(p * (60 ** i) for i, p in enumerate(reversed(parts)))
+            return total if total > 0 else 0
+        except (ValueError, OverflowError):
             return 300
 
     def _set_persona_idle_state(self):
@@ -14962,21 +16516,42 @@ class ChatbotApp:
             if canvas_r is None or not canvas_r.winfo_exists(): return
             w, h = canvas_r.winfo_width(), canvas_r.winfo_height()
             if w > 1 and h > 1:
+                scale_ratio = max(
+                    getattr(self, "scale_factor", 1.0),
+                    getattr(self, "_window_scale_factor", 1.0),
+                    float(self.config.get("text_scale", 100) or 100) / 100.0,
+                )
+                bar_win = getattr(self, "budget_bar_window_item", None)
+                bar_h = max(24, int(24 * scale_ratio)) if bar_win is not None else 0
+                log_h = max(10, h // 2 - 20 - (bar_h // 2 if bar_win is not None else 0))
+
                 log_win = self.log_window_item
                 if log_win is not None:
-                    canvas_r.coords(log_win, w/2, h/4)
-                    canvas_r.itemconfigure(log_win, width=max(10, w - 20), height=max(10, h//2 - 20))
-                
+                    canvas_r.coords(log_win, w / 2, 10 + log_h / 2)
+                    canvas_r.itemconfigure(log_win, width=max(10, w - 20), height=log_h)
+
+                bar_y = 10 + log_h + 4
+                if bar_win is not None:
+                    canvas_r.coords(bar_win, w / 2, bar_y)
+                    canvas_r.itemconfigure(bar_win, width=max(10, w - 20))
+
+                av_y = (bar_y + bar_h + h) / 2 if bar_win is not None else h * 0.75
                 av_img = self.avatar_image_item
                 if av_img is not None:
-                    canvas_r.coords(av_img, w/2, h*0.75)
-                
+                    canvas_r.coords(av_img, w / 2, av_y)
+
                 av_txt = self.avatar_text_item
                 if av_txt is not None:
-                    canvas_r.coords(av_txt, w/2, h*0.75)
-                
+                    canvas_r.coords(av_txt, w / 2, av_y)
+
                 if av_img is not None: canvas_r.lift(av_img)
                 if av_txt is not None: canvas_r.lift(av_txt)
+                if bar_win is not None: canvas_r.lift(bar_win)
+                if getattr(self, "orch_corner_avatar_item", None) is not None and isinstance(getattr(self, "state", None), dict) and self.state.get("active_subagent"):
+                    self._update_orch_corner_avatar(
+                        getattr(self, "orchestrator_persona_level", None),
+                        self._get_display_persona_level(),
+                    )
 
                 # Dynamically resize avatar to fill available space upon panel/window resize
                 target_w, target_h = self._get_avatar_target_size()
@@ -15099,12 +16674,37 @@ class ChatbotApp:
             "max_subagent_access_tier": 2,
             "research_preset": "generic",
             "research_model_routing": "shared_active",
-            "max_tokens_per_step": 4096,
-            "max_tokens_per_cycle": 32000,
-            "max_session_tokens": 250000,
-            "tool_output_token_cap": 3072,
+            "max_tokens_per_step": 65536,
+            "max_tokens_per_cycle": 524288,
+            "max_session_tokens": 4292608,
+            "tool_output_token_cap": 4096,
+            "tool_output_guard": {
+                "enabled": True,
+                "max_chars_per_call": 12000,
+                "head_ratio": 0.6,
+                "tail_ratio": 0.4,
+                "spill_to_temp_file": True,
+                "per_tool_overrides": {
+                    "read_file": 24000,
+                    "read_file_range": 24000,
+                    "run_terminal_command": 12000,
+                    "list_directory": 10000,
+                },
+            },
             "compact_trigger_pct": 80,
+            "serenitydev_exposed": True,
+            "disabled_tools": [],
             "allow_cecilia_prompt_override": False,
+            "dmn_mode": "dmn",
+            "dmn_depth": "standard",
+            "dmn_step_workspace_peek": True,
+            "dmn_step_llm_distill": True,
+            "dmn_step_consolidate": True,
+            "dmn_consolidation_passes": 2,
+            "dmn_step_dream_harvest": False,
+            "dmn_step_closed_loop": False,
+            "dmn_skip_unchanged": True,
+            "true_autonomy_command_allowlist": [],
             "research_state_db": os.path.join(_serenity_ext_root(self.script_dir), "research_state.db"),
             "research_knowledge_db": os.path.join(_serenity_ext_root(self.script_dir), "research_knowledge_fts5.db"),
             "lean_project_dir": os.path.join(_serenity_ext_root(self.script_dir), "lean_formalizer"),
@@ -15112,6 +16712,11 @@ class ChatbotApp:
         for _k, _v in config_defaults.items():
             self.config.setdefault(_k, _v)
         self.config.setdefault("budget_recovery_mode", self.config["overfill_behavior_mode"])
+        try:
+            from System.autonomy_core import normalize_dmn_config
+            normalize_dmn_config(self.config)
+        except Exception:
+            pass
 
         try:
             offline_on = bool(self.config.get("offline_mode", False))
@@ -15155,14 +16760,18 @@ class ChatbotApp:
             ("deep_cook_formatting", "inline"),
             ("normal_generation_formatting", "inline"),
             ("delegation_enabled", True),
-            ("delegation_architecture", "tool_driven"),
+            ("delegation_routing", "orchestrator"),
             ("delegation_model_mode", "lvl6_7_model"),
-            ("subagent_selection_mode", "minimal"),
             ("cecilia_delegation_mode", "shadow_wizard"),
             ("color_overrides", {}),
             ("show_cecilia_slider", False),
-            ("delegation_chain_preset", "standard (L2 Search -> L3 Store -> L5 Reason -> L6/7 Approve)"),
-            ("delegation_handoff_target", "lvl3_compiler (Staging & Aggregation)"),
+            ("delegation_custom_workflow", "verify_adjust_implement"),
+            ("delegation_custom_workflows", {}),
+            ("endpoint_exposure", "addressed_lvl"),
+            ("wake_on_mail", True),
+            ("subagent_escalation_gate", "off"),
+            ("cecilia_escalation_gate", "one_way_mirror"),
+            ("max_session_escalations", 10),
             ("reasoning_strength", self.config.get("muse_reasoning_strength", "medium")),
             ("muse_reasoning_strength", self.config.get("reasoning_strength", "medium")),
             ("response_length", "natural"),
@@ -15170,6 +16779,38 @@ class ChatbotApp:
         ]:
             if _dk not in self.config:
                 self.config[_dk] = _dv
+
+        try:
+            from serenity_resources import resolve_delegation_routing_key
+            self.config["delegation_routing"] = resolve_delegation_routing_key(
+                self.config.get("delegation_routing", ""),
+                self.config.get("delegation_mode", ""),
+                self.config.get("delegation_architecture", ""),
+            )
+            if not isinstance(self.config.get("delegation_custom_workflows"), dict):
+                self.config["delegation_custom_workflows"] = {}
+            for _dead in (
+                "delegation_mode",
+                "delegation_chain_preset",
+                "subagent_selection_mode",
+                "delegation_architecture",
+                "delegation_handoff_target",
+            ):
+                self.config.pop(_dead, None)
+            # Part E migration: cecilia_p2p_mode -> cecilia_escalation_gate, subagent_escalation_gate 'open' -> 'on'
+            if "cecilia_p2p_mode" in self.config:
+                _legacy_cec = str(self.config.pop("cecilia_p2p_mode") or "").strip().lower()
+                _cec_map = {
+                    "off": "one_way_mirror",
+                    "quarantine_gate": "popup",
+                    "direct_throne": "open_gate",
+                }
+                if _legacy_cec in _cec_map and str(self.config.get("cecilia_escalation_gate", "")).strip().lower() in ("", "one_way_mirror"):
+                    self.config["cecilia_escalation_gate"] = _cec_map[_legacy_cec]
+            _sub_gate = str(self.config.get("subagent_escalation_gate", "off") or "off").strip().lower()
+            self.config["subagent_escalation_gate"] = "on" if _sub_gate == "open" else (_sub_gate if _sub_gate in ("off", "popup", "on") else "off")
+        except Exception as _mig_e:
+            print(f"[DELEGATION MIGRATION] Failed: {_mig_e}")
 
         if "theme" not in self.config:
             self.config["theme"] = "apex"
@@ -15229,7 +16870,7 @@ class ChatbotApp:
                         f.config(bg=bg if "container" in frame_attr or "control" in frame_attr or "frame" in frame_attr else widget_bg)
 
             # Persona Color Resolution for Prompt & Response Window Borders
-            lvl = getattr(self, 'active_persona_level', 3)
+            lvl = self._get_display_persona_level() if hasattr(self, "_get_display_persona_level") else getattr(self, 'active_persona_level', 3)
             from serenity_resources import THERMO_COLORS, PERSONA_SECONDARY_COLORS, desaturate_color
             lvl_color = THEME.get("_persona_color", THERMO_COLORS.get(lvl, accent_hl))
             sec_lvl_color = THEME.get("_persona_secondary_color", PERSONA_SECONDARY_COLORS.get(lvl, accent_sec))
@@ -15440,12 +17081,20 @@ class ChatbotApp:
                     if hasattr(self, 'switch_knob') and self.switch_knob:
                         self.log_switch_canvas.itemconfig(self.switch_knob, fill=accent)
                     active_view = self.state.get("log_view", "thought")
-                    icons = [(3, "thought"), (4, "tool"), (5, "error"), (6, "diag")]
-                    for item_id, view_key in icons:
-                        self.log_switch_canvas.itemconfig(item_id, fill=bg if active_view == view_key else accent)
+                    icon_map = getattr(self, "_log_switch_icon_ids", None) or {}
+                    if icon_map:
+                        for view_key, item_id in icon_map.items():
+                            self.log_switch_canvas.itemconfig(item_id, fill=bg if active_view == view_key else accent)
+                    else:
+                        icons = [(3, "thought"), (4, "tool"), (5, "error"), (6, "diag")]
+                        for item_id, view_key in icons:
+                            self.log_switch_canvas.itemconfig(item_id, fill=bg if active_view == view_key else accent)
                 except: pass
 
             # ScrolledText Logs & Tags
+            if hasattr(self, 'subagent_log') and self.subagent_log and self.subagent_log.winfo_exists():
+                self.subagent_log.config(bg=widget_bg, fg=log_fg, insertbackground=accent)
+                self.subagent_log.tag_config("subagent_hdr", foreground=accent)
             if hasattr(self, 'thought_log') and self.thought_log and self.thought_log.winfo_exists():
                 self.thought_log.config(bg=widget_bg, fg=thought_fg, insertbackground=accent)
                 self.thought_log.tag_config("stdout", foreground=thought_fg)
@@ -15474,8 +17123,14 @@ class ChatbotApp:
                 for lbl in self.stats_labels.values():
                     if lbl and lbl.winfo_exists():
                         lbl.config(bg=widget_bg, fg=accent)
+            if hasattr(self, 'budget_bar_frame') and self.budget_bar_frame and self.budget_bar_frame.winfo_exists():
+                self.budget_bar_frame.config(bg=widget_bg, highlightbackground=accent)
+            if hasattr(self, 'budget_bar_label') and self.budget_bar_label and self.budget_bar_label.winfo_exists():
+                self.budget_bar_label.config(bg=widget_bg, fg=fg)
+            if hasattr(self, 'budget_detail_label') and self.budget_detail_label and self.budget_detail_label.winfo_exists():
+                self.budget_detail_label.config(bg=widget_bg, fg=fg)
 
-            lvl = getattr(self, 'active_persona_level', 3)
+            lvl = self._get_display_persona_level() if hasattr(self, "_get_display_persona_level") else getattr(self, 'active_persona_level', 3)
             lvl_color = THERMO_COLORS.get(lvl, accent_hl)
 
             if hasattr(self, 'depth_slider') and self.depth_slider and self.depth_slider.winfo_exists():
@@ -15498,12 +17153,18 @@ class ChatbotApp:
             print(f"[THEME] Theme re-application warning: {e}")
 
     def _save_dmn_backbone(self):
-        user_dir = self.get_user_dir()
-        p = os.path.join(user_dir, "dmn_backbone.json")
         try:
-            with open(p, 'w', encoding='utf-8') as f:
-                json.dump(self.state["dmn_backbone"], f, indent=4)
-        except: pass
+            user_dir = self.get_user_dir()
+            p = os.path.join(user_dir, "dmn_backbone.json")
+            data = self.state.get("dmn_backbone") if isinstance(getattr(self, "state", None), dict) else None
+            if not isinstance(data, dict):
+                return
+            tmp = p + ".tmp"
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump(data, f, indent=4)
+            os.replace(tmp, p)
+        except (OSError, TypeError, ValueError) as exc:
+            print(f"[DMN] Failed to save backbone: {exc}")
 
     def save_config(self):
         data = dict(self.config)
@@ -15525,14 +17186,18 @@ class ChatbotApp:
             'deep_cook_formatting': self.config.get("deep_cook_formatting", "inline"),
             'normal_generation_formatting': self.config.get("normal_generation_formatting", "inline"),
             'delegation_enabled': bool(self.config.get("delegation_enabled", True)),
-            'delegation_architecture': self.config.get("delegation_architecture", "tool_driven"),
+            'delegation_routing': self.config.get("delegation_routing", "orchestrator"),
             'delegation_model_mode': self.config.get("delegation_model_mode", "lvl6_7_model"),
-            'subagent_selection_mode': self.config.get("subagent_selection_mode", "minimal"),
+            'delegation_custom_workflow': self.config.get("delegation_custom_workflow", "verify_adjust_implement"),
+            'delegation_custom_workflows': self.config.get("delegation_custom_workflows", {}),
+            'endpoint_exposure': self.config.get("endpoint_exposure", "addressed_lvl"),
+            'wake_on_mail': bool(self.config.get("wake_on_mail", True)),
+            'subagent_escalation_gate': self.config.get("subagent_escalation_gate", "off"),
+            'cecilia_escalation_gate': self.config.get("cecilia_escalation_gate", "one_way_mirror"),
+            'max_session_escalations': int(self.config.get("max_session_escalations", 10) or 10),
             'cecilia_delegation_mode': self.config.get("cecilia_delegation_mode", "shadow_wizard"),
             'color_overrides': dict(self.config.get("color_overrides", {})),
             'show_cecilia_slider': bool(self.config.get("show_cecilia_slider", False)),
-            'delegation_chain_preset': self.config.get("delegation_chain_preset", "standard (L2 Search -> L3 Store -> L5 Reason -> L6/7 Approve)"),
-            'delegation_handoff_target': self.config.get("delegation_handoff_target", "lvl3_compiler (Staging & Aggregation)"),
             'reasoning_strength': self.config.get("reasoning_strength", "medium"),
             'muse_reasoning_strength': self.config.get("muse_reasoning_strength", "medium"),
             'response_length': self.config.get("response_length", "natural"),
@@ -15553,6 +17218,19 @@ class ChatbotApp:
             'show_terminal_drawer': bool(self.config.get("show_terminal_drawer", True)),
             'dmn_enabled': bool(self.config.get("dmn_enabled", True)),
             'dmn_timeout': self.config.get("dmn_timeout", "05:00"),
+            'dmn_mode': str(self.config.get("dmn_mode", "dmn")),
+            'dmn_depth': str(self.config.get("dmn_depth", "standard")),
+            'dmn_step_workspace_peek': bool(self.config.get("dmn_step_workspace_peek", True)),
+            'dmn_step_llm_distill': bool(self.config.get("dmn_step_llm_distill", True)),
+            'dmn_step_consolidate': bool(self.config.get("dmn_step_consolidate", True)),
+            'dmn_consolidation_passes': int(self.config.get("dmn_consolidation_passes", 2) or 2),
+            'dmn_step_dream_harvest': bool(self.config.get("dmn_step_dream_harvest", False)),
+            'dmn_step_closed_loop': bool(self.config.get("dmn_step_closed_loop", False)),
+            'dmn_skip_unchanged': bool(self.config.get("dmn_skip_unchanged", True)),
+            'true_autonomy_command_allowlist': list(self.config.get("true_autonomy_command_allowlist") or []),
+            'dmn_merge_threshold': float(self.config.get("dmn_merge_threshold", 0.15)),
+            'dmn_study_sources': self.config.get("dmn_study_sources", "S:/Wikiwiki"),
+            'dmn_level_plans': self.config.get("dmn_level_plans", {}),
             'stt_device_index': self.config.get("stt_device_index", None),
             'stt_language': self.config.get("stt_language", "en-US"),
             'multimedia_handling': self.config.get("multimedia_handling", "auto"),
@@ -15779,7 +17457,7 @@ class ChatbotApp:
             
         return filtered_params
         
-    def _run_blocking_inference(self, prompt_or_msgs, params, stream_to_ui=False, stream_callback=None):
+    def _run_blocking_inference(self, prompt_or_msgs, params, stream_to_ui=False, stream_callback=None, out_tool_calls=None):
         """GIL-Safe background inference. Forces internal streaming to keep UI responsive."""
         if getattr(self, "stop_process", None) and self.stop_process.is_set() is True:
             return ""
@@ -15801,7 +17479,7 @@ class ChatbotApp:
                     prompt_or_msgs, safe_params, tier=self.current_model_tier, level=self.active_persona_level
                 )
                 for chunk in gen:
-                    if self.stop_process.is_set(): break
+                    if self.stop_process.is_set() is True or (getattr(self, "soft_halt_event", None) and self.soft_halt_event.is_set() is True): break
                     choice = chunk["choices"][0]
                     token = choice.get("text")
                     if token:
@@ -15820,10 +17498,20 @@ class ChatbotApp:
                     prompt_or_msgs, safe_params, tier=self.current_model_tier, level=self.active_persona_level
                 )
                 in_reasoning = False
+                structured_tc_acc: Dict[int, Dict[str, Any]] = {}
                 for chunk in gen:
-                    if self.stop_process.is_set(): break
+                    if self.stop_process.is_set() is True or (getattr(self, "soft_halt_event", None) and self.soft_halt_event.is_set() is True): break
                     choice = chunk["choices"][0]
                     delta = choice.get("delta") or {}
+                    tc_deltas = delta.get("tool_calls")
+                    if tc_deltas:
+                        if in_reasoning:
+                            in_reasoning = False
+                            full_text += "</think>"
+                            if callable(stream_callback):
+                                try: stream_callback("</think>")
+                                except Exception: pass
+                        ChatbotApp._accumulate_delta_tool_calls(structured_tc_acc, tc_deltas)
                     rc = delta.get("reasoning_content")
                     if rc:
                         if not in_reasoning:
@@ -15852,6 +17540,13 @@ class ChatbotApp:
                             except Exception: pass
                     if choice.get("finish_reason") == "length":
                         print("[INFERENCE] Warning: chat blocking inference hit max_tokens (finish_reason='length').")
+                structured_calls = ChatbotApp._finalize_structured_tool_calls(structured_tc_acc)
+                if structured_calls:
+                    if isinstance(out_tool_calls, list):
+                        out_tool_calls.extend(structured_calls)
+                    else:
+                        for tc_name, tc_args in structured_calls:
+                            full_text += f'\n<tool_call>\n{json.dumps({"name": tc_name, "arguments": tc_args}, ensure_ascii=False)}\n</tool_call>'
         except Exception as e:
             print(f"[APEX] Blocking Inference Failure: {e}")
         

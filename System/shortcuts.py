@@ -3,32 +3,34 @@ import subprocess
 import sys
 
 def create_shortcut(target_exe, target_args, icon_path, working_dir, shortcut_name):
-    """Creates a Windows Shortcut using VBScript, automatically resolving the Desktop path."""
-    vbs_path = os.path.join(os.environ["TEMP"], "create_lnk_pc.vbs")
-    
-    # We use SpecialFolders("Desktop") to handle OneDrive or redirected Desktop folders correctly.
-    vbs_content = f"""
-Set oWS = WScript.CreateObject("WScript.Shell")
-sDesktop = oWS.SpecialFolders("Desktop")
-sLinkFile = sDesktop & "\\{shortcut_name}.lnk"
-Set oLink = oWS.CreateShortcut(sLinkFile)
-oLink.TargetPath = "{target_exe}"
-oLink.Arguments = "{target_args.replace('"', '""')}"
-oLink.IconLocation = "{icon_path}"
-oLink.WorkingDirectory = "{working_dir}"
-oLink.Save
-"""
+    """Creates a Windows Shortcut safely via PowerShell WScript.Shell COM with env-passed parameters."""
+    ps_script = (
+        '$ws = New-Object -ComObject WScript.Shell; '
+        '$desk = $ws.SpecialFolders("Desktop"); '
+        '$lnk = $ws.CreateShortcut((Join-Path $desk ($env:SR_LNK_NAME + ".lnk"))); '
+        '$lnk.TargetPath = $env:SR_LNK_TARGET; '
+        '$lnk.Arguments = $env:SR_LNK_ARGS; '
+        '$lnk.IconLocation = $env:SR_LNK_ICON; '
+        '$lnk.WorkingDirectory = $env:SR_LNK_CWD; '
+        '$lnk.Save()'
+    )
+    env = dict(os.environ)
+    env["SR_LNK_NAME"] = str(shortcut_name or "SerenityPC").replace("\\", "_").replace("/", "_")
+    env["SR_LNK_TARGET"] = str(target_exe or "")
+    env["SR_LNK_ARGS"] = str(target_args or "")
+    env["SR_LNK_ICON"] = str(icon_path or "")
+    env["SR_LNK_CWD"] = str(working_dir or "")
     try:
-        with open(vbs_path, "w", encoding='utf-8') as f:
-            f.write(vbs_content)
-        
-        subprocess.call(["cscript.exe", "/nologo", vbs_path])
+        subprocess.run(
+            ["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+            env=env,
+            check=True,
+            capture_output=True,
+            timeout=15,
+        )
         print(f"  > [V] Desktop Shortcut Created: {shortcut_name}")
     except Exception as e:
         print(f"  > [!] Shortcut Failed: {e}")
-    finally:
-        if os.path.exists(vbs_path):
-            os.remove(vbs_path)
 
 def setup_shortcuts():
     print("\n--- Initializing SerenityPC Desktop Link ---")

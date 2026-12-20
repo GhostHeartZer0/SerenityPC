@@ -83,8 +83,21 @@ def test_llama_server_args_verified_flags():
     assert "-fit off" in joined
     assert "--context-shift" in joined
     assert "--slot-save-path" in joined
+    assert "--no-chat-input-special" in args
+    assert "--ui-agent" not in args
     assert "-lm" not in args
     assert "--ctx-shift" not in args
+    svc_args = get_long_horizon_llama_server_args(
+        "model.gguf",
+        chat_input_special=True,
+        service_sock="llama-svc.sock",
+        models_max=2,
+        models_memory_margin=2048,
+    )
+    assert "--chat-input-special" in svc_args
+    assert "--service-sock" in svc_args and "llama-svc.sock" in svc_args
+    assert "--models-max" in svc_args and "2" in svc_args
+    assert "--models-memory-margin" in svc_args and "2048" in svc_args
 
 
 def test_level_customizer_preserves_slider_and_cecilia_lock(tmp_path):

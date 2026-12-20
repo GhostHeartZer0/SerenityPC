@@ -110,6 +110,7 @@ RESEARCH_PRESETS: Dict[str, Dict[str, Any]] = {
         "goal_guidance": (
             "Propose ONE concrete, formally testable sub-lemma on known micro-frontiers "
             "(e.g., Time/Space Hierarchy, AC0 switching/parity, monotone circuit bounds, or Williams NEXP vs ACC0), "
+            "explicitly classify each sub-lemma as GF(2)-linear vs. affine before Lean generation, "
             "audit against complexity barriers, and formalize finite/structural components in Lean 4."
         ),
         "require_lean": True,
@@ -560,6 +561,9 @@ class ResearchStateLedger:
             f"{self.LEDGER_MARKER}:",
             f"- Syntax Rules: {SANDBOX_GRAMMAR_CONSTRAINT}",
             "- Sandbox Scope Gate: exact_circuit_sandbox is strictly a small-n (1 <= n <= 5) counterexample filter; transition to a concrete sorry-free lean4_verify theorem skeleton within 2 turns.",
+            "- GF(2) Classification: before generating any Lean block for a circuit/algebra claim, explicitly classify the claim as GF(2)-linear vs. affine and state the classification in the proposal/ledger.",
+            "- Compiler-First Gating: never emit 'Constraint Adherence Confirmed' (or any adherence/verification claim) without a PASSING lean4_verify exit code on a concrete finite model (e.g., Fin 2 -> Bool or Matrix).",
+            "- Falsification Rule: when a counterexample trace fails to hit v_target, revise the hypothesis (or prove an impossibility/invariance lemma) BEFORE attempting any complexity claim.",
             "- Cached exact_circuit_sandbox Expressions (do NOT re-run identically):",
         ]
         if sbx_rows:
@@ -680,6 +684,31 @@ class ResearchKnowledgeBase:
                     continue
         return hits[:limit]
 
+    _RELEVANCE_STOPWORDS = frozenset({
+        "the", "and", "for", "with", "from", "that", "this", "into", "over",
+        "under", "about", "which", "their", "then", "than", "are", "was",
+        "were", "has", "have", "does", "proof", "claim",
+    })
+
+    @classmethod
+    def _query_domain_tokens(cls, query: str) -> set:
+        toks = {t.lower() for t in re.findall(r"[A-Za-z0-9_]{3,}", str(query or ""))}
+        return toks - cls._RELEVANCE_STOPWORDS
+
+    @classmethod
+    def _filter_relevant_hits(cls, query: str, hits: List[Dict[str, str]]) -> List[Dict[str, str]]:
+        """LES 004: drop citations that share no domain token with the query
+        instead of stitching off-domain noise into the synthesis."""
+        q_tokens = cls._query_domain_tokens(query)
+        if not q_tokens:
+            return hits
+        kept = []
+        for h in hits:
+            blob = f"{h.get('title', '')} {h.get('citation', '')} {h.get('snippet', '')}".lower()
+            if any(t in blob for t in q_tokens):
+                kept.append(h)
+        return kept
+
     def fetch_arxiv(
         self,
         query: str,
@@ -705,8 +734,12 @@ class ResearchKnowledgeBase:
         except ImportError:
             ctx = ssl.create_default_context()
         with urllib.request.urlopen(req, timeout=timeout_sec, context=ctx) as resp:
-            xml_bytes = resp.read()
-        root = ET.fromstring(xml_bytes)
+            xml_bytes = resp.read(2 * 1024 * 1024)
+        try:
+            import defusedxml.ElementTree as _DefusedET  # type: ignore
+            root = _DefusedET.fromstring(xml_bytes)
+        except ImportError:
+            root = ET.fromstring(xml_bytes)
         ns = {"a": "http://www.w3.org/2005/Atom"}
         out: List[Dict[str, str]] = []
         for entry in root.findall("a:entry", ns):
@@ -762,7 +795,7 @@ class ResearchKnowledgeBase:
         categories: Optional[Sequence[str]] = None,
     ) -> str:
         sections: List[str] = []
-        local_hits = self.search_local(query, limit=max_results)
+        local_hits = self._filter_relevant_hits(query, self.search_local(query, limit=max_results))
         if local_hits:
             sections.append(
                 "[LOCAL FTS5 KNOWLEDGE BASE]:\n"
@@ -774,7 +807,9 @@ class ResearchKnowledgeBase:
             try:
                 from System.kiwix_search import search_kiwix_zims
                 from System.autonomy_core import EXTENDED_STORAGE_ROOT as _ext_root
-                zim_hits = search_kiwix_zims(query, zim_dir or os.path.join(_ext_root, "zim"), max_results=3)
+                zim_hits = self._filter_relevant_hits(
+                    query, search_kiwix_zims(query, zim_dir or os.path.join(_ext_root, "zim"), max_results=3)
+                )
                 if zim_hits:
                     sections.append(
                         "[KIWIX ZIM EXTRACTS]:\n"
@@ -811,10 +846,20 @@ class Lean4Verifier:
     FORBIDDEN_PATTERNS = (
         re.compile(r"\bsorry\b"),
         re.compile(r"\badmit\b"),
-        re.compile(r"^\s*axiom\b", re.MULTILINE),
+        re.compile(r"\baxiom\b"),
         re.compile(r"\bunsafe\b"),
         re.compile(r"\bimplemented_by\b"),
         re.compile(r"@\[\s*extern\b"),
+        re.compile(r"\bextern\b"),
+        re.compile(r"#eval\b"),
+        re.compile(r"\brun_cmd\b"),
+        re.compile(r"\brun_meta\b"),
+        re.compile(r"\belab(?:_rules)?\b"),
+        re.compile(r"\bmacro(?:_rules)?\b"),
+        re.compile(r"\bsyntax\b"),
+        re.compile(r"\b(?:builtin_)?initialize\b"),
+        re.compile(r"\binclude_str\b"),
+        re.compile(r"\b(?:IO|System|Process|FS)\s*\."),
     )
 
     def __init__(
@@ -1692,7 +1737,11 @@ class AutonomousResearchOrchestrator:
                     "Gather grounded evidence, cite concrete sources/files, and propose the next high-value deep-dive "
                     "section or technical angle without repeating prior sections."
                     if is_long_form
-                    else "Propose ONE narrow, testable sub-claim with explicit citations."
+                    else (
+                        "Propose ONE narrow, testable sub-claim with explicit citations. "
+                        "Explicitly classify the claim as GF(2)-linear vs. affine BEFORE any Lean generation, "
+                        "and do not claim constraint adherence without a passing lean4_verify exit code."
+                    )
                 )
                 aud_prompt = (
                     f"Campaign Preset: {preset_cfg['title']}\nProblem: {problem_title}\n"

@@ -421,6 +421,26 @@ def save_rollback(tag: str, model_path: str, ds: int, tensors: Dict[str, Any], t
         rb_json.write_text(json.dumps(meta, indent=2), encoding="utf-8")
         print(f"  [ROLLBACK] Appended {len(missing)} new baseline tensors -> {rb_dir}")
         return
+    else:
+        # No prior snapshot: create the initial baseline for every touched tensor so
+        # rollback_model() always has a restore point. Previously this function was a
+        # silent no-op when no snapshot existed, leaving apply()/auto-optimize without
+        # a rollback snapshot on a fresh tag (TODO: save_rollback did not create one).
+        meta = {"model_path": model_path, "entries": []}
+        with open(model_path, "rb") as fm, open(rb_bin, "wb") as fb:
+            bin_off = 0
+            for tname in sorted(set(touched)):
+                info = tensors[tname]
+                blen = tensor_byte_len(info)
+                fm.seek(ds + info["offset"])
+                fb.write(fm.read(blen))
+                meta["entries"].append({
+                    "name": tname, "file_offset": ds + info["offset"],
+                    "bin_offset": bin_off, "length": blen,
+                })
+                bin_off += blen
+        rb_json.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        print(f"  [ROLLBACK] Created initial baseline for {len(meta['entries'])} tensors -> {rb_dir}")
 
 def rollback_model(tag: str) -> None:
     rb_dir = DATA_DIR / tag
@@ -546,6 +566,9 @@ def apply_model(tag: str, traj: Dict[str, Any]) -> None:
             patches[f"layers.{b}.mlp.down_proj.delta"] = (w_new - w_orig).astype(np.float32)
             print(f"  Down L{b:02d}: sup={x['gamma_sup']} com={x['gamma_com']} rel_frob={rel_f:.4f}")
 
+    assert kl_total <= traj["kl_cap"], (
+        f"Total est. KL drift {kl_total:.5f} exceeds cap {traj['kl_cap']:.5f} for {tag}"
+    )
     print(f"  Total est. KL drift: {kl_total:.5f} (cap={traj['kl_cap']})")
     patch_name = "delta_patch.safetensors" if tag == "12B" else "delta_patch_v2.safetensors"
     save_safetensors(DATA_DIR / tag / patch_name, patches, {"model": os.path.basename(mpath), "kl_drift": f"{kl_total:.6f}"})

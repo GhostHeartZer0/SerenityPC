@@ -56,6 +56,89 @@ class AutonomyMode:
     ALL = (MANUAL, SEMI_AUTO, FULL_AUTO)
 
 
+DMN_MODES: Tuple[str, ...] = ("off", "dmn", "research")
+
+DMN_DEPTH_PRESETS: Dict[str, Dict[str, Any]] = {
+    "light": {
+        "dmn_step_workspace_peek": True,
+        "dmn_step_llm_distill": False,
+        "dmn_step_consolidate": False,
+        "dmn_consolidation_passes": 1,
+        "dmn_step_dream_harvest": False,
+    },
+    "standard": {
+        "dmn_step_workspace_peek": True,
+        "dmn_step_llm_distill": True,
+        "dmn_step_consolidate": True,
+        "dmn_consolidation_passes": 2,
+        "dmn_step_dream_harvest": False,
+    },
+    "deep": {
+        "dmn_step_workspace_peek": True,
+        "dmn_step_llm_distill": True,
+        "dmn_step_consolidate": True,
+        "dmn_consolidation_passes": 3,
+        "dmn_step_dream_harvest": True,
+    },
+}
+
+
+def normalize_dmn_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """Normalize DMN 3-way mode ('off'|'dmn'|'research'), depth, and step toggles in-place."""
+    if not isinstance(cfg, dict):
+        return {}
+    raw_mode = str(cfg.get("dmn_mode", "dmn") or "dmn").strip().lower()
+    if raw_mode == "closed_loop":
+        cfg["dmn_mode"] = "dmn"
+        cfg["dmn_enabled"] = True
+        cfg["dmn_step_closed_loop"] = True
+    elif raw_mode == "simmer":
+        cfg["dmn_mode"] = "dmn"
+    elif raw_mode == "off" or cfg.get("dmn_enabled", True) is False:
+        cfg["dmn_mode"] = "off"
+        cfg["dmn_enabled"] = False
+    elif raw_mode not in ("dmn", "research"):
+        cfg["dmn_mode"] = "dmn"
+        cfg["dmn_enabled"] = True
+    else:
+        cfg["dmn_mode"] = raw_mode
+    if cfg["dmn_mode"] != "off":
+        cfg["dmn_enabled"] = True
+
+    depth = str(cfg.get("dmn_depth", "standard") or "standard").strip().lower()
+    if depth not in DMN_DEPTH_PRESETS:
+        depth = "standard"
+    cfg["dmn_depth"] = depth
+
+    preset = DMN_DEPTH_PRESETS[depth]
+    for k, v in preset.items():
+        if k not in cfg:
+            cfg[k] = v
+    try:
+        passes = int(cfg.get("dmn_consolidation_passes", preset["dmn_consolidation_passes"]) or 2)
+    except (TypeError, ValueError):
+        passes = int(preset["dmn_consolidation_passes"])
+    cfg["dmn_consolidation_passes"] = max(1, min(4, passes))
+    cfg.setdefault("dmn_step_closed_loop", False)
+    cfg["dmn_step_closed_loop"] = bool(cfg["dmn_step_closed_loop"])
+    cfg.setdefault("dmn_skip_unchanged", True)
+    cfg["dmn_skip_unchanged"] = bool(cfg["dmn_skip_unchanged"])
+    return cfg
+
+
+def apply_dmn_depth_preset(cfg: Dict[str, Any], depth: str) -> Dict[str, Any]:
+    """Apply a DMN depth preset without altering the opt-in closed-loop training flag."""
+    if not isinstance(cfg, dict):
+        return {}
+    clean = str(depth or "standard").strip().lower()
+    if clean not in DMN_DEPTH_PRESETS:
+        clean = "standard"
+    cfg["dmn_depth"] = clean
+    for k, v in DMN_DEPTH_PRESETS[clean].items():
+        cfg[k] = v
+    return cfg
+
+
 DEFAULT_AUTONOMY_CONFIG: Dict[str, Any] = {
     "autonomy_mode": AutonomyMode.SEMI_AUTO,
     "max_subagent_access_tier": int(AccessTier.VERIFIED_COMPUTE),
@@ -202,6 +285,10 @@ def get_long_horizon_llama_server_args(
     n_gpu_layers: int = 99,
     flash_attn: str = "auto",
     slot_save_path: str = DEFAULT_KV_SNAPSHOTS_DIR,
+    chat_input_special: bool = False,
+    service_sock: Optional[str] = None,
+    models_max: Optional[int] = None,
+    models_memory_margin: Optional[int] = None,
 ) -> List[str]:
     """
     Build llama-server CLI args verified against llama.cpp 0.9.0-dev+ (build 12347+):
@@ -225,6 +312,13 @@ def get_long_horizon_llama_server_args(
     if slot_save_path:
         os.makedirs(slot_save_path, exist_ok=True)
         args.extend(["--slot-save-path", str(slot_save_path)])
+    args.append("--chat-input-special" if chat_input_special else "--no-chat-input-special")
+    if service_sock:
+        args.extend(["--service-sock", str(service_sock)])
+    if models_max is not None:
+        args.extend(["--models-max", str(int(models_max))])
+    if models_memory_margin is not None:
+        args.extend(["--models-memory-margin", str(int(models_memory_margin))])
     if api_key:
         args.extend(["--api-key", str(api_key)])
     return args

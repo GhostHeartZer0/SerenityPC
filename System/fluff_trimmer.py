@@ -91,6 +91,8 @@ def strip_thought_tags(text: str) -> str:
         return ""
     cleaned = _THOUGHT_BLOCK_RE.sub("", text)
     cleaned = _THOUGHT_TAG_RE.sub("", cleaned)
+    # Collapse blank-line gaps left behind by removed thought blocks.
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
     return cleaned.strip()
 
 

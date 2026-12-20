@@ -246,6 +246,9 @@ def apply_model_scaled_router(tag: str, traj: Dict[str, Any], router_clip_scale:
             patches[f"layers.{b}.mlp.down_proj.delta"] = (w_new - w_orig).astype(np.float32)
             print(f"  Down L{b:02d}: sup={x['gamma_sup']} com={x['gamma_com']} rel_frob={rel_f:.4f}")
 
+    assert kl_total <= traj["kl_cap"], (
+        f"Total est. KL drift {kl_total:.5f} exceeds cap {traj['kl_cap']:.5f} for {tag}"
+    )
     print(f"  Total est. KL drift: {kl_total:.5f} (cap={traj['kl_cap']})")
     patch_name = "delta_patch_autodoctor_v2.safetensors"
     surgeon.save_safetensors(DATA_DIR / tag / patch_name, patches, {"model": os.path.basename(mpath), "kl_drift": f"{kl_total:.6f}"})

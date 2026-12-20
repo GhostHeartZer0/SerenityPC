@@ -70,10 +70,47 @@ class DmnDreamHarvester:
             print(f"[-] Vault harvest error: {e}")
         return insights
 
+    def harvest_dmn_trace_records(self, limit: int = 50) -> List[Dict[str, Any]]:
+        """Harvests optional DMN tool-call/reasoning bucket records (when present).
+
+        Returns [] gracefully on pre-migration vault schemas without the
+        tool_calls_json / reasoning_trace columns.
+        """
+        records = []
+        if not os.path.exists(self.vault_db_path):
+            return records
+        try:
+            conn = sqlite3.connect(self.vault_db_path)
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT tool_calls_json, reasoning_trace, timestamp
+                FROM interaction_history
+                WHERE (tool_calls_json IS NOT NULL AND tool_calls_json != '')
+                   OR (reasoning_trace IS NOT NULL AND reasoning_trace != '')
+                ORDER BY timestamp DESC
+                LIMIT ?
+            """, (limit,))
+            for r in cursor.fetchall():
+                records.append({
+                    "source": "dmn_trace_bucket",
+                    "tool_calls_json": r["tool_calls_json"],
+                    "reasoning_trace": r["reasoning_trace"],
+                    "timestamp": r["timestamp"],
+                })
+            conn.close()
+        except sqlite3.OperationalError:
+            pass  # Pre-migration schema: bucket columns absent.
+        except Exception as e:
+            print(f"[-] DMN trace harvest error: {e}")
+        return records
+
     def export_dream_curriculum(self, output_path: str) -> int:
-        """Packages RLHF misses and high-dominance insights into a curriculum JSONL."""
+        """Packages RLHF misses, high-dominance insights, and (when present) DMN
+        tool/reasoning trace records into a curriculum JSONL."""
         misses = self.harvest_rlhf_misses()
         insights = self.harvest_vault_insights()
+        trace_records = self.harvest_dmn_trace_records()
         os.makedirs(os.path.dirname(output_path), exist_ok=True)
         count = 0
         with open(output_path, "w", encoding="utf-8") as f:
@@ -92,6 +129,15 @@ class DmnDreamHarvester:
                     "concept": ins["concept_family"],
                     "insight": ins["insight"],
                     "weight": ins["importance_weight"]
+                }
+                f.write(json.dumps(record) + "\n")
+                count += 1
+            for tr in trace_records:
+                record = {
+                    "task_type": "tool_trace_replay",
+                    "tool_calls_json": tr["tool_calls_json"],
+                    "reasoning_trace": tr["reasoning_trace"],
+                    "timestamp": tr["timestamp"],
                 }
                 f.write(json.dumps(record) + "\n")
                 count += 1

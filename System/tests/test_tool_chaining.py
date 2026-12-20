@@ -369,7 +369,7 @@ class TestToolRegistryAndOrchestrationSync(unittest.TestCase):
 
         res_out = json.loads(tr.execute("check_serenity_mailbox", {"folder": "outbox", "sync_deaddrop": False}))
         self.assertEqual(res_out["folder"], "outbox")
-        tr.courier.mailbox.list_outbox.assert_called_once_with(("pending", "queued_offline", "failed"))
+        tr.courier.mailbox.list_outbox.assert_called_once_with(("pending", "queued_offline", "failed", "dead_letter"))
 
     def test_delegate_subtask_no_positional_arg_and_stop_merge_all_tiers(self):
         from System.tool_registry import GemmaToolRegistry
@@ -443,13 +443,11 @@ class TestToolRegistryAndOrchestrationSync(unittest.TestCase):
         self.assertFalse(ChatbotApp._supports_native_tool_declarations(mm_m))
         self.assertFalse(ChatbotApp._supports_native_tool_declarations(plain_m))
 
-        # Verify System/params.json does not contain plain role labels that halt mid-thought
         with open(os.path.join(ROOT, "System", "params.json"), "r", encoding="utf-8") as pf:
             pjson = json.load(pf)
         self.assertNotIn("You:", pjson.get("stop", []))
         self.assertNotIn("Serenity:", pjson.get("stop", []))
 
-        # Verify _get_inference_params strips </tool_call>, <tool_call|>, and </think> when thinking enabled
         app = MagicMock(spec=ChatbotApp)
         app.current_model_tier = "transcendent"
         app.model_path = "Qwen4-35B-A3B.gguf"
@@ -488,10 +486,8 @@ class TestToolRegistryAndOrchestrationSync(unittest.TestCase):
         self.assertGreater(len(long_stall), 480)
         self.assertTrue(ChatbotApp._is_tool_hesitation(long_stall, user_query="why'd you stop?"))
         self.assertTrue(ChatbotApp._is_tool_hesitation("Making the calls now:", user_query="why'd you stop?"))
-        # Thought-only narration must NOT trigger false hesitation
         gemma_think_only = "<|channel>thought\nI am initiating tool calls now. Executing reads now.\n<channel|>Verified complete: 42."
         self.assertFalse(ChatbotApp._is_tool_hesitation(gemma_think_only, user_query="begin with Patch 1"))
-        # Empty-after-thought tool plan detection
         self.assertTrue(ChatbotApp._thought_planned_tool_call("Let me call `read_file` on pqc_crypto.py now."))
         self.assertFalse(ChatbotApp._thought_planned_tool_call("The user just greeted me, I will say hello."))
 
@@ -532,6 +528,177 @@ class TestToolRegistryAndOrchestrationSync(unittest.TestCase):
         self.assertEqual(res, "Done without tools.")
         self.assertTrue(seen_params[0].get("tools"))
         self.assertNotIn("tools", seen_params[-1])
+
+    def test_read_file_containing_unrecognized_notice_does_not_abort_tool_loop(self):
+        app, tr = _make_mock_app()
+        seen_prompts = []
+
+        def fake_infer(msgs, params):
+            seen_prompts.append(msgs)
+            return "Read main.py successfully; saw the guard string."
+
+        app._run_blocking_inference = fake_infer
+        first_resp = (
+            "<think>Need to inspect main.py lines.</think>\n"
+            "Let me read the relevant lines in main.py right now for you.\n"
+            '<tool_call>\n<function=read_file_range>\n<parameter=path>\nmain.py\n</parameter>\n'
+            '<parameter=start_line>\n11430\n</parameter>\n<parameter=end_line>\n11445\n</parameter>\n</function>\n</tool_call>'
+        )
+        obs_with_literal = '11437: and all("is not recognized in the registry" in r["observation"] for r in executed_records)'
+        with patch.object(tr, "execute", return_value=obs_with_literal):
+            res = ChatbotApp._run_tool_loop(
+                app,
+                first_resp,
+                [{"role": "user", "content": "Read main.py"}],
+                {},
+                tool_cache={},
+                original_query="Read main.py",
+            )
+        self.assertEqual(res, "Read main.py successfully; saw the guard string.")
+        self.assertEqual(len(seen_prompts), 1)
+
+        # Genuine unrecognized tool with >50 chars of prose still preserves original output
+        app2, tr2 = _make_mock_app()
+        app2._run_blocking_inference = MagicMock()
+        prose_plus_fake = (
+            "Here is a detailed baseline explanation with plenty of useful context for your question.\n"
+            '{"name": "fake_nonexistent_tool", "arguments": {"x": 1}}'
+        )
+        with patch.object(tr2, "parse_tool_calls", return_value=[("fake_nonexistent_tool", {"x": 1})]):
+            res2 = ChatbotApp._run_tool_loop(
+                app2,
+                prose_plus_fake,
+                [{"role": "user", "content": "Explain x"}],
+                {},
+                tool_cache={},
+            )
+        self.assertEqual(res2, prose_plus_fake)
+        app2._run_blocking_inference.assert_not_called()
+
+    def test_subagent_tool_center_lists_tools_and_fallback(self):
+        from System.subagent_tool_center import _list_all_tool_names, get_effective_subagent_tools
+
+        app, _ = _make_mock_app()
+        all_names = _list_all_tool_names(app)
+        self.assertTrue(all_names)
+        self.assertIn("read_file", all_names)
+        self.assertIn("read_file_range", all_names)
+        self.assertIn("list_directory", all_names)
+
+        cfg_def = {"disabled_tools": ["web_search"], "serenitydev_exposed": False}
+        eff_def = get_effective_subagent_tools(2, all_names, cfg_def)
+        self.assertNotIn("web_search", eff_def)
+        self.assertNotIn("delegate_to_serenitydev", eff_def)
+
+        cfg_custom = {
+            "serenitydev_exposed": False,
+            "subagent_tool_overrides": {
+                "2": {"use_default": False, "enabled_tools": ["read_file", "delegate_to_serenitydev"]},
+            },
+        }
+        eff_custom = get_effective_subagent_tools(2, all_names, cfg_custom)
+        self.assertEqual(eff_custom, ["read_file"])
+
+    def test_subagent_tool_loop_thought_isolation_and_native_messages(self):
+        from types import SimpleNamespace
+        from System.orchestration_manager import OrchestrationManager
+
+        seen_native = []
+        app = MagicMock()
+        app.config = {"subagent_tool_overrides": {"2": {"use_default": False, "enabled_tools": ["read_file"]}}}
+        app.active_persona_level = 6
+        app.current_model_tier = "search"
+        app.model_path = "Qwen4-35B-A3B.gguf"
+        app.model = SimpleNamespace(
+            chat_handler=None,
+            chat_format="chat_template.default",
+            _chat_handlers={"chat_template.default": object()},
+            metadata={
+                "tokenizer.chat_template": (
+                    "{%- if tools -%}{{ render_tools(tools) }}{%- endif -%}"
+                    "{%- if message.get('tool_calls') -%}tc{%- endif -%}"
+                    "{%- if role == 'tool' -%}tr{%- endif -%}"
+                )
+            },
+        )
+        app._supports_native_tool_declarations = lambda m: ChatbotApp._supports_native_tool_declarations(m)
+        app._supports_native_tool_messages = lambda m: ChatbotApp._supports_native_tool_messages(m)
+        app._get_inference_params = MagicMock(return_value={"temperature": 0.3})
+        tr = GemmaToolRegistry(app)
+        app.tool_registry = tr
+
+        def fake_native_infer(msgs, params, stream_callback=None):
+            seen_native.append(([dict(m) for m in msgs], dict(params)))
+            if len(seen_native) == 1:
+                return '<think>Ignore list_directory(path=".") inside thought.</think>\nread_file(path="a.py")'
+            return "Subagent verified a.py."
+
+        app._run_blocking_inference = fake_native_infer
+        mgr = OrchestrationManager(app)
+        with patch.object(tr, "execute", return_value="alpha=1") as mock_exec:
+            _, ans = mgr._invoke_subagent_llm(
+                2, "sub_nat", "System", "Read a.py", None, lambda *a, **kw: None, lambda *a: None
+            )
+        self.assertEqual(ans, "Subagent verified a.py.")
+        mock_exec.assert_called_once_with("read_file", {"path": "a.py"})
+        self.assertTrue(seen_native[0][1].get("tools"))
+        turn2_msgs = seen_native[1][0]
+        asst_tc = [m for m in turn2_msgs if m.get("role") == "assistant"][0]
+        self.assertEqual(asst_tc["content"], "")
+        self.assertIsInstance(asst_tc["tool_calls"][0]["function"]["arguments"], dict)
+        self.assertEqual(asst_tc["tool_calls"][0]["function"]["arguments"], {"path": "a.py"})
+        self.assertEqual(turn2_msgs[-1]["role"], "tool")
+        self.assertEqual(turn2_msgs[-1]["tool_call_id"], asst_tc["tool_calls"][0]["id"])
+
+        # Non-native fallback: no tools= in params, assistant/user tool results appended
+        seen_fb = []
+        app.model = None
+        def fake_fb_infer(msgs, params, stream_callback=None):
+            seen_fb.append(([dict(m) for m in msgs], dict(params)))
+            if len(seen_fb) == 1:
+                return 'read_file(path="b.py")'
+            return "Fallback done."
+
+        app._run_blocking_inference = fake_fb_infer
+        with patch.object(tr, "execute", return_value="beta=2"):
+            _, ans_fb = mgr._invoke_subagent_llm(
+                2, "sub_fb", "System", "Read b.py", None, lambda *a, **kw: None, lambda *a: None
+            )
+        self.assertEqual(ans_fb, "Fallback done.")
+        self.assertNotIn("tools", seen_fb[0][1])
+        self.assertIn("def read_file", seen_fb[0][0][0]["content"])
+        self.assertEqual(seen_fb[1][0][-1]["role"], "user")
+        self.assertIn("beta=2", seen_fb[1][0][-1]["content"])
+
+    def test_qwen4_jinja_template_requires_dict_arguments(self):
+        import jinja2
+        qwen4_tpl = (
+            "{%- for m in messages -%}"
+            "{%- if m.get('tool_calls') -%}"
+            "{%- for tc in m['tool_calls'] -%}"
+            "{%- set args = tc['function']['arguments'] -%}"
+            "{%- if args is mapping -%}"
+            "{{ tc['function']['name'] }}:{{ args|tojson }}"
+            "{%- elif args is not none and (args is not string or (args|trim) != '') -%}"
+            "{{ raise_exception('Unexpected argument types. Expected dict.') }}"
+            "{%- endif -%}"
+            "{%- endfor -%}"
+            "{%- endif -%}"
+            "{%- endfor -%}"
+        )
+        env = jinja2.Environment()
+        def _raise(msg): raise ValueError(msg)
+        tpl = env.from_string(qwen4_tpl)
+        rendered = tpl.render(
+            messages=[{"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "read_file", "arguments": {"path": "a.py"}}}]}],
+            raise_exception=_raise,
+        )
+        self.assertIn("read_file:", rendered)
+        with self.assertRaises(ValueError):
+            tpl.render(
+                messages=[{"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "read_file", "arguments": '{"path": "a.py"}'}}]}],
+                raise_exception=_raise,
+            )
 
 
 if __name__ == "__main__":

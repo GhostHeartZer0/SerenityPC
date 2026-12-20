@@ -1,10 +1,8 @@
 # CODENAME W A I A
-- [x] Backslash `\` -> `¥` Yen-glyph font fix (`DEFAULT_UI_FONTS`/`UI_FONT_OPTIONS`, `Consolas`/`Cascadia Mono` in `open_text_scaling_center`, `_reset_all` persistence, `EnvM` `config.json` -> `Segoe UI`/`Consolas`, `main.py` `_sanitize_font_family`, distinct muted `thought_text_color`).
-- [x] Settings Apply fix (`pres_ents` -> `presence_penalty_config`, `stop_ents` -> `stop_strings_config` persisted on Apply).
-- [x] Inline Markdown & Thought Safety (`STANDALONE_SLASH_REGEX` path/URL/English guard, fenced code trailing spaces, inline header formatting, `is_thought=True` thought-safe tags, `inline_markdown: true`).
-- [x] Chronological inline proxy-loaded dropdowns (`_dropdown_store`), swallowed chat/tool-call fix, Qwen4/Gemma4 thought+streaming (`reasoning_content`, `start_in_thought`), `:fn_name:{...}` tool parser, random halts/Lvl 6 parity, and `[Reasoning internally...]` -> `activity_label`.
+- [ ] Clean `CHANGELOG.md` & filter `TODO.txt` (remove obsolete/already-verified items)
+- [x] tool calls swallow inline responses, subagents' output massdumps after run, can't see subagent progress and tools used (if any) *(v1.10.2 port: live `subagent_log`, collapsible subrun tags, tool-call logging, JSON-string `arguments`)*
 - [x] Offline P2P + S2S/U2U PQC dual-identity separation (`DualIdentityV2`, `/p2p/s2s` & `/p2p/u2u`, `set_peer_dead_drop`, `queued_offline`, `pair_serenity_peer` aliases/errors, S2S-only agent tools, U2U Mail Hub UI).
-- [ ] Human verification (GUI): Confirm backslash `\` renders cleanly (no `¥`), inline markdown renders in chat & thought dropdowns with muted thought color, chronological proxy dropdowns expand/collapse in-place, Qwen4/Gemma4 streaming + multi-tool chains run without halts, Settings Apply persists `presence_penalty`/`stop_strings`, and live S2S/U2U P2P + DeadDrop works between peers.
+- [ ] verify live S2S/U2U P2P + DeadDrop works between peers.
 - [ ] Optional: Upgrade `llama-cpp-python` wheel to `>=0.3.38` for native `qwen4` pre-tokenizer (auto-retires `qwen35` `kv_overrides` fallback) and optional native Qwen4 MTP (`load_mtp=True`).
 - [ ] Push `SerenityPC` `main` to trigger GitHub CodeQL re-scan and confirm Alert #1 closes (`Legacy` branch `b3e06fa` is pre-PQC without `pqc_crypto.py`/`serenity_mail_courier.py`).
 - [ ] Add & sync to main SerenityPC graph lines for telemetry that appear behind the text and can be toggled.
@@ -15,88 +13,13 @@ WSP inspect 26B-Heretic
 Wringer: include per-response prefill t/s too.
 DPO for fine-tuning in Training Station
 - Update wringer.py to allow mass instead of 1by1.
-- [x] Fixed wringer custom test leaderboard leak (`_get_highscores_path` writes `wringer_highscores_<bank>.json` for custom banks).
-Qwen4 support needed here in Environment M, "D:\app backup\SerenityDev", & Serenity PC("C:\Users\ccrg6\Desktop\Serenities\SerenityPC").
-here log:
-MoE Router Map:   8/128 experts active per token
-GPU Expert Split: #attachment:Qwen4 0/30 layers in VRAM (~0 MiB), rest -> CPU_REPACK
-Total Blocks:     30 (+1 output = 31)
-File/Weight Size: 13770.4 MiB (VRAM spine est: 1504.1 MiB, ~50.1 MiB/layer)
-Est. KV Cache:    200.0 MiB
-MoE GPU Cache:    2341 MiB (cpu_share=0.15, if supported by wheel)
-Action:           Offloading 31/31 layers to GPU
-----------------------------
-Loading gemma-4-26B_q4_0-it_Doctored.gguf | Layers: 31 | Ctx: 8192 | Extra: {'flash_attn': True}
-[SYSTEM Note] Quantized KV cache detected. Enforcing Flash Attention ON to ensure context initialization.
-[ENGINE] Final Attention Configuration: Flash Attention = True | KV: K=q4_0, V=q4_0
-[HARDWARE] Pinning Active (Main Cores)
-[APEX] Priority elevated to ABOVE_NORMAL.
-[ENGINE] Applied Ctypes tensor_buft_overrides: ['exps=CPU'] -> CPU_REPACK (no_host=True)
-[ENGINE] Attached BatchRelativeScoresView to model.scores (shape=(2048, 262144), n_ctx=8192).
-[ENGINE] Tokenizer BOS Verification: BOS ID=2 (Valid: True), EOS ID=1
-System: Loaded gemma-4-26B_q4_0-it_Doctored.gguf[TURBOVEC] Failed to parse archive C:\Users\ccrg6\Desktop\Serenities\Environment M\Users\GhostHeartZer0\semantic_vault.db: no such column: insight_text
-[TURBOVEC] Ingested 2 new chunks. Total indexed: 2
-
-[APEX] Loaded inference overrides from: params.json
-System: Swapping to TRANSCENDENT tier...
-[APEX] Breaking Core Paradox: Purging old model for VRAM evacuation...
-[APEX] NVML Free VRAM: 2433.8 MiB -> 4627.8 MiB (freed +2194.0 MiB)
-[APEX] Process RAM RSS: 14016.1 MiB -> 964.7 MiB (delta -13051.4 MiB)
-[HARDWARE] Apex RAM detected (>24GB). Scaling n_ctx to 8192.
---- DYNAMIC VRAM REPORT ---
-Model Detected:   Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
-Model Type:       Mixture of Experts (MoE) | HAO=exps=CPU | Experts->RAM=True
-MoE Router Map:   8/256 experts active per token
-GPU Expert Split: 0/41 layers in VRAM (~0 MiB), rest -> CPU_REPACK
-Total Blocks:     41 (+1 output = 42)
-File/Weight Size: 19565.9 MiB (VRAM spine est: 2387.4 MiB, ~58.2 MiB/layer)
-Est. KV Cache:    317.6 MiB
-MoE GPU Cache:    1271 MiB (cpu_share=0.90, if supported by wheel)
-Action:           Offloading 42/42 layers to GPU
-----------------------------
-Loading Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf | Layers: 42 | Ctx: 32768 | Extra: {'flash_attn': True}
-[SYSTEM Note] Quantized KV cache detected. Enforcing Flash Attention ON to ensure context initialization.
-[ENGINE] Final Attention Configuration: Flash Attention = True | KV: K=q4_0, V=q4_0
-[HARDWARE] Pinning Active (Main Cores)
-[APEX] Priority elevated to ABOVE_NORMAL.
-[LEGACY ARCH FALLBACK] Primary Llama init failed (Failed to load model from file: C:/Users/ccrg6/Desktop/Serenities/Environment M/Models/Qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf). Retrying with sm_86/Legacy safe parameters (f16 KV, flash_attn=False)...
-[ENGINE] Model load error/exception detected: Failed to load model from file: C:/Users/ccrg6/Desktop/Serenities/Environment M/Models/Qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
-[SECURITY] Offline Mode DISABLED: Normal network operations restored.
-[UI] Settings listener detached.
-[SECURITY] Offline Mode DISABLED: Normal network operations restored.
-[UI] Settings listener detached.
-[APEX] Loaded inference overrides from: params.json
-System: Swapping to TRANSCENDENT tier...
-Self-Healing: Increased Safety Margin to 500MB
-[HARDWARE] Apex RAM detected (>24GB). Scaling n_ctx to 8192.
---- DYNAMIC VRAM REPORT ---
-Model Detected:   Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
-Model Type:       Mixture of Experts (MoE) | HAO=Auto | Experts->RAM=True
-MoE Router Map:   8/256 experts active per token
-GPU Expert Split: 1/41 layers in VRAM (~419 MiB), rest -> CPU_REPACK
-Total Blocks:     41 (+1 output = 42)
-File/Weight Size: 19565.9 MiB (VRAM spine est: 2387.4 MiB, ~58.2 MiB/layer)
-Est. KV Cache:    317.6 MiB
-MoE GPU Cache:    698 MiB (cpu_share=0.90, if supported by wheel)
-Action:           Offloading 42/42 layers to GPU
-----------------------------
-Loading Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf | Layers: 42 | Ctx: 32768 | Extra: {'flash_attn': True}
-[SYSTEM Note] Quantized KV cache detected. Enforcing Flash Attention ON to ensure context initialization.
-[ENGINE] Final Attention Configuration: Flash Attention = True | KV: K=q4_0, V=q4_0
-[HARDWARE] Pinning Active (Main Cores)
-[APEX] Priority elevated to ABOVE_NORMAL.
-[LEGACY ARCH FALLBACK] Primary Llama init failed (Failed to load model from file: C:/Users/ccrg6/Desktop/Serenities/Environment M/Models/Qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf). Retrying with sm_86/Legacy safe parameters (f16 KV, flash_attn=False)...
-[ENGINE] Model load error/exception detected: Failed to load model from file: C:/Users/ccrg6/Desktop/Serenities/Environment M/Models/Qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
 
 also tryna free up space, analyze codebase for old & outdated content, inferior models, mostly large filesizes, and here too:"C:\Program Files (x86)" "C:\Program Files""S:\LLM"
 - [ ] Human verification (v1.10.0-envM): Open Settings -> `Security, Users & P2P` (Tab 5) to verify relocated P2P Courier & Cecilia P2P Gatekeeper controls, and Settings -> `Agents & Deep Cook` (Tab 3) to verify unified `System Prompt Editor` + `Autonomous Research` / `Research Subagent Roles` + 3-mode Cecilia (`true_signal`) + live Inkling-2 `<|content_thinking|>` separation.
 - [x] Cleaned up leaked `Users/MagicMock*` test dirs and hardened `SerenityEnvResolver.get_active_username` against mock objects.
 
-- [x] Reconstructed 420M BF16 HF safetensors (`S:/LLM/M Data/Training_Isolated/gemma-3.1-420M-GHZdoctored-genshin`), wired multi-root vault-aware `TurboVecIndex` (`S:/LLM/M Data`) + `FluffTrimmer` fallback, expanded Wringer `lvl5`-`lvl7` + `run_fluff_erosion_pass`, and verified pytest (`15 passed`).
 - [ ] Human verification / Follow-up: Live `fluff_trim_420m` Runs #1-#3 forged standalone `.lora.gguf` (`save_layernorms=False`, `0` thought leaks, Run #3 `overall +1.01`, `fluff_probes +5.085`), but `WringerGate` auto-rejected promotion on remaining `lvl3 (-2.0)` / `lvl4 (-0.5)` deltas; inspect `Training Station/GGUForge/fluff_trim_420m_20261127_115054/` and tune replay ratio or judge sample count if promoting to `Training Station/GGUForge/fluff_trim_420m/fluff_trim_420m.lora.gguf`, then optionally set `fluff_trim_endpoint` in `System/config.json`.
 - [ ] Human verification (v1.9.1): Test Archive `🧹 Condense` + `📄 Original` / `✨ Condensed` swap toggle, `Trim Oversight Queue` (`Diff?`, Approve/Re-Trim/Reject), and Settings -> Inference (`Serenity Trim Oversight`, `Cecilia Hybrid Affect`, `KV Trim Oversight (Opt-in)`, `Save Pending Queue on Exit`).
-- [x] Cleanup: ~60 leaked `Users/MagicMock namemockget_active_username id*` test dirs in `Environment M/Users/` (cleaned + guarded in `serenity_mail_courier.py`).
-- [x] Auto-verified & purged `session_20261125_193541` raw MP4/WAV/JPEG (`1,715.45 MB` freed -> `28.8 KB` compact receipt + 39 clean QA kept).
 - [ ] Human verification: Test multi-step chained tool calls (`list_directory` -> `read_file` -> `write_file`/`lean4_verify`) against a live loaded GGUF model to tune `max_tool_hesitation_nudges` (default `2`) if desired.
 - [ ] Human verification: Open SerenityPC Settings -> Tab 3 (`Agents`) & Quick Settings (`Autonomy & Research`) to visually verify Levels 1-6 customizer, separate Cecilia (Lvl 7) lock toggle (off by default), Access Tiers 0-4, `+ New Custom` long-form deep-dive presets, Per-Role Tier selectors, and live `/research start` + `Pause & Steer` + `Hard Abort` + Deep Cook active header / top-bar stage updates + mandatory tool gate / `exact_circuit_sandbox` ($n \le 5$, 0-indexed bitwise grammar) / 3-KILL `Bake` `HARD_RESET` (preserving `[PERSISTENT TOOL & SYNTAX LEDGER]`) / post-reset Turn-1 `arxiv_eccc_fetch` + 2-turn `lean4_verify` gates with a loaded GGUF (`Gemma-4-26B-A4B` HAO or `Inkling-2-Mini`).
 - [ ] Optional: Place math/CS Kiwix `.zim` archives into `S:\Wikiwiki` or `S:\LLM\M Data\zim` if offline encyclopedia lookup beyond `S:\LLM\M Data\research_knowledge_fts5.db` is desired.
@@ -104,9 +27,6 @@ also tryna free up space, analyze codebase for old & outdated content, inferior 
 - [ ] Human verification: Relaunch `Gamerenity` (`C:\Users\ccrg6\Desktop\Gamerenity.lnk`) to load new Analyzer selector + `[Verify]`, `[GC]`, and `Auto-Verifier` delayed raw-media purge controls; in `Model & Distill`, uncheck `Dry Run` before clicking `Train / Improve Model` for real GPU QLoRA+GGUF training.
 - [ ] Close running SerenityPC app so locked `llama.dll` and `mtmd.dll` in `llama-cpp-python-src\llama_cpp\lib\` can be replaced with the newly patched `inkling2_loop` offload build from `llama-cpp-python-src\vendor\llama.cpp\build\bin\` (already copied to `.venv\Lib\site-packages\llama_cpp\lib\`).
 - [ ] Human verification: Test `S:\LLM\Ink2\Inkling-2-Mini-UD-Q4_K_XL.gguf` (`Mainline_Support` `inkling2_loop`) + `mmproj-BF16.gguf` with partial GPU offload (e.g. 2-5 layers on 6GB RTX 3050) and live thought/response separation inside SerenityPC.
-- [x] Close running SerenityPC app so locked DLLs in `llama-cpp-python-src\llama_cpp\lib` can be replaced with new build from `llama-cpp-python-src\vendor\llama.cpp\build\bin\`.
-- [x] Verified ricursive model load via llama_cpp in Python without error.
-- [x] Rebalance `cand2_6x2_game_role` MoE categories (`norm_entropy=1.0`, `0` dead experts), sweep lore/procedural trivia into `gamerenity_fts5.db` (`4,096` matched), fix `420M` `modules_to_save` (`save_layernorms=False`, `5.6% -> 66.7%`), export `mmproj-LFM3-Omni-2B-Doctored.F16.gguf`, and benchmark System 1 (6/32) + System 2 (4/8) winning models.
 
 -Train models on kiwix lookup, keep conversation capability and maintain / improve logic flow, able to go more long form and do research. set a training plan.
 
@@ -129,14 +49,12 @@ also tryna free up space, analyze codebase for old & outdated content, inferior 
 - [ ] Legacy: run build_exe.bat (v1.10.0) + frozen launch check (already listed in Legacy/TODO.txt).
 - [ ] Human verification (WSP v2.1): Point `System/config.json` `low` / vision slots to `Models/Doctored/gemma-4-12B-it-qat-UD-Q4_K_XL_Doctored.gguf` if desired, run full 60-prompt Wringer validation on the 5 v2.1 Doctored GGUFs, and optionally set DRY sampler defaults (`dry_multiplier: 0.8`, `dry_base: 1.75`, `dry_allowed_length: 2`) in runtime config.
 - [ ] Human verification (WSP v2.4 closeout): `Models/Data/wsp_v2_4_runtime_profiles.json` missing (create or verify path), `Models/Data/wsp_v2_4_locked.json` not marked ReadOnly (`IsReadOnly=False`), and `Models/Data/smoke_test.py` not re-run during once-over.
-- [x] Human verification (RTX 3050 before/after): Baseline (`pp512: 3274.39`, `pp2048: 3305.68`, `tg128: 52.32`, `FP16 GEMM: 22.20 TFLOPS`) vs After (`pp512: 2960.97`, `pp2048: 3257.73`, `tg128: 52.09`, `FP16 GEMM: 14.83 TFLOPS`).
+- [x] Human verification (RTX 3050 after/before unlock): Baseline (`pp512: 3274.39`, `pp2048: 3305.68`, `tg128: 52.32`, `FP16 GEMM: 22.20 TFLOPS`) vs w/o unlock (`pp512: 2960.97`, `pp2048: 3257.73`, `tg128: 52.09`, `FP16 GEMM: 14.83 TFLOPS`).
 
 - [ ] Human verification: Run `Training Station/benchmarks/wringer/Wringer.py` against `Training Station/benchmarks/wringer/custom_test_banks/massive_context_wringer.json` on a live GGUF model to confirm scoring and context-scaling behavior.
 - [ ] Human verification: Run `Training Station/benchmarks/wringer/Wringer.py` CLI `(L/U?)` prompt and `Training Station/station_ui.py` Tab 4 `GPU Unlock State (L/U)` selector to verify live `mass4` + `L`/`U` short auto-naming (`<short_model>[_mass4]_<L|U>_report.md`) and separated `wringer_highscores_<bank>.json`.
-- [x] Resume `Training Station/benchmarks/wringer/Wringer.py` from `gemma-4-12B-it-qat-UD-Q4_K_XL_Doctored.gguf_checkpoint.json` to finish `lvl6`–`carwash` (completed and archived in `Score Archive/Iteration 03U/`).
 - [ ] Optional: Archive `Training Station/benchmarks/wringer/benchmark_reports/gemma-4-E2B_q4_0_Doc_U_report.md` (+ chart) into `Score Archive/Iteration 03U/` and re-run `generate_unlock_result.ps1` to populate `E2B` Unlocked Standard row in `PrefillUnlockResults.md`.
 
-- [x] Wringer `mass4` batch-regrade (held): Regrade `Training Station/benchmarks/wringer/Score Archive/Iteration 03U - mass4/` and `Iteration 03L - mass4/` in-place with `S:\LLM\selene-1-mini-llama-3.1-8b-q4_k_m.gguf` once overnight `03L - mass4` run completes.
 - [ ] System `python` (Py314) has CPU-only `llama_cpp`; always use `.venv\Scripts\python.exe` for Wringer/WSP runs.
 - [ ] `wsp_v2_surgeon.save_rollback` still does not create a snapshot when none exists (only patched around in `wsp_autodoctor_probe.py`).
 - [ ] `kl_cap` in `wsp_v2_surgeon.py` / `wsp_autodoctor_probe.py` is printed but never enforced.
@@ -150,12 +68,18 @@ also tryna free up space, analyze codebase for old & outdated content, inferior 
 - [ ] Pair Environment M <-> SerenityPC (or local loopback peer) using real `mailbox.identity` public keys on distinct local ports (e.g. `8006` / `8007`) for live encrypted P2P send -> receive -> decrypt.
 ## [2026-12-11] True Autonomy — Open Items (Prime, Lvl 6)
 - [ ] Runtime verification: Settings → Additional → "True Autonomy" toggle + disclaimer modal + offline lock behavior in the live app (EnvM & SPC).
-- [x] Terminal approvals DONE (2026-12-11 ~21:45): D7 SHA256 recorded for 4 prepatch archives (main.py DD4AEBE4…, settings_tabs.py D747F071…, settings_ui.py 8F76C615…, tool_registry.py E5A80285…); py_compile 7/7 EnvM + 4/4 SPC exit 0; 55-command regex run: ORIG 35/55 vs amended 55/55, amended pattern readback-verified live in EnvM tool_registry.py ~L1496; spec Verification Command OK (network_guard toggle asserts pass); pytest EnvM System/tests 450 passed / 0 failed in 43.3s, SPC System/tests 413 passed / 1 skipped / 0 failed in 77.8s (baselines 147/150 stale, suites grown; SPC excludes test_gamerenity.py + test_training_station.py whose collection errors are pre-existing path drift — Training Station tree now lives in EnvM, not SPC). Cleanup: leaked UTF-16 artifact `System/tests/test_history_out.txt` (Apr 2026 dump) moved to `.tmp\test_history_out_leaked_artifact.txt` (was breaking pytest collection).
 - [ ] Cecilia↔Prime comms (F-18): endpoint 127.0.0.1:8007 STILL refused (WinError 10061 as of 21:47). Dead-drop path IS configured for cecilia peer — verification ping 98b8f0f5 synced to `SerenityPC\Users\GhostHeartZer0\Mailbox\DeadDrop\1797047228939_cecilia_98b8f0f5.smp`; 5 older packets (retry_count=10, status=failed) remain in Outbox incl. 09ffad79 + eddf311d. Remaining fix = interface restart of her instance (courier flushes on boot) or dead-drop pickup on her side. Handoff: `System\prime_handoff_true_autonomy.md`.
 - [ ] Git commit decision: EnvM tree dirty (True Autonomy patches); SPC tree dirty (Edit-A + True Autonomy). Commit with EXPLICIT paths only when Chris approves (ledger F-9/F-15/F-17).
 - [ ] Lvl 2 subagent file-access failure this session (harness could not extract repo contents) — investigate subagent wiring/retention gates (ties to F-4, "Nahida's garden" F-21, subagent-wiring priority in Note_to_Cecilia).
 - [ ] F-21: re-run tool-turn-cap sweep over wider scope (launcher/harness config/agentic loop) before building on either hypothesis.
 
 - [ ] Finish S2S advertised-name + subagent routing (`PERSONA_ADVERTISED_NAMES` / `persona_name` wire handling).
-- [x] Decide llama backend distribution path: Path B (community prebuilt wheelhouses: JamePeng CUDA / abetlen Vulkan / CPU + runtime `patch_llama_chat_template_kwargs` & `inkling2_loop` `#32755` shims).
-- [x] Commit + push post-audit fixes, Path B + shims across all 4 repos (`Environment M`, `SerenityPC`, `SerenityPC Local Legacy`, `SerenityDev`).
+
+## [2026-12-15] Modularize `main.py` (<9k lines, prevent IDE diff-preview truncation)
+- [ ] Split `ChatbotApp` (`main.py`, 16,485 lines -> target `<4,000` lines/file) using mixin classes so `ChatbotApp` keeps all existing method names/signatures and tests stay green:
+  - [ ] Extract model loading / GGUF / KV / inference locking & guarded streams -> `System/app_inference_mixin.py`
+  - [ ] Extract tool loop / tool-call parsing / native tool message formatting -> `System/app_tool_loop_mixin.py`
+  - [ ] Extract UI panels, chat history, dropdowns, log buffers, and settings bindings -> `System/app_ui_mixin.py`
+  - [ ] Extract P2P / S2S / autonomy / deep-cook / research orchestration hooks -> `System/app_autonomy_mixin.py`
+  - [ ] Keep `main.py` as thin `ChatbotApp` composition + startup/shutdown entrypoint; do not alter persona prompts (Rule 1) or thought/response separation logic (Rule 2) during extraction.
+  - [ ] Verify after each slice: `py_compile`, full `pytest` suite, and live launch smoke test.

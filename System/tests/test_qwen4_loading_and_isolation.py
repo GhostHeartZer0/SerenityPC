@@ -281,3 +281,62 @@ def test_patch_gguf_architecture_preserves_qwen4exp(tmp_path):
     assert patch_gguf_architecture(q4) is False
     meta = main.ChatbotApp._read_gguf_header_meta(q4)
     assert meta["architecture"] == "qwen4exp"
+
+
+def _write_kv_gguf(path: str, kvs):
+    with open(path, "wb") as f:
+        f.write(b"GGUF")
+        f.write(struct.pack("<IQQ", 3, 0, len(kvs)))
+        for k, vtype, val in kvs:
+            kb = k.encode("utf-8")
+            f.write(struct.pack("<Q", len(kb)) + kb + struct.pack("<I", vtype))
+            if vtype == 8:
+                vb = val.encode("utf-8")
+                f.write(struct.pack("<Q", len(vb)) + vb)
+            elif vtype == 4:
+                f.write(struct.pack("<I", val))
+            elif vtype == 9:
+                it, items = val
+                f.write(struct.pack("<IQ", it, len(items)))
+                for x in items:
+                    f.write(struct.pack("<I", x))
+
+
+def test_patch_gguf_architecture_restores_corrupted_qwen4(tmp_path):
+    from gguf import GGUFReader
+
+    q4 = str(tmp_path / "corrupt_qwen4.gguf")
+    _write_kv_gguf(
+        q4,
+        [
+            ("general.architecture", 8, "llama\x00\x00\x00"),
+            ("tokenizer.ggml.pre", 8, "qwen4"),
+            ("llama.block_count\x00\x00\x00", 4, 41),
+            ("llama.rope.dimension_count\x00\x00\x00", 4, 64),
+            ("llama.ple.layers\x00\x00\x00", 9, (4, [1])),
+        ],
+    )
+    assert patch_gguf_architecture(q4) is True
+    r = GGUFReader(q4, "r")
+    assert all("\x00" not in k for k in r.fields)
+    arch_f = r.fields["general.architecture"]
+    assert bytes(arch_f.parts[arch_f.data[0]]).decode("utf-8") == "qwen4exp"
+    assert "qwen4exp.block_count" in r.fields
+    assert "qwen4exp.rope.dimension_count" in r.fields
+    assert patch_gguf_architecture(q4) is False
+
+
+def test_patch_gguf_architecture_never_corrupts_unknown_arch(tmp_path):
+    p = str(tmp_path / "future_model.gguf")
+    _write_kv_gguf(
+        p,
+        [
+            ("general.architecture", 8, "future_arch_v9"),
+            ("future_arch_v9.block_count", 4, 32),
+        ],
+    )
+    with open(p, "rb") as f:
+        before = f.read()
+    assert patch_gguf_architecture(p) is False
+    with open(p, "rb") as f:
+        assert f.read() == before
