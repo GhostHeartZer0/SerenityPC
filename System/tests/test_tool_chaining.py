@@ -700,6 +700,55 @@ class TestToolRegistryAndOrchestrationSync(unittest.TestCase):
                 raise_exception=_raise,
             )
 
+    def test_xml_param_schema_scalar_coercion_and_gemma4_empty_content(self):
+        app, tr = _make_mock_app()
+        raw_xml = (
+            "<tool_call>\n<function=read_file_range>\n"
+            "<parameter=path>\n12345\n</parameter>\n"
+            "<parameter=start>\n1\n</parameter>\n"
+            "<parameter=end>\n10\n</parameter>\n"
+            "</function>\n</tool_call>"
+        )
+        calls = tr.parse_tool_calls(raw_xml)
+        self.assertEqual(calls, [("read_file_range", {"path": "12345", "start": 1, "end": 10})])
+        self.assertIsInstance(calls[0][1]["path"], str)
+        self.assertIsInstance(calls[0][1]["start"], int)
+
+        # Boolean coercion (must not fall into bool("false") == True)
+        raw_bool = (
+            "<tool_call>\n<function=write_file>\n"
+            "<parameter=path>\na.txt\n</parameter>\n"
+            "<parameter=content>\nhi\n</parameter>\n"
+            "<parameter=overwrite>\nfalse\n</parameter>\n"
+            "</function>\n</tool_call>"
+        )
+        calls_b = GemmaToolRegistry.parse_tool_calls_static(raw_bool)
+        self.assertEqual(calls_b[0][1]["overwrite"], False)
+
+        # Gemma-4 native tool loop must keep assistant_tc_msg["content"] == ""
+        app.model = MagicMock()
+        app.model.metadata = {"general.architecture": "gemma4", "tokenizer.chat_template": "<|tool_response>prev_message_type tool_calls role == 'tool'"}
+        app.model.chat_format = "chat_template.default"
+        app.model._chat_handlers = {"chat_template.default": lambda **kw: None}
+        app.model.chat_handler = None
+        app.model_path = "gemma-4-26B.gguf"
+        seen_loop_msgs = []
+        def fake_infer_g4(msgs, params, **kw):
+            seen_loop_msgs.append(msgs)
+            return "<channel|>Done."
+        app._run_blocking_inference = fake_infer_g4
+        with patch.object(tr, "execute", return_value="ok"):
+            out = ChatbotApp._run_tool_loop(
+                app,
+                "Checking Docs now.<|tool_call>call:list_directory{path:<|\"|>Docs<|\"|>}<tool_call|>",
+                [{"role": "system", "content": "S"}, {"role": "user", "content": "List Docs"}],
+                {},
+            )
+        self.assertIn("Done.", out)
+        asst_tc = [m for m in seen_loop_msgs[0] if m.get("role") == "assistant" and m.get("tool_calls")]
+        self.assertEqual(len(asst_tc), 1)
+        self.assertEqual(asst_tc[0]["content"], "")
+
 
 if __name__ == "__main__":
     unittest.main()

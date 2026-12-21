@@ -110,17 +110,20 @@ class ThoughtIsolation:
         t_cleaned = self.strip_control_tags(thought_stream or "")
         r_cleaned = (raw_response or "").strip()
 
-        # Handle pre-opened thought channel (e.g. Qwen4 <think>, Gemma-4 <|channel>thought, Inkling-2 <|content_thinking|>, Harmony to=self)
-        _pre_close_m = re.search(
+        # Handle one or more pre-opened thought channels (e.g. multi-hop tool loops where
+        # the chat template injects <think> or <|channel>thought on each turn)
+        _pre_close_pat = re.compile(
             r'</(?:think|thought|\|think\||\|thought\|)>|<channel\|>|(?:<\|end_message\|>\s*)?(?:<\|message_model\|>)?<\|content_text\|>|(?:<\|start\|>assistant\s+)?to=(?!self\b)[^<|\r\n]{1,120}<\|message\|>',
-            r_cleaned,
             re.IGNORECASE,
         )
-        if _pre_close_m and not re.search(
+        _pre_open_pat = re.compile(
             r'<(?:think|thought|\|think\||\|thought\|)>|<\|channel\|?>\s*(?:thought|analysis|reasoning)|<\|content_thinking\|>|(?:<\|start\|>assistant\s+)?to=self',
-            r_cleaned[:_pre_close_m.start()],
             re.IGNORECASE,
-        ):
+        )
+        while True:
+            _pre_close_m = _pre_close_pat.search(r_cleaned)
+            if not _pre_close_m or _pre_open_pat.search(r_cleaned[:_pre_close_m.start()]):
+                break
             pre_thought = self.strip_control_tags(r_cleaned[:_pre_close_m.start()].strip())
             if pre_thought:
                 t_cleaned = f"{t_cleaned}\n{pre_thought}".strip() if t_cleaned else pre_thought

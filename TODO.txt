@@ -1,4 +1,5 @@
 # CODENAME W A I A
+- [ ] Add halt behavior to quick settings
 - [ ] Clean `CHANGELOG.md` & filter `TODO.txt` (remove obsolete/already-verified items)
 - [x] tool calls swallow inline responses, subagents' output massdumps after run, can't see subagent progress and tools used (if any) *(v1.10.2 port: live `subagent_log`, collapsible subrun tags, tool-call logging, JSON-string `arguments`)*
 - [x] Offline P2P + S2S/U2U PQC dual-identity separation (`DualIdentityV2`, `/p2p/s2s` & `/p2p/u2u`, `set_peer_dead_drop`, `queued_offline`, `pair_serenity_peer` aliases/errors, S2S-only agent tools, U2U Mail Hub UI).

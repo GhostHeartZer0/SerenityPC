@@ -85,6 +85,19 @@ class TestPatchFileTool(unittest.TestCase):
         res = self.patch_fn({"path": p, "target": "not_here", "replacement": "x"})
         self.assertIn("not found", res)
 
+    def test_drifted_anchor_returns_closest_line_hint(self):
+        p = os.path.join(self.tmp_dir, "drift.py")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write("def alpha():\n    return 1\n\ndef compute_total(items):\n    return sum(items)\n")
+        res = self.patch_fn({
+            "path": p,
+            "target": "def compute_total(values):\n    return sum(values)",
+            "replacement": "def compute_total(values):\n    return 0",
+        })
+        self.assertIn("not found", res)
+        self.assertIn("Closest anchor near line 4", res)
+        self.assertIn("L4: def compute_total(items):", res)
+
     def test_python_syntax_guard_aborts_bad_patch_and_escaped_write(self):
         p = os.path.join(self.tmp_dir, "mod.py")
         orig = "def ok():\n    return 1\n"
@@ -101,9 +114,9 @@ class TestPatchFileTool(unittest.TestCase):
         with open(p, "r", encoding="utf-8") as f:
             self.assertEqual(f.read(), orig)
 
-    def test_sandbox_blocks_outside_path(self):
-        outside = os.path.join(tempfile.gettempdir(), "outside_patch_test.py")
-        res = self.patch_fn({"path": outside, "target": "a", "replacement": "b"})
+    def test_sandbox_blocks_protected_path(self):
+        protected = os.path.join(self.tmp_dir, ".env")
+        res = self.patch_fn({"path": protected, "target": "a", "replacement": "b"})
         self.assertIn("SECURITY RESTRICTION", res)
 
     def test_definitions_and_ptc_parsing_include_patch_file(self):
