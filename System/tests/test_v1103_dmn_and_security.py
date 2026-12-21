@@ -231,7 +231,7 @@ class TestV1103SecurityHardening(unittest.TestCase):
             'sqlite3 test.db .shell id',
             'rg --pre evil pattern',
             r'Get-Content C:\Windows\win.ini',
-            r'echo pwn > ..\escape.txt',
+            r'echo pwn > .env',
         ):
             self.assertIsNotNone(
                 evaluate_true_autonomy_allowlist(bad, is_sandboxed_fn=sandbox_fn, base_cwd=REPO_ROOT),
@@ -417,6 +417,89 @@ class TestV1103SecurityHardening(unittest.TestCase):
         self.assertIn("Final grounded synthesis", out)
         self.assertEqual(call_n["n"], 10)
         self.assertNotIn("</think>", seen_stops[0])
+
+    def test_shell_quote_stripper_linear_and_fail_closed(self):
+        import time
+        from System.tool_registry import _strip_quoted_literals, evaluate_true_autonomy_allowlist
+
+        t0 = time.perf_counter()
+        stress = '"' + "`" * 50000
+        out = _strip_quoted_literals(stress)
+        self.assertLess(time.perf_counter() - t0, 0.2)
+        self.assertEqual(out, stress)
+
+        # Quoted redirection stays ignored; unclosed or post-quote redirection is blocked fail-closed
+        allow_ws = lambda p, intent="read": "evil.txt" not in p.lower()
+        self.assertIsNone(evaluate_true_autonomy_allowlist('echo "a > C:\\Windows\\evil.txt"', is_sandboxed_fn=allow_ws))
+        self.assertIn(
+            "[SECURITY RESTRICTION]",
+            evaluate_true_autonomy_allowlist('echo "a `" > b" > C:\\Windows\\evil.txt', is_sandboxed_fn=allow_ws) or "",
+        )
+        self.assertIn(
+            "[SECURITY RESTRICTION]",
+            evaluate_true_autonomy_allowlist('echo "unclosed > C:\\Windows\\evil.txt', is_sandboxed_fn=allow_ws) or "",
+        )
+
+    def test_disabled_tool_recovery_demux_and_stale_halt_reset(self):
+        import queue
+        import threading
+        import main as app_main
+
+        # 1. _ChatStreamDemux suppresses bare Gemma-4 call:read_file{...}
+        pq = queue.Queue()
+        demux = app_main._ChatStreamDemux(pq, start_in_thought=False)
+        demux.feed('call:read_file{path:<|"|>C:\\Docs\\LES005.txt<|"|>}')
+        demux.finish()
+        streamed = []
+        while not pq.empty():
+            ev = pq.get_nowait()
+            if ev.get("status") == "streaming":
+                streamed.append(ev.get("content", ""))
+        self.assertEqual("".join(streamed), "")
+
+        # 2. _prep_generation resets stale was_halted flag
+        stub = object.__new__(app_main.ChatbotApp)
+        stub.set_ui_state = MagicMock()
+        stub.stop_process = threading.Event()
+        stub.stop_process.set()
+        stub.tool_cancel_event = threading.Event()
+        stub.soft_halt_event = threading.Event()
+        stub.state = {"was_halted": True, "soft_halt_mode": "wrapup"}
+        stub._prep_generation()
+        self.assertFalse(stub.state["was_halted"])
+        self.assertFalse(stub.stop_process.is_set())
+
+        # 3. Disabled read_file in _run_tool_loop feeds notice back instead of leaking raw call
+        app = MagicMock()
+        app.config = {"offline_mode": True, "disabled_tools": ["read_file"]}
+        app.active_persona_level = 3
+        app.orchestrator_persona_level = None
+        app.stop_process = threading.Event()
+        app.soft_halt_event = threading.Event()
+        app.tool_cancel_event = None
+        app.process_queue = queue.Queue()
+        app.model = None
+        app.model_path = "gemma-4-26B.gguf"
+        app.budget_tracker = None
+        app.tool_registry = GemmaToolRegistry(app)
+        app._is_preopened_thought_model = app_main.ChatbotApp._is_preopened_thought_model
+        app._detect_any_tool_calls = lambda cand: app_main.ChatbotApp._detect_any_tool_calls(app, cand)
+        app._tool_call_format_hint = lambda: app_main.ChatbotApp._tool_call_format_hint(app)
+        seen_prompts = []
+
+        def fake_infer(msgs, params, **kw):
+            seen_prompts.append(msgs)
+            return "Recovered cleanly using read_file_range."
+
+        app._run_blocking_inference = fake_infer
+        out = app_main.ChatbotApp._run_tool_loop(
+            app,
+            'call:read_file{path:<|"|>Docs/LES005.txt<|"|>}',
+            [{"role": "user", "content": "Docs/LES005.txt"}],
+            {},
+        )
+        self.assertEqual(out, "Recovered cleanly using read_file_range.")
+        self.assertTrue(any("read_file_range" in str(m) for m in seen_prompts[0]))
 
 
 if __name__ == "__main__":

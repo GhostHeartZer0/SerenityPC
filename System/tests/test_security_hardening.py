@@ -41,12 +41,15 @@ class TestSecurityHardeningAndV180(unittest.TestCase):
         self.mock_app.vault_manager = None
         self.tool_reg = GemmaToolRegistry(self.mock_app)
 
-    def test_default_profile_restricted_to_users_and_logs(self):
+    def test_workspace_and_external_paths_allowed_while_protected_blocked(self):
         root_todo = os.path.join(self.workspace_root, 'TODO.txt')
         res_allowed_read = self.tool_reg.execute('read_file', {'path': root_todo})
         self.assertNotIn('[SECURITY RESTRICTION]', res_allowed_read)
-        res_blocked_write = self.tool_reg.execute('write_file', {'path': os.path.join(self.workspace_root, '_blocked_root_write.txt'), 'content': 'x'})
-        self.assertIn('[SECURITY RESTRICTION]', res_blocked_write)
+
+        # /cwd/ virtual prefix maps cleanly to workspace root
+        res_cwd = self.tool_reg.execute('read_file_range', {'path': '/cwd/System/tool_registry.py', 'start': 1, 'end': 5})
+        self.assertNotIn('[SECURITY RESTRICTION]', res_cwd)
+        self.assertNotIn('was not found', res_cwd)
 
         logs_dir = os.path.join(self.workspace_root, 'Logs')
         os.makedirs(logs_dir, exist_ok=True)
@@ -61,39 +64,68 @@ class TestSecurityHardeningAndV180(unittest.TestCase):
             if os.path.exists(log_file):
                 os.remove(log_file)
 
-    def test_password_profile_under_72h_still_restricted(self):
-        mock_vm = MagicMock()
-        mock_vm.has_full_repo_read_access.return_value = False
-        self.mock_app.vault_manager = mock_vm
-        p = os.path.join(self.workspace_root, '_blocked_under72h_write.txt')
-        res = self.tool_reg.execute('write_file', {'path': p, 'content': 'x'})
-        self.assertIn('[SECURITY RESTRICTION]', res)
-
-    def test_password_profile_over_72h_granted_whole_repo_read(self):
-        mock_vm = MagicMock()
-        mock_vm.has_full_repo_read_access.return_value = True
-        self.mock_app.vault_manager = mock_vm
-        p = os.path.join(self.workspace_root, 'TODO.txt')
-        res = self.tool_reg.execute('read_file', {'path': p})
-        self.assertNotIn('[SECURITY RESTRICTION]', res)
-        self.assertIn('TODO', res)
-
+    def test_protected_secret_and_git_hooks_remain_blocked(self):
         vault_p = os.path.join(self.workspace_root, 'System', 'vault_state.json')
         res_vault = self.tool_reg.execute('read_file', {'path': vault_p})
         self.assertIn('[SECURITY RESTRICTION]', res_vault)
 
-    def test_sandboxed_file_read_blocked_outside_repo(self):
-        mock_vm = MagicMock()
-        mock_vm.has_full_repo_read_access.return_value = True
-        self.mock_app.vault_manager = mock_vm
-        p = os.path.abspath(os.path.join(self.workspace_root, '..', 'out.txt'))
-        res = self.tool_reg.execute('read_file', {'path': p})
-        self.assertIn('[SECURITY RESTRICTION]', res)
+        hook_p = os.path.join(self.workspace_root, '.git', 'hooks', 'pre-commit')
+        res_hook = self.tool_reg.execute('write_file', {'path': hook_p, 'content': 'x'})
+        self.assertIn('[SECURITY RESTRICTION]', res_hook)
 
-    def test_sandboxed_file_range_blocked(self):
-        p = os.path.abspath(os.path.join(self.workspace_root, '..', 'out.txt'))
-        res = self.tool_reg.execute('read_file_range', {'path': p, 'start': 1, 'end': 5})
-        self.assertIn('[SECURITY RESTRICTION]', res)
+        sys_p = r'C:\Windows\win.ini' if os.name == 'nt' else '/etc/passwd'
+        res_sys = self.tool_reg.execute('read_file', {'path': sys_p})
+        self.assertIn('[SECURITY RESTRICTION]', res_sys)
+
+    def test_outside_repo_non_sensitive_not_blocked_by_workspace_confinement(self):
+        p = os.path.abspath(os.path.join(self.workspace_root, '..', 'nonexistent_unblocked_probe.txt'))
+        res = self.tool_reg.execute('read_file', {'path': p})
+        self.assertNotIn('[SECURITY RESTRICTION]', res)
+        res_rng = self.tool_reg.execute('read_file_range', {'path': p, 'start': 1, 'end': 5})
+        self.assertNotIn('[SECURITY RESTRICTION]', res_rng)
+
+    def test_extra_allowed_roots_and_confirm_external_file_ops_popup(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as ext_dir:
+            sample_py = os.path.join(ext_dir, 'other_repo_module.py')
+            with open(sample_py, 'w', encoding='utf-8') as f:
+                f.write('VALUE = 42\n')
+
+            self.mock_app.config['confirm_external_file_ops'] = True
+            self.mock_app.config['expanded_file_roots'] = ''
+            self.mock_app.save_config = MagicMock()
+
+            # 1. Deny blocks external file ops with [USER DENIED]
+            self.mock_app._confirm_file_access = MagicMock(return_value='deny')
+            res_deny = self.tool_reg.execute('read_file', {'path': sample_py})
+            self.assertIn('[USER DENIED]', res_deny)
+            self.mock_app._confirm_file_access.assert_called_once()
+
+            # 2. Allow Once succeeds without saving root
+            self.mock_app._confirm_file_access = MagicMock(return_value='allow_once')
+            res_once = self.tool_reg.execute('read_file', {'path': sample_py})
+            self.assertIn('VALUE = 42', res_once)
+            self.assertEqual(self.mock_app.config['expanded_file_roots'], '')
+
+            # 3. Allow Folder succeeds, saves root, and subsequent list/read/relative-read skip popup
+            self.mock_app._confirm_file_access = MagicMock(return_value='allow_folder')
+            res_folder = self.tool_reg.execute('list_directory', {'path': ext_dir})
+            self.assertIn('other_repo_module.py', res_folder)
+            self.assertIn(os.path.realpath(ext_dir), self.mock_app.config['expanded_file_roots'])
+            self.mock_app.save_config.assert_called()
+
+            self.mock_app._confirm_file_access.reset_mock()
+            res_cached = self.tool_reg.execute('read_file', {'path': 'other_repo_module.py'})
+            self.assertIn('VALUE = 42', res_cached)
+            self.mock_app._confirm_file_access.assert_not_called()
+
+            # 4. Protected .env inside extra root is STILL hard-blocked before popup
+            env_p = os.path.join(ext_dir, '.env')
+            with open(env_p, 'w', encoding='utf-8') as f:
+                f.write('SECRET=1\n')
+            res_env = self.tool_reg.execute('read_file', {'path': env_p})
+            self.assertIn('[SECURITY RESTRICTION]', res_env)
+            self.mock_app._confirm_file_access.assert_not_called()
 
     def test_vault_manager_72h_age_check(self):
         import tempfile

@@ -179,3 +179,39 @@ def test_gemma4_control_token_detokenize_and_font_sanitizer():
     assert main.ChatbotApp._sanitize_font_family("Yu Gothic UI", is_mono=False) == "Segoe UI"
     assert main.ChatbotApp._sanitize_font_family("MS Gothic", is_mono=True) == "Consolas"
     assert main.ChatbotApp._sanitize_font_family("Meiryo", is_mono=False) == "Segoe UI"
+
+
+def test_tool_start_flushes_buffers_and_finalize_replaces_without_duplication():
+    root, app = _make_headless_app()
+    try:
+        app.model = types.SimpleNamespace(metadata={"general.architecture": "gemma4"})
+        app.model_path = "gemma-4-26B.gguf"
+        hist = app.chat_history
+        hist.insert(tk.END, "\nPrompt: inspect\n", ("user",))
+        hist.mark_set("user_prompt_end", tk.END + "-1c")
+        hist.mark_gravity("user_prompt_end", tk.LEFT)
+
+        # Pending thought_stream_buffer and text_buffer must flush BEFORE tool card
+        app.thought_stream_buffer = "Pre-tool thought"
+        app.text_buffer = "Checking now."
+        app._handle_tool_call_ui_start({"call_id": "c9", "call_name": "list_directory", "args": {"path": "."}})
+        app._handle_tool_call_ui_done({"call_id": "c9", "call_name": "list_directory", "args": {"path": "."}, "result": "ok", "ok": True, "duration_ms": 5})
+
+        assert app.thought_stream_buffer == ""
+        assert app.text_buffer == ""
+        assert "Checking now." in hist.get("1.0", tk.END)
+        # Thought dropdown was sealed and placed before tool card
+        think_bids = [k for k in app._dropdown_store if k.startswith("think_block_")]
+        assert len(think_bids) == 1
+        assert hist.compare(f"{think_bids[0]}_start", "<", "tc_block_c9_start")
+
+        # Differing streamed tail is replaced cleanly, never duplicated
+        app._update_ai_message("Partial draft")
+        app._finalize_message("inspect", "Pre-tool thought", "Final clean answer.")
+        final_body = hist.get("tc_block_c9_end", tk.END)
+        assert "Final clean answer." in final_body
+        assert "Partial draft" not in final_body
+        assert main.ChatbotApp._has_ui_tag_leak("<tool_call>x", protocol="gemma4") is True
+        assert main.ChatbotApp._has_ui_tag_leak("Quoted </think> prose", protocol="gemma4") is False
+    finally:
+        root.destroy()
