@@ -347,9 +347,9 @@ def _enable_inkling_control_detokenize(model):
         setattr(model, "_inkling_detok_patched", True)
 
 def _enable_control_token_detokenize(model):
-    """Preserves Inkling-2, Qwen4, and Gemma4 CONTROL/special channel tags (e.g. </think>, <tool_call>) during detokenize."""
+    """Preserves Inkling-2, Qwen4, Gemma4, and Muse-Glimmer CONTROL/special channel tags during detokenize."""
     arch = str((getattr(model, "metadata", None) or {}).get("general.architecture", "")).lower()
-    if (arch.startswith("inkling") or arch.startswith("qwen4") or arch.startswith("gemma4")) and hasattr(type(model), "detokenize") and not getattr(model, "_control_detok_patched", False):
+    if (arch.startswith("inkling") or arch.startswith("qwen4") or arch.startswith("gemma4") or arch.startswith("muse") or "glimmer" in arch) and hasattr(type(model), "detokenize") and not getattr(model, "_control_detok_patched", False):
         orig_detok = type(model).detokenize
         try:
             mdl_ref = weakref.ref(model)
@@ -366,6 +366,65 @@ def _enable_control_token_detokenize(model):
         setattr(model, "_control_detok_patched", True)
         setattr(model, "_inkling_detok_patched", True)
 
+
+class _BosAligningFormatter:
+    """Prepends model BOS string when add_bos_token=true but Jinja template omits {{ bos_token }}."""
+
+    def __init__(self, inner, bos_str: str):
+        self._inner = inner
+        self._bos = bos_str
+
+    def __call__(self, *args, **kwargs):
+        resp = self._inner(*args, **kwargs)
+        if self._bos and getattr(resp, "prompt", None) and not resp.prompt.startswith(self._bos):
+            resp.prompt = self._bos + resp.prompt
+        return resp
+
+
+def _patch_model_bos_chat_handler(model) -> None:
+    """Aligns chat_template.default with tokenizer.ggml.add_bos_token=true when template omits bos_token."""
+    if model is None or getattr(model, "_bos_chat_handler_patched", False):
+        return
+    if getattr(model, "chat_handler", None) is not None:
+        return
+    meta = getattr(model, "metadata", None)
+    if not isinstance(meta, dict):
+        return
+    if str(meta.get("tokenizer.ggml.add_bos_token", "")).lower() != "true":
+        return
+    tpl = meta.get("tokenizer.chat_template", "")
+    handlers = getattr(model, "_chat_handlers", None)
+    if not isinstance(tpl, str) or not tpl or not isinstance(handlers, dict) or "chat_template.default" not in handlers:
+        return
+    try:
+        import llama_cpp.llama_chat_format as lcf
+        bos_id = model.token_bos()
+        if not isinstance(bos_id, int) or bos_id < 0:
+            return
+        bos_str = model.detokenize([bos_id], special=True).decode("utf-8", "replace")
+        if not bos_str:
+            return
+        eos_id = model.token_eos()
+        eos_str = model.detokenize([eos_id], special=True).decode("utf-8", "replace") if (isinstance(eos_id, int) and eos_id >= 0) else ""
+        jfmt = lcf.Jinja2ChatFormatter(
+            template=tpl,
+            eos_token=eos_str,
+            bos_token=bos_str,
+            stop_token_ids=[eos_id] if (isinstance(eos_id, int) and eos_id >= 0) else None,
+        )
+        probe = jfmt(messages=[{"role": "user", "content": "Hi"}])
+        if getattr(probe, "prompt", "").startswith(bos_str):
+            setattr(model, "_bos_chat_handler_patched", True)
+            return
+        handlers["chat_template.default"] = lcf.chat_formatter_to_chat_completion_handler(
+            _BosAligningFormatter(jfmt, bos_str)
+        )
+        setattr(model, "_bos_chat_handler_patched", True)
+        print(f"[INFERENCE] Aligned missing BOS token ({bos_str!r}, id={bos_id}) on chat_template.default")
+    except Exception:
+        pass
+
+
 class _ChatStreamDemux:
     """
     Live token-streaming demuxer for main chat_history.
@@ -375,32 +434,65 @@ class _ChatStreamDemux:
     _THOUGHT_OPENERS = (
         "<|channel>thought", "<channel|thought>", "<|channel|>thought",
         "<|channel|>analysis", "<|channel|>reasoning", "<think>", "<thought>",
-        "<|think|>", "<|thought|>", "[thinking]", "[thought]", "[reasoning]",
+        "<|think|>", "<|thought|>", "[thinking]", "[thought]", "[reasoning]", "[draft]",
+        "<|content_thinking|>", "<|message_model|><|content_thinking|>",
         "to=self<|message|>", "<|start|>assistant to=self", "to=self",
         "here's a thinking process:", "here is a thinking process:", "thinking process:",
     )
+    _OPENERS_BY_PROTO = {
+        "gemma4": ("<|channel>thought", "<channel|thought>", "<|channel|>thought", "<|channel|>analysis", "<|channel|>reasoning"),
+        "think_xml": ("<think>", "<thought>", "<|think|>", "<|thought|>", "[thinking]", "[thought]", "[reasoning]", "[draft]"),
+        "harmony_atem": ("to=self<|message|>", "<|start|>assistant to=self", "to=self", "<|message|>"),
+        "inkling": ("<|content_thinking|>", "<|message_model|><|content_thinking|>", "<|think|>", "<think>"),
+        "generic": _THOUGHT_OPENERS,
+    }
     _THOUGHT_CLOSER_RE = re.compile(
         r'(?:<channel\|>|<\/channel\|?>|<\|channel\|?>final|<\|channel\|?>text|'
         r'<\|channel\|?>assistant|<\/think>|<\/thought>|<\/\|think\|>|<\/\|thought\|>|'
-        r'\[\/thinking\]|\[\/thought\]|\[\/reasoning\]|'
+        r'\[\/thinking\]|\[\/thought\]|\[\/reasoning\]|\[\/DRAFT\]|'
+        r'(?:<\|end_message\|>\s*)?(?:<\|message_model\|>)?<\|content_text\|>|'
         r'(?:<\|start\|>assistant\s+)?to=(?!self\b)[^<|\r\n]{1,120}<\|message\|>)',
         re.IGNORECASE,
     )
+    _CLOSER_BY_PROTO = {
+        "gemma4": re.compile(r'(?:<channel\|>|<\/channel\|?>|<\|channel\|?>\s*(?:final|text|assistant))', re.IGNORECASE),
+        "think_xml": re.compile(r'(?:<\/think>|<\/thought>|<\/\|think\|>|<\/\|thought\|>|\[\/thinking\]|\[\/thought\]|\[\/reasoning\]|\[\/DRAFT\])', re.IGNORECASE),
+        "harmony_atem": re.compile(r'(?:(?:<\|start\|>assistant\s+)?to=(?!self\b)[^<|\r\n]{1,120}<\|message\|>)', re.IGNORECASE),
+        "inkling": re.compile(r'(?:(?:<\|end_message\|>\s*)?(?:<\|message_model\|>)?<\|content_text\|>|<\/\|think\|>|<\/think>)', re.IGNORECASE),
+        "generic": _THOUGHT_CLOSER_RE,
+    }
     _TOOL_PREFIX_RE = re.compile(
-        r'(?:<\|tool_call>|<ctrl42>call:|\[TOOL_CALLS\]|<tool_call>|<function=|<\|tool>call:|:[a-zA-Z_][a-zA-Z0-9_]*:\s*\{|'
+        r'(?:<\|tool_call>|<ctrl42>call:|\[TOOL_CALLS\]|<tool_call>|<function=|<\|tool>call:|call:[a-zA-Z_][\w_]*\s*\{|:[a-zA-Z_][a-zA-Z0-9_]*:\s*\{|'
         r'<(?:[a-zA-Z_][\w.-]*:)?function_calls?\b|<\|start\|>assistant\s+to=(?!user\b|commentary\b|final\b|self\b)[\w.-]+<\|message\|>|'
         r'\b(?:delegate_subtask|exact_circuit_sandbox|web_search|read_file|read_file_range|'
         r'write_file|patch_file|list_directory|organize_files|run_terminal_command)\s*\()',
         re.IGNORECASE,
     )
     _THOUGHT_STRIP_RE = re.compile(
-        r'(?i)^(?:\s*(?:<\|start\|>assistant\s+to=self(?:<\|message\|>)?|to=self<\|message\|>|<\|message\|>))+|<\|eom\|>'
+        r'(?i)<\|channel\|?>\s*(?:thought|analysis|reasoning)|<channel\|thought>|'
+        r'<think>|<thought>|<\|think\|>|<\|thought\|>|\[(?:thinking|thought|reasoning|draft)\]|'
+        r'<\|content_thinking\|>|<\|message_model\|>|'
+        r'<\|start\|>assistant\s+to=self(?:<\|message\|>)?|to=self<\|message\|>|<\|message\|>|<\|eom\|>'
     )
-    _VISIBLE_MARKER_RE = re.compile(
-        r'(?i)(?:<\|start\|>assistant\s+)?to=[^<|\r\n]{1,120}<\|message\|>|<\|start\|>assistant\s+to=(?:user|commentary|final)[\w.-]*|<\|message\|>|<\|eom\|>|<\|eot\|>|<\|end_of_text\|>'
+    _COMMON_VISIBLE_MARKER_PAT = (
+        r'<turn\|>|<\|turn>(?:model|user|system)?|<\/turn>|<eos>|<bos>|'
+        r'<\|im_end\|>|<\|im_start\|>(?:assistant|user|system)?|'
+        r'<tool_call\|>|<\|tool_call>|<\|tool_response>|<tool_response\|>|'
+        r'(?:<\|start\|>assistant\s+)?to=[^<|\r\n]{1,120}<\|message\|>|'
+        r'<\|start\|>assistant\s+to=(?:user|commentary|final)[\w.-]*|'
+        r'<\|message\|>|<\|eom\|>|<\|eot\|>|<\|end_of_text\|>'
     )
+    _VISIBLE_MARKER_BY_PROTO = {
+        "gemma4": re.compile(rf'(?i){_COMMON_VISIBLE_MARKER_PAT}|<channel\|>|<\/channel\|?>|<\|channel\|?>\s*(?:final|text|assistant|thought)'),
+        "think_xml": re.compile(rf'(?i){_COMMON_VISIBLE_MARKER_PAT}|<\/think>|<\/thought>|<\/\|think\|>|<\/\|thought\|>'),
+        "harmony_atem": re.compile(rf'(?i){_COMMON_VISIBLE_MARKER_PAT}'),
+        "inkling": re.compile(rf'(?i){_COMMON_VISIBLE_MARKER_PAT}|<\|content_text\|>|<\|end_message\|>|<\|message_model\|>'),
+        "generic": re.compile(rf'(?i){_COMMON_VISIBLE_MARKER_PAT}|<channel\|>|<\/channel\|?>|<\|channel\|?>\s*(?:final|text|assistant|thought)|<\/think>|<\/thought>|<\/\|think\|>|<\/\|thought\|>|<\|content_text\|>|<\|end_message\|>|<\|message_model\|>'),
+    }
+    _VISIBLE_MARKER_RE = _VISIBLE_MARKER_BY_PROTO["generic"]
+    _PARTIAL_CALL_TAIL_RE = re.compile(r'(?i)(?:^|\n)[ \t]*(?:call(?::[a-zA-Z_][\w_]*)?|:[a-zA-Z_][\w_]*:?)\s*$')
 
-    def __init__(self, process_queue, start_in_thought: bool = False):
+    def __init__(self, process_queue, start_in_thought: bool = False, protocol: str = "generic", thinking_enabled: bool = True):
         self._pq = process_queue
         self._buf = ""
         self._in_thought = bool(start_in_thought)
@@ -408,35 +500,69 @@ class _ChatStreamDemux:
         self._visible_pos = 0
         self._suppress_tool = False
         self.streamed_visible = False
+        self._proto = protocol if protocol in self._CLOSER_BY_PROTO else "generic"
+        self._thinking_enabled = bool(thinking_enabled)
+        self._emitted_thought_any = False
+
+    def _emit_thought(self, raw_chunk: str):
+        if not raw_chunk:
+            return
+        clean = self._THOUGHT_STRIP_RE.sub("", raw_chunk)
+        if not self._emitted_thought_any:
+            clean = clean.lstrip("\r\n")
+            if not clean.strip():
+                return
+        if clean and self._thinking_enabled and self._pq:
+            self._pq.put({"status": "thought_log_update", "content": clean})
+            self._pq.put({"status": "thought_stream", "content": clean})
+            self._emitted_thought_any = True
+
+    def _emit_visible(self, raw_chunk: str):
+        if not raw_chunk:
+            return
+        vis_re = self._VISIBLE_MARKER_BY_PROTO.get(self._proto, self._VISIBLE_MARKER_RE)
+        delta = vis_re.sub("", raw_chunk)
+        if "/n" in delta:
+            delta = _STREAM_LITERAL_NL_RE.sub(lambda m: "\n" * (len(m.group(0)) // 2), delta)
+        if delta and self._pq:
+            self._pq.put({"status": "streaming", "content": delta})
+            self.streamed_visible = True
 
     def feed(self, token: str):
         if not token or self._suppress_tool:
             return
         self._buf += token
         lower = self._buf.lower().lstrip()
+        openers = self._OPENERS_BY_PROTO.get(self._proto, self._THOUGHT_OPENERS)
+        closer_re = self._CLOSER_BY_PROTO.get(self._proto, self._THOUGHT_CLOSER_RE)
 
         if not self._in_thought and self._visible_pos == 0:
-            # Hold very short ambiguous leading prefixes before committing to chat_history
-            if len(lower) < 28 and (
-                lower.startswith(("<", "[", "thought", "thinking", "to=", "here's a thinking", "here is a thinking"))
-                and not any(op in lower for op in self._THOUGHT_OPENERS)
-                and not lower.startswith("<|message|>")
+            if len(lower) < 48 and (
+                (
+                    lower.startswith(("<", "[", "thought", "thinking", "to=", "call", "here's a thinking", "here is a thinking"))
+                    or (len(lower) <= 4 and "call".startswith(lower))
+                )
+                and not any(op in lower for op in openers)
+                and not closer_re.search(self._buf)
+                and not self._TOOL_PREFIX_RE.search(self._buf)
+                and not (self._proto in ("harmony_atem", "generic") and lower.startswith("<|message|>"))
             ):
                 return
-            if any(op in lower for op in self._THOUGHT_OPENERS) or lower.startswith(("thought\n", "thought\r\n", "thought:", "<|message|>")):
+            if (
+                any(op in lower for op in openers)
+                or lower.startswith(("thought\n", "thought\r\n", "thought:"))
+                or (self._proto in ("harmony_atem", "generic") and lower.startswith("<|message|>"))
+            ):
                 self._in_thought = True
 
         if self._in_thought:
-            m = self._THOUGHT_CLOSER_RE.search(self._buf)
+            m = closer_re.search(self._buf)
             if m:
-                thought_tail = self._THOUGHT_STRIP_RE.sub("", self._buf[self._thought_pos:m.start()])
-                if thought_tail and self._pq:
-                    self._pq.put({"status": "thought_log_update", "content": thought_tail})
-                    self._pq.put({"status": "thought_stream", "content": thought_tail})
-                if self._pq:
+                self._emit_thought(self._buf[self._thought_pos:m.start()])
+                if self._emitted_thought_any and self._pq:
                     self._pq.put({"status": "thought_close"})
                 self._in_thought = False
-                # Preserve matched header if it is a tool channel so _TOOL_PREFIX_RE catches it
+                self._emitted_thought_any = False
                 matched_hdr = m.group(0)
                 if re.match(r'(?i)^<\|start\|>assistant\s+to=(?!user\b|commentary\b|final\b|self\b)', matched_hdr):
                     self._buf = matched_hdr + self._buf[m.end():]
@@ -447,79 +573,54 @@ class _ChatStreamDemux:
                 if not self._buf:
                     return
             else:
-                # Hold trailing partial Harmony closer/opener so it does not leak into thought_stream
+                # Hold trailing partial closers/openers (<, [, <|, <|start|>, to=) so fragments never leak into thoughts
                 t_tail = self._buf[self._thought_pos:]
                 t_hold = 0
-                idx_st = t_tail.rfind("<|start|>")
-                if idx_st != -1 and len(t_tail) - idx_st < 160:
-                    t_hold = max(t_hold, len(t_tail) - idx_st)
-                idx_p = t_tail.rfind("<|")
-                if idx_p != -1 and len(t_tail) - idx_p < 64:
-                    t_hold = max(t_hold, len(t_tail) - idx_p)
-                idx_to = t_tail.rfind("to=")
-                if idx_to != -1 and len(t_tail) - idx_to < 140:
-                    t_hold = max(t_hold, len(t_tail) - idx_to)
+                for marker, win in (("<|start|>", 160), ("to=", 140), ("<|", 64), ("<", 24), ("[", 24)):
+                    idx = t_tail.rfind(marker)
+                    if idx != -1 and len(t_tail) - idx < win:
+                        t_hold = max(t_hold, len(t_tail) - idx)
                 t_emit_end = len(self._buf) - t_hold
                 if t_emit_end > self._thought_pos:
-                    delta = self._THOUGHT_STRIP_RE.sub("", self._buf[self._thought_pos:t_emit_end])
-                    if delta and self._pq:
-                        self._pq.put({"status": "thought_log_update", "content": delta})
-                        self._pq.put({"status": "thought_stream", "content": delta})
+                    self._emit_thought(self._buf[self._thought_pos:t_emit_end])
                     self._thought_pos = t_emit_end
                 return
 
         m_tool = self._TOOL_PREFIX_RE.search(self._buf[self._visible_pos:])
         if m_tool:
-            pre_tool = self._VISIBLE_MARKER_RE.sub("", self._buf[self._visible_pos:self._visible_pos + m_tool.start()])
-            if pre_tool and self._pq:
-                self._pq.put({"status": "streaming", "content": pre_tool})
-                self.streamed_visible = True
+            self._emit_visible(self._buf[self._visible_pos:self._visible_pos + m_tool.start()])
             self._visible_pos += m_tool.start()
             self._suppress_tool = True
             return
 
-        # Hold trailing '<|start|>', '<|', 'to=', '<', or '[' in case it starts a Harmony header or tool tag
+        # Hold trailing markers/partial bare call: prefix so raw tool markup or tags never flash
         tail = self._buf[self._visible_pos:]
         hold = 0
-        idx_st = tail.rfind("<|start|>")
-        if idx_st != -1 and len(tail) - idx_st < 160:
-            hold = max(hold, len(tail) - idx_st)
-        idx_to = tail.rfind("to=")
-        if idx_to != -1 and len(tail) - idx_to < 140:
-            hold = max(hold, len(tail) - idx_to)
-        idx_pipe = tail.rfind("<|")
-        if idx_pipe != -1 and len(tail) - idx_pipe < 64:
-            hold = max(hold, len(tail) - idx_pipe)
-        for marker in ("<", "["):
+        for marker, win in (("<|start|>", 160), ("to=", 140), ("<|", 64), ("<", 24), ("[", 24)):
             idx = tail.rfind(marker)
-            if idx != -1 and len(tail) - idx < 24:
+            if idx != -1 and len(tail) - idx < win:
                 hold = max(hold, len(tail) - idx)
+        m_call_tail = self._PARTIAL_CALL_TAIL_RE.search(tail)
+        if m_call_tail and len(tail) - m_call_tail.start() < 48:
+            hold = max(hold, len(tail) - m_call_tail.start())
         emit_end = len(self._buf) - hold
         if emit_end > self._visible_pos:
-            delta = self._VISIBLE_MARKER_RE.sub("", self._buf[self._visible_pos:emit_end])
-            if delta and self._pq:
-                self._pq.put({"status": "streaming", "content": delta})
-                self.streamed_visible = True
+            self._emit_visible(self._buf[self._visible_pos:emit_end])
             self._visible_pos = emit_end
 
     def finish(self):
         if self._in_thought:
-            thought_tail = self._THOUGHT_STRIP_RE.sub("", self._buf[self._thought_pos:])
-            if thought_tail and self._pq:
-                self._pq.put({"status": "thought_log_update", "content": thought_tail})
-                self._pq.put({"status": "thought_stream", "content": thought_tail})
-            if self._pq:
+            self._emit_thought(self._buf[self._thought_pos:])
+            if self._emitted_thought_any and self._pq:
                 self._pq.put({"status": "thought_close"})
             self._in_thought = False
+            self._emitted_thought_any = False
             self._thought_pos = len(self._buf)
             return
         if self._suppress_tool:
             return
         if len(self._buf) > self._visible_pos and not self._TOOL_PREFIX_RE.search(self._buf[self._visible_pos:]):
-            delta = self._VISIBLE_MARKER_RE.sub("", self._buf[self._visible_pos:])
-            if delta and self._pq:
-                self._pq.put({"status": "streaming", "content": delta})
-                self.streamed_visible = True
+            self._emit_visible(self._buf[self._visible_pos:])
             self._visible_pos = len(self._buf)
 
 
@@ -535,7 +636,7 @@ _STREAM_THOUGHT_OPENERS_CLEAN_RE = re.compile(
     r"(?i)<think>|<thought>|<\|think\|>|<\|channel>thought|<channel\|thought>|<\|channel\|?>analysis|<\|channel\|?>thought|<\|channel\|?>reasoning|<\|im_start\|>thought|(?:<\|message_model\>)?<\|content_thinking\>|<\|message_model\>|<\|end_message\>|<\|content_model_end_sampling\>|<\|start\|>assistant\s+to=[^<|\r\n]{1,120}(?:<\|message\|>)?|to=[^<|\r\n]{1,120}<\|message\|>|to=self|<\|message\|>|<\|eom\|>|<\|eot\|>|\[draft\]|\[thinking\]|\[thought\]|\[reasoning\]|^thought[\s:]+|here's a thinking process:?|here is a thinking process:?|^thinking process:?|[\u27e6⟦]"
 )
 _STREAM_MID_TOOL_RE = re.compile(
-    r'(?:(?:<\|start\|>assistant\s+)?to=(?!user\b|commentary\b|final\b|self\b)[^<|\r\n]{1,120}<\|message\|>|<\|start\|>assistant\s+to=(?!user\b|commentary\b|final\b|self\b)[\w.-]+|<(?:[a-zA-Z_][\w.-]*:)?(?:tool_call|function_calls?)\b|<\|tool_call>|<ctrl42>call:|\[TOOL_CALLS\]|<function=[\w_]+>)',
+    r'(?:(?:<\|start\|>assistant\s+)?to=(?!user\b|commentary\b|final\b|self\b)[^<|\r\n]{1,120}<\|message\|>|<\|start\|>assistant\s+to=(?!user\b|commentary\b|final\b|self\b)[\w.-]+|<(?:[a-zA-Z_][\w.-]*:)?(?:tool_call|function_calls?)\b|<\|tool_call>|<ctrl42>call:|call:[a-zA-Z_][\w_]*\s*\{|\[TOOL_CALLS\]|<function=[\w_]+>)',
     re.IGNORECASE,
 )
 _STREAM_LITERAL_NL_RE = re.compile(r'(?<![a-zA-Z0-9_:\\/])(?:/n)+(?![a-z][a-z0-9_]*)')
@@ -5116,6 +5217,7 @@ class ChatbotApp:
                     m.chat_format = "llama-2"
             else:
                 m.chat_format = "llama-2"
+        _patch_model_bos_chat_handler(m)
 
     def _prepare_model_swap_target(self, raw_level, target_tier=None):
         """Resolve integer persona level, tier key, and absolute model path."""
@@ -5142,7 +5244,9 @@ class ChatbotApp:
         if SYSTEM_MONITOR_LOADED and getattr(self, "gpu_handle", None):
             try:
                 mem = nvidia_ml.nvmlDeviceGetMemoryInfo(self.gpu_handle)
-                if mem.free / (1024**2) < 600:
+                _sc_raw = (getattr(self, "config", None) or {}).get("apex_vram_floor_mb", 420)
+                _sc_floor = max(200, int(_sc_raw)) if _sc_raw is not None and int(_sc_raw) > 0 else 200
+                if mem.free / (1024**2) < _sc_floor:
                     return False
             except Exception:
                 pass
@@ -6217,6 +6321,7 @@ class ChatbotApp:
         if getattr(self, "soft_halt_event", None) is not None:
             self.soft_halt_event.clear()
         if isinstance(getattr(self, "state", None), dict):
+            self.state["was_halted"] = False
             self.state["soft_halt_mode"] = None
             self.state["active_phase"] = "generating"
             self.state["active_tool_name"] = None
@@ -6776,6 +6881,11 @@ class ChatbotApp:
             else 0.0
         )
         if exps_to_cpu and hao_preset in ("Auto", "CUDA_Host") and fitted_blocks >= total_layers and per_layer_exp_mb > 0:
+            try:
+                _cfg_fl = int((getattr(self, "config", None) or {}).get("apex_vram_floor_mb", 420))
+            except Exception:
+                _cfg_fl = 420
+            _calc_fl = float(max(250, _cfg_fl)) if _cfg_fl > 0 else 250.0
             gpu_exp_layers, leftover_vram_mb = ChatbotApp._compute_moe_gpu_exp_layers(
                 vram_budget_mb=float(targeted_reserve_vram_mb),
                 spine_mb=effective_weight_vram_mb,
@@ -6783,7 +6893,7 @@ class ChatbotApp:
                 per_layer_exp_mb=per_layer_exp_mb,
                 total_blocks=trunk_blocks,
                 n_ubatch=512,
-                vram_floor_mb=550.0,
+                vram_floor_mb=_calc_fl,
                 layer_offset=int(getattr(self, "state", {}).get("vram_layer_offset", 0) or 0),
             )
         else:
@@ -7003,6 +7113,77 @@ class ChatbotApp:
         return arr, keepalive
 
     @staticmethod
+    def _get_model_channel_protocol(model=None, model_path: str = "") -> str:
+        """Returns active model channel protocol: 'gemma4', 'harmony_atem', 'inkling', 'think_xml', or 'generic'."""
+        meta = getattr(model, "metadata", None) if model is not None else None
+        meta = meta if isinstance(meta, dict) else {}
+        tpl = str(meta.get("tokenizer.chat_template", "") or "")
+        arch = str(meta.get("general.architecture", "") or "").lower()
+        base = os.path.basename(model_path or "").lower()
+        if arch.startswith("gemma4") or "<|channel>thought" in tpl or "<channel|>" in tpl or (not tpl and "gemma" in base):
+            return "gemma4"
+        if "atem:function_calls" in tpl or ("to=self" in tpl and "<|message|>" in tpl) or any(k in arch or k in base for k in ("muse", "glimmer", "atem")):
+            return "harmony_atem"
+        if arch.startswith("inkling") or "<|content_thinking|>" in tpl:
+            return "inkling"
+        if "<think>" in tpl or "</think>" in tpl or arch.startswith(("qwen3", "qwen4", "nemotron", "granite", "olmo", "deepseek")) or any(k in base for k in ("cascade", "nemotron", "qwen", "granite", "olmo", "deepseek", "r1", "qwq", "phi-4")):
+            return "think_xml"
+        return "generic"
+
+    @staticmethod
+    def _prompt_ends_with_preopened_thought(model=None, messages=None, chat_template_kwargs=None, model_path: str = "") -> bool:
+        """Detects from the model's real Jinja template whether the next turn opens inside a thought channel."""
+        ctk = chat_template_kwargs if isinstance(chat_template_kwargs, dict) else {}
+        if ctk.get("enable_thinking") is False or str(ctk.get("reasoning_effort", "")).lower() == "off":
+            return False
+        meta = getattr(model, "metadata", None) if model is not None else None
+        tpl = meta.get("tokenizer.chat_template", "") if isinstance(meta, dict) else ""
+        if isinstance(tpl, str) and tpl:
+            last_is_tool = bool(isinstance(messages, list) and messages and str(messages[-1].get("role", "")).lower() == "tool")
+            think_on = bool(ctk.get("enable_thinking", True))
+            effort = str(ctk.get("reasoning_effort", "") or "").lower()
+            cache_key = (last_is_tool, think_on, effort)
+            cache = getattr(model, "_serenity_preopen_cache", None)
+            if not isinstance(cache, dict):
+                cache = {}
+                try:
+                    setattr(model, "_serenity_preopen_cache", cache)
+                except Exception:
+                    pass
+            if cache_key in cache:
+                return bool(cache[cache_key])
+            try:
+                import llama_cpp.llama_chat_format as lcf
+                probe_msgs = (
+                    [
+                        {"role": "system", "content": "S"},
+                        {"role": "user", "content": "U"},
+                        {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "f", "arguments": {"x": 1}}}]},
+                        {"role": "tool", "tool_call_id": "c1", "name": "f", "content": "ok"},
+                    ]
+                    if last_is_tool
+                    else [{"role": "system", "content": "S"}, {"role": "user", "content": "U"}]
+                )
+                jfmt = lcf.Jinja2ChatFormatter(template=tpl, eos_token="", bos_token="", add_generation_prompt=True)
+                kw = {"enable_thinking": think_on}
+                if effort in ("low", "medium", "high", "xhigh", "off"):
+                    kw["reasoning_effort"] = effort
+                try:
+                    rendered = jfmt(messages=probe_msgs, **kw)
+                except ValueError:
+                    kw.pop("reasoning_effort", None)
+                    rendered = jfmt(messages=probe_msgs, **kw)
+                res = bool(re.search(
+                    r'(?i)(?:<think>|<thought>|<\|think\|>|<\|thought\|>|<\|channel\|?>\s*(?:thought|analysis|reasoning)|<\|content_thinking\|>)\s*$',
+                    getattr(rendered, "prompt", "") or "",
+                ))
+                cache[cache_key] = res
+                return res
+            except Exception:
+                pass
+        return ChatbotApp._is_preopened_thought_model(model, model_path)
+
+    @staticmethod
     def _is_qwen4_model(model=None, model_path: str = "") -> bool:
         arch = str((getattr(model, "metadata", None) or {}).get("general.architecture", "")).lower()
         if arch.startswith("qwen4"):
@@ -7011,27 +7192,143 @@ class ChatbotApp:
 
     @staticmethod
     def _is_preopened_thought_model(model=None, model_path: str = "") -> bool:
+        meta = getattr(model, "metadata", None) if model is not None else None
+        if isinstance(meta, dict) and isinstance(meta.get("tokenizer.chat_template"), str) and meta.get("tokenizer.chat_template"):
+            return ChatbotApp._prompt_ends_with_preopened_thought(
+                model, [{"role": "user", "content": "Hi"}], {"enable_thinking": True}, model_path
+            )
         if ChatbotApp._is_qwen4_model(model, model_path):
             return True
-        arch = str((getattr(model, "metadata", None) or {}).get("general.architecture", "")).lower()
-        if arch.startswith(("qwen3", "qwen4")) or any(k in arch for k in ("muse", "glimmer", "atem")):
+        arch = str((meta or {}).get("general.architecture", "")).lower()
+        if arch.startswith(("qwen3", "qwen4", "nemotron_h", "granite", "olmo")) or any(k in arch for k in ("muse", "glimmer", "atem")):
             return True
         base = os.path.basename(model_path or "").lower()
-        return any(k in base for k in ("qwen3", "qwen3.5", "qwen3_5", "qwen4", "muse", "glimmer", "atem"))
+        return any(k in base for k in ("qwen3", "qwen3.5", "qwen3_5", "qwen4", "muse", "glimmer", "atem", "cascade", "lightning", "granite-4", "olmo-3"))
+
+    @staticmethod
+    def _get_protocol_clean_patterns(protocol: str = "generic") -> Tuple[List[str], str, str]:
+        """Returns (closers_patterns, opener_re_str, tag_clean_pattern) scoped to the active model protocol."""
+        common_tool_tags = (
+            r'<\/?(?:(?:[a-zA-Z_][\w.-]*:)?(?:tool_call|tool_response|tools|function_calls?|function|invoke|param(?:eter)?|arg_key|arg_value))[^>]*>|'
+            r'<\|tool_call>|<tool_call\|>|<\|tool_response>|<tool_response\|>|<\|tool>|<tool\|>|<ctrl42>|<\/ctrl42>|\[TOOL_CALLS\]'
+        )
+        common_turn_tags = (
+            r'<｜(?:start|end)▁of▁sentence｜>|<\|(?:Bot|User|System|Tool)\|>[ \t]*|'
+            r'<\|(?:system|user|assistant|tool)\|>[ \t]*|'
+            r'[\u27e6\u27e7⟦⟧]|here\'s a thinking process:?|here is a thinking process:?'
+        )
+        if protocol == "gemma4":
+            closers = [
+                r'<\|channel>text', r'<\|channel>assistant', r'<\|channel\|>final',
+                r'<\|channel\|>text', r'<\|channel\|>assistant', r'<channel\|>', r'<\/channel\|>',
+            ]
+            openers = r'<\|channel>thought|<channel\s*\|?>|<\|channel\|?>analysis|<\|channel\|?>thought|<\|channel\|?>reasoning|here\'s a thinking process|here is a thinking process'
+            tag_pat = (
+                r'(?i)<\|channel>thought|<channel\|thought>|<\|channel\|?>analysis|<\|channel\|?>thought|<\|channel\|?>reasoning|'
+                r'<\|channel\|?>final|<\|channel\|?>text|<\|channel\|?>assistant|<channel\s*\|?>|<\|channel>text|<\|channel>assistant|<channel\|>|<\/channel\|>|'
+                rf'<\|?turn\|?>|<turn\|>|<\/turn>|<eos>|<bos>|{common_tool_tags}|{common_turn_tags}'
+            )
+            return closers, openers, tag_pat
+        if protocol == "think_xml":
+            closers = [
+                r'<\/think>', r'<\/thought>', r'<\/\|think\|>', r'<\/\|thought\|>',
+                r'\[\/THOUGHT\]', r'\[\/thought\]', r'\[\/thinking\]', r'\[\/reasoning\]', r'\[\/DRAFT\]',
+                r'[\u27e7⟧]\s*<\/think>', r'[\u27e7⟧]',
+            ]
+            openers = r'<think>|<thought>|\[DRAFT\]|\[thinking\]|\[thought\]|\[reasoning\]|\[THOUGHT\]|<\|think\|>|<\|thought\|>|<\|im_start\|?>thought|here\'s a thinking process|here is a thinking process|[\u27e6⟦]'
+            tag_pat = (
+                r'(?i)<think>|<thought>|\[DRAFT\]|\[thinking\]|\[thought\]|\[reasoning\]|\[THOUGHT\]|\[\/THOUGHT\]|'
+                r'<\/think>|<\/thought>|<\/\|think\|>|<\/\|thought\|>|<\|think\|>|<\|thought\|>|<\/\|thought>|'
+                r'<\|im_start\|?>thought|<\|im_end\|?>|\[\/DRAFT\]|\[\/thinking\]|\[\/thought\]|\[\/reasoning\]|'
+                rf'<eos>|<bos>|<s>|</s>|{common_tool_tags}|{common_turn_tags}'
+            )
+            return closers, openers, tag_pat
+        if protocol == "harmony_atem":
+            closers = [
+                r'<\|start\|>assistant\s+to=(?!self\b)[\w.-]+(?:<\|message\|>)?',
+                r'to=(?:user|commentary|final)<\|message\|>',
+            ]
+            openers = r'to=self|<\|start\|>assistant\s+to=self|<\|message\|>'
+            tag_pat = (
+                r'(?i)<\|start\|>assistant\s+to=[\w.-]+(?:<\|message\|>)?|'
+                r'to=[\w.-]+<\|message\|>|<\|message\|>|<\|start\|>|<\|end\|>|<\|eom\|>|<\|eot\|>|<\|end_of_text\|>|'
+                rf'{common_tool_tags}|{common_turn_tags}'
+            )
+            return closers, openers, tag_pat
+        if protocol == "inkling":
+            closers = [
+                r'(?:<\|end_message\|>\s*)?(?:<\|message_model\|>)?<\|content_text\|>',
+                r'<\/\|think\|>', r'<\/think>',
+            ]
+            openers = r'<\|think\|>|<think>|<\|content_thinking\|>|<\|message_model\|>'
+            tag_pat = (
+                r'(?i)<\/?think>|<\/?\|think\|>|<\|content_thinking\|>|<\|content_text\|>|'
+                rf'<\|message_model\|>|<\|end_message\|>|<\|content_model_end_sampling\|>|{common_tool_tags}|{common_turn_tags}'
+            )
+            return closers, openers, tag_pat
+        closers_patterns = [
+            r'<\/think>', r'<\/thought>', r'<\/\|think\|>', r'<\/\|thought\|>',
+            r'\[\/THOUGHT\]', r'\[\/thought\]', r'\[\/thinking\]', r'\[\/reasoning\]', r'\[\/DRAFT\]',
+            r'<\|channel>text', r'<\|channel>assistant', r'<\|channel\|>final', r'<\|channel\|>text', r'<\|channel\|>assistant',
+            r'<channel\|>', r'<\/channel\|>',
+            r'[\u27e7⟧]\s*<\/think>', r'[\u27e7⟧]',
+            r'<\|start\|>assistant\s+to=(?!self\b)[\w.-]+(?:<\|message\|>)?', r'to=(?:user|commentary|final)<\|message\|>',
+        ]
+        openers = r'<think>|<thought>|\[DRAFT\]|\[thinking\]|\[thought\]|\[reasoning\]|\[THOUGHT\]|<\|channel>thought|<channel\s*\|?>|<\|channel\|?>analysis|<\|channel\|?>thought|<\|channel\|?>reasoning|<\|think\|>|<\|thought\|>|<\|im_start\|?>thought|to=self|here\'s a thinking process|here is a thinking process|[\u27e6⟦]'
+        tag_pat = (
+            r'(?i)<think>|<thought>|\[DRAFT\]|\[thinking\]|\[thought\]|\[reasoning\]|\[THOUGHT\]|\[\/THOUGHT\]|'
+            r'<\|channel>thought|<channel\|thought>|<\|channel\|?>analysis|<\|channel\|?>thought|<\|channel\|?>reasoning|'
+            r'<\|channel\|?>final|<\|channel\|?>text|<\|channel\|?>assistant|<channel\s*\|?>|'
+            r'<\/think>|<\/thought>|<\/\|think\|>|<\/\|thought\|>|<\|think\|>|<\|thought\|>|<\/\|thought>|'
+            r'<\|im_start\|?>thought|<\|im_end\|?>|\[\/DRAFT\]|\[\/thinking\]|\[\/thought\]|\[\/reasoning\]|'
+            r'<\|channel>text|<\|channel>assistant|<channel\|>|<\/channel\|>|'
+            rf'{common_tool_tags}|<\|?turn\|?>|<turn\|>|<\/turn>|<eos>|<bos>|'
+            r'<\|start\|>assistant\s+to=[\w.-]+(?:<\|message\|>)?|'
+            r'to=[\w.-]+<\|message\|>|<\|message\|>|<\|start\|>|<\|end\|>|<\|eom\|>|<\|eot\|>|'
+            rf'{common_turn_tags}'
+        )
+        return closers_patterns, openers, tag_pat
+
+    @staticmethod
+    def _has_ui_tag_leak(text: str, protocol: str = "generic") -> bool:
+        """Returns True if UI chat_history contains leaked wrapper/tool/thought tags for the active protocol."""
+        if not text:
+            return False
+        always_leaks = (
+            "<tool_call>", "</tool_call>", "<|tool_call>", "<tool_call|>",
+            "<function=", "</function>", "<atem:", "<ctrl42>", "[TOOL_CALLS]",
+            "<turn|>", "<|turn>", "<|im_end|>", "<|im_start|>", "<|eom|>",
+            "<|eot|>", "<|start|>", "<|message|>", "to=self", "to=commentary",
+        )
+        if any(t in text for t in always_leaks) or re.search(r'(?im)^\s*call:[a-zA-Z_][\w_]*\s*\{', text):
+            return True
+        if protocol == "gemma4":
+            return any(t in text for t in ("<|channel>", "<channel|>"))
+        if protocol == "think_xml":
+            return any(t in text for t in ("<think>", "</think>", "<thought>", "</thought>"))
+        if protocol == "inkling":
+            return any(t in text for t in ("<|content_thinking|>", "<|content_text|>", "</|think|>"))
+        if protocol == "harmony_atem":
+            return False
+        return any(t in text for t in ("<think>", "</think>", "<thought>", "</thought>", "<|channel>", "<channel|>", "<|content_thinking|>", "<|content_text|>"))
 
     def _build_chat_template_kwargs(self, thinking_enabled: bool, r_strength: str = "medium") -> Dict[str, Any]:
         rs = str(r_strength or "medium").lower().strip()
+        tpl = str(((getattr(getattr(self, "model", None), "metadata", None) or {}) if isinstance(getattr(getattr(self, "model", None), "metadata", None), dict) else {}).get("tokenizer.chat_template", ""))
         if self._is_qwen4_model(getattr(self, "model", None), getattr(self, "model_path", "")):
             if not thinking_enabled or rs == "off":
                 return {"enable_thinking": False, "reasoning_effort": "off"}
             q4_effort = rs if rs in ("low", "high", "xhigh") else "high"
             return {"enable_thinking": True, "reasoning_effort": q4_effort}
         effort_mapped = rs if rs in ("low", "medium", "high", "xhigh") else "medium"
-        return {
+        res: Dict[str, Any] = {
             "enable_thinking": bool(thinking_enabled),
             "reasoning_effort": effort_mapped if thinking_enabled else "low",
             "reasoning_strength": rs if thinking_enabled else "low",
         }
+        if "truncate_history_thinking" in tpl:
+            res["truncate_history_thinking"] = True
+        return res
 
     @staticmethod
     def _create_llama_instance(**llama_kwargs):
@@ -7142,13 +7439,16 @@ class ChatbotApp:
                 print(f"[ENGINE] Applied Ctypes tensor_buft_overrides: {override_tensors} -> {_host_label}")
             if need_moe_cache_wrap:
                 print(f"[ENGINE] Applied Ctypes MoE GPU Cache: {moe_cache_mib} MiB (cpu_share={moe_cache_cpu_share:.2f})")
+            _patch_model_bos_chat_handler(mdl)
             return mdl
 
         if "mtp_model_path" not in _sig_params:
             llama_kwargs.pop("mtp_model_path", None)
         if "n_mtp_steps" not in _sig_params:
             llama_kwargs.pop("n_mtp_steps", None)
-        return Llama(**llama_kwargs)
+        mdl = Llama(**llama_kwargs)
+        _patch_model_bos_chat_handler(mdl)
+        return mdl
 
     def _resolve_moe_override_config(
         self,
@@ -7938,14 +8238,19 @@ class ChatbotApp:
                 self.process_queue.put({"status": "thinking_status", "content": "Engine Stall: Check VRAM/Path logs."})
                 raise e
             
-            # --- APEX VRAM-FIRST (500MB Floor Check) ---
-            if SYSTEM_MONITOR_LOADED and self.gpu_handle:
+            # --- APEX VRAM-FIRST (Configurable Floor Check; 0 = disabled) ---
+            try:
+                _apex_raw = (getattr(self, "config", None) or {}).get("apex_vram_floor_mb", 420)
+                _apex_floor_mb = int(_apex_raw) if _apex_raw is not None else 420
+            except Exception:
+                _apex_floor_mb = 420
+            if SYSTEM_MONITOR_LOADED and self.gpu_handle and _apex_floor_mb > 0:
                 try:
                     mem = nvidia_ml.nvmlDeviceGetMemoryInfo(self.gpu_handle)
                     free_mb = mem.free / (1024**2)
-                    if free_mb < 500:
-                        print(f"[APEX] VRAM floor breached ({free_mb:.0f}MB < 500MB). Self-healing...")
-                        current_offset = self.state.get("vram_layer_offset", 0)
+                    current_offset = int(self.state.get("vram_layer_offset", 0) or 0)
+                    if free_mb < _apex_floor_mb and current_offset > -6:
+                        print(f"[APEX] VRAM floor breached ({free_mb:.0f}MB < {_apex_floor_mb}MB). Self-healing...")
                         self.state["vram_layer_offset"] = current_offset - 1
                         if not is_subagent_swap:
                             print(f"[APEX] VRAM floor breached. Cooling down before retry...")
@@ -8202,9 +8507,6 @@ class ChatbotApp:
             r_strength = str(self.config.get("reasoning_strength", self.config.get("muse_reasoning_strength", "medium"))).lower().strip()
             if r_strength == "minimal": r_strength = "low"
             elif r_strength == "maximum": r_strength = "xhigh"
-            if self.model_path and "muse" in self.model_path.lower() and "glimmer" in self.model_path.lower():
-                if r_strength != "off":
-                    sys_content += f"\nReasoning strength: {r_strength}"
             needs_time = (not is_true_signal) or bool(re.search(r'(?i)\b(?:time|date|today|tomorrow|yesterday|now|current|year|month|day|week|schedule|weather|news|latest)\b', user_message or ""))
             if needs_time:
                 time_grounding = f"\n[TIME GROUNDING]: Current local date and time is {datetime.now().strftime('%Y-%m-%d %H:%M:%S (%A)')}."
@@ -8384,13 +8686,19 @@ class ChatbotApp:
             tools = self.tool_registry.get_definitions(self.active_persona_level, user_query=user_message)
             native_tools = None
             if tools and self.active_persona_level >= 2:
+                _enabled_tool_names = {
+                    t.get("function", {}).get("name")
+                    for t in tools
+                    if isinstance(t, dict) and t.get("function", {}).get("name")
+                }
+                _ex_read = "read_file" if "read_file" in _enabled_tool_names else ("read_file_range" if "read_file_range" in _enabled_tool_names else "enabled tools")
                 if is_true_signal:
                     chaining_rule = "\n[TOOLS]: Call tools directly with full paths; chain until resolved."
                 else:
                     chaining_rule = (
                         "\n[AUTONOMOUS TOOL CHAINING]: Invoke needed tools immediately—never announce tool calls in prose, "
                         "hesitate, or ask permission before searching/reading/inspecting. Chain multiple tool calls (in one turn "
-                        "or step-by-step across turns, e.g. `list_directory` -> `read_file` on each relevant file -> verify/act) "
+                        f"or step-by-step across turns, e.g. `list_directory` -> `{_ex_read}` on each relevant file -> verify/act) "
                         "until every part of the user's request is resolved with verified data; never stop after a single tool call "
                         "when unread files or unanswered sub-questions remain."
                     )
@@ -8405,8 +8713,22 @@ class ChatbotApp:
                 else:
                     tool_defs = self.tool_registry.get_python_stubs(self.active_persona_level, user_query=user_message)
                     sys_clean += f"\n[PROGRAMMATIC TOOL CALLING]: To retrieve live data or execute system actions, invoke tools via Python function calls (e.g. `web_search(query='...')`).{chaining_rule}\n{tool_defs}"
-                if self.config.get("expanded_file_access", False):
-                    sys_clean += "\n[LOCAL FILE ACCESS]: The user has explicitly authorized local file access via `read_file`, `read_file_range`, `list_directory`, `write_file`, `patch_file`, and `organize_files`. Fulfill local file requests directly using these tools instead of refusing on security grounds; protected OS and secret files are enforced automatically by the tool layer. Always pass exact full verbatim paths in tool calls; never abbreviate with '...'."
+                _extra_roots = [
+                    r.strip().strip("\"'")
+                    for r in re.split(r"[;,\r\n]+", str(self.config.get("expanded_file_roots", "") or ""))
+                    if r.strip().strip("\"'")
+                ]
+                if self.config.get("expanded_file_access", False) or _extra_roots:
+                    _avail_file_tools = [
+                        n for n in ("read_file", "read_file_range", "list_directory", "write_file", "patch_file", "organize_files")
+                        if n in _enabled_tool_names
+                    ]
+                    if _avail_file_tools:
+                        _ft_str = ", ".join(f"`{n}`" for n in _avail_file_tools)
+                        _roots_note = ""
+                        if _extra_roots:
+                            _roots_note = f" Extra allowed project roots: {', '.join(_extra_roots)}."
+                        sys_clean += f"\n[LOCAL FILE ACCESS]: The user has explicitly authorized local file access via {_ft_str}.{_roots_note} Fulfill local file requests directly using these enabled tools instead of refusing on security grounds; protected OS and secret files are enforced automatically by the tool layer. Always pass exact full verbatim paths in tool calls; never abbreviate with '...'."
                 try:
                     from System.serenity_mail_courier import build_s2s_runtime_context
                     _s2s_ctx = build_s2s_runtime_context(self, self.active_persona_level)
@@ -8576,47 +8898,17 @@ class ChatbotApp:
             
             # GIL-Safety: Internal Streaming with Thought Stream Demuxing & Draft Rollback Protection
             thinking_enabled = (r_strength != "off") and bool(self.config.get("thinking_checkbox", True))
-            preopened_thought = bool(self._is_preopened_thought_model(getattr(self, "model", None), getattr(self, "model_path", "")) and thinking_enabled)
-            full_resp = ""
-            in_thought_channel = preopened_thought
-            thought_detected = preopened_thought
-            stream_lead_buffer = ""
-            streamed_draft_to_ui = False
-            streamed_answer_chars = 0
-            streamed_thought_chars = 0
-            thought_end_pos = None
-            openers_exact = (
-                "<think>", "<thought>", "<|think|>", "<|channel>thought", "<channel|thought>",
-                "<|channel|>analysis", "<|channel|>thought", "<|channel|>reasoning",
-                "<|im_start|>thought", "<|im_start>thought", "[draft]", "[thinking]", "[thought]", "[reasoning]",
-                "to=self<|message|>", "<|start|>assistant to=self", "to=self",
-                "here's a thinking process:", "here is a thinking process:", "thinking process:", "\u27e6", "⟦"
+            channel_proto = ChatbotApp._get_model_channel_protocol(getattr(self, "model", None), getattr(self, "model_path", ""))
+            preopened_thought = bool(
+                thinking_enabled
+                and ChatbotApp._prompt_ends_with_preopened_thought(
+                    getattr(self, "model", None),
+                    msgs,
+                    params.get("chat_template_kwargs"),
+                    getattr(self, "model_path", ""),
+                )
             )
-            closers = [
-                "</think>", "</thought>", "</|think|>", "<channel|>", "</channel|>",
-                "[/draft]", "[/thinking]", "[/thought]", "[/reasoning]", "⟧</think>", "⟧",
-                "<|channel>text", "<|channel>assistant", "<|channel|>final", "<|channel|>text",
-                "<|start|>assistant to=user", "to=user<|message|>"
-            ]
-
-
-            def _is_thought_opening(text):
-                if not text: return False
-                t_lower = text.lower().strip()
-                t_raw_lower = text.lower().lstrip()
-                if any(op in t_lower for op in openers_exact):
-                    return True
-                if t_raw_lower.startswith("thought\n") or t_raw_lower.startswith("thought\r\n") or t_raw_lower.startswith("thought ") or t_raw_lower.startswith("thought:"):
-                    return True
-                if t_raw_lower.startswith("thought") and len(t_raw_lower) <= 12 and ("\n" in text or len(text.strip()) == len("thought")):
-                    return True
-                if t_raw_lower.startswith("<|message|>"):
-                    return True
-                if t_raw_lower.startswith("here's a thinking process") or t_raw_lower.startswith("here is a thinking process") or t_raw_lower.startswith("thinking process:") or t_raw_lower.startswith("\u27e6") or t_raw_lower.startswith("⟦"):
-                    return True
-                return False
-
-            thinking_enabled = (r_strength != "off") and bool(self.config.get("thinking_checkbox", True))
+            full_resp = ""
 
             t_gen_start = time.time()
             ttft_recorded = False
@@ -8627,6 +8919,12 @@ class ChatbotApp:
             self._ensure_model_chat_format(self.model)
             gen_iterator, msgs = self._open_guarded_chat_stream(
                 msgs, params, tier=self.current_model_tier, level=self.active_persona_level
+            )
+            turn0_demux = _ChatStreamDemux(
+                self.process_queue,
+                start_in_thought=preopened_thought,
+                protocol=channel_proto,
+                thinking_enabled=thinking_enabled,
             )
 
             while True:
@@ -8674,6 +8972,7 @@ class ChatbotApp:
                     if in_reasoning_delta:
                         in_reasoning_delta = False
                         full_resp += "</think>"
+                        turn0_demux.feed("</think>")
                     ChatbotApp._accumulate_delta_tool_calls(structured_tc_acc, tc_deltas0)
                     if not ttft_recorded:
                         ttft = time.time() - t_gen_start
@@ -8707,115 +9006,21 @@ class ChatbotApp:
                     if token_count % 3 == 0:
                         self.process_queue.put({
                             "status": "status_phase", 
-                            "phase": "reasoning" if in_thought_channel else "generating", 
+                            "phase": "reasoning" if turn0_demux._in_thought else "generating", 
                             "tokens": token_count, 
                             "speed": cur_speed
                         })
-                    
-                    if not thought_detected:
-                        if _is_thought_opening(full_resp):
-                            thought_detected = True
-                            in_thought_channel = True
-                            if streamed_draft_to_ui:
-                                self.process_queue.put({"status": "streaming_replace", "content": ""})
-                                streamed_draft_to_ui = False
-                            stream_lead_buffer = ""
-                            m_close = _STREAM_CLOSERS_RE.search(full_resp)
-                            if m_close:
-                                in_thought_channel = False
-                                thought_end_pos = m_close.end()
-                                thought_part = full_resp[:m_close.start()]
-                                clean_t = _STREAM_THOUGHT_OPENERS_CLEAN_RE.sub('', thought_part).strip()
-                                if clean_t and thinking_enabled:
-                                    self.process_queue.put({"status": "thought_stream", "content": clean_t})
-                                streamed_thought_chars = len(thought_part)
-                                raw_ans = full_resp[thought_end_pos:]
-                                ans_after = _STREAM_TRANSITION_HEADER_RE.sub('', raw_ans).lstrip('\r\n')
-                                if '/n' in ans_after:
-                                    ans_after = _STREAM_LITERAL_NL_RE.sub(lambda m: '\n' * (len(m.group(0)) // 2), ans_after)
-                                _ans_s = ans_after.lstrip()
-                                _is_raw_tc = _ans_s.startswith(("<|tool_call", "<ctrl42>call:", "<|tool>call:", "<tool_call>", "[TOOL_CALLS]", "<function=", "<function_calls", "<atem:", "<|start|>assistant to="))
-                                if ans_after and not _is_raw_tc and not (_ans_s.startswith(("<|", "to=", "<channel")) and len(_ans_s) < 50):
-                                    self.process_queue.put({"status": "streaming", "content": ans_after})
-                                    streamed_answer_chars = len(ans_after)
-                            else:
-                                clean_t = _STREAM_THOUGHT_OPENERS_CLEAN_RE.sub('', full_resp)
-                                if clean_t and thinking_enabled:
-                                    self.process_queue.put({"status": "thought_stream", "content": clean_t})
-                                streamed_thought_chars = len(full_resp)
-                        elif (full_resp.strip().startswith("<") or full_resp.strip().startswith("to=") or full_resp.strip().lower().startswith("thought") or full_resp.strip().startswith("[")) and len(full_resp.strip()) < 40:
-                            stream_lead_buffer += txt
-                        elif full_resp.lstrip().startswith(("<|tool_call", "<ctrl42>call:", "<|tool>call:", "<tool_call>", "[TOOL_CALLS]", "<function=", "<function_calls", "<atem:", "<|start|>assistant to=")):
-                            stream_lead_buffer = ""
-                        else:
-                            if stream_lead_buffer:
-                                self.process_queue.put({"status": "streaming", "content": stream_lead_buffer})
-                                stream_lead_buffer = ""
-                                streamed_draft_to_ui = True
-                            self.process_queue.put({"status": "streaming", "content": txt})
-                            streamed_draft_to_ui = True
-                    else:
-                        if in_thought_channel:
-                            m_close = _STREAM_CLOSERS_RE.search(full_resp, max(0, streamed_thought_chars - 64))
-                            if m_close:
-                                in_thought_channel = False
-                                thought_end_pos = m_close.end()
-                                thought_part = full_resp[:m_close.start()]
-                                new_t = thought_part[streamed_thought_chars:]
-                                clean_new_t = _STREAM_THOUGHT_OPENERS_CLEAN_RE.sub('', new_t)
-                                if clean_new_t and thinking_enabled:
-                                    self.process_queue.put({"status": "thought_stream", "content": clean_new_t})
-                                streamed_thought_chars = len(thought_part)
-                                raw_ans = full_resp[thought_end_pos:]
-                                ans_after = _STREAM_TRANSITION_HEADER_RE.sub('', raw_ans).lstrip('\r\n')
-                                if '/n' in ans_after:
-                                    ans_after = _STREAM_LITERAL_NL_RE.sub(lambda m: '\n' * (len(m.group(0)) // 2), ans_after)
-                                _ans_s = ans_after.lstrip()
-                                _is_raw_tc = _ans_s.startswith(("<|tool_call", "<ctrl42>call:", "<|tool>call:", "<tool_call>", "[TOOL_CALLS]", "<function=", "<function_calls", "<atem:", "<|start|>assistant to="))
-                                if ans_after and not _is_raw_tc and not (_ans_s.startswith(("<|", "to=", "<channel")) and len(_ans_s) < 50):
-                                    self.process_queue.put({"status": "streaming", "content": ans_after})
-                                    streamed_answer_chars = len(ans_after)
-                            else:
-                                if thinking_enabled:
-                                    self.process_queue.put({"status": "thought_stream", "content": txt})
-                                streamed_thought_chars += len(txt)
-                        else:
-                            if thought_end_pos is None:
-                                m_close = _STREAM_CLOSERS_RE.search(full_resp)
-                                thought_end_pos = m_close.end() if m_close else 0
-                            raw_ans = full_resp[thought_end_pos:]
-                            clean_ans = _STREAM_TRANSITION_HEADER_RE.sub('', raw_ans).lstrip('\r\n')
-                            clean_ans = re.sub(r'(?i)<\|start\|>assistant\s+to=(?:user|commentary|final)(?:<\|message\|>)?|<\|eom\|>|<\|eot\|>|<\|end_of_text\|>', '', clean_ans)
-                            if '/n' in clean_ans:
-                                clean_ans = _STREAM_LITERAL_NL_RE.sub(lambda m: '\n' * (len(m.group(0)) // 2), clean_ans)
-                            _mid_tc = _STREAM_MID_TOOL_RE.search(clean_ans)
-                            streamable = clean_ans[:_mid_tc.start()] if _mid_tc else clean_ans
-                            if not _mid_tc:
-                                _hold = 0
-                                _p_idx = streamable.rfind("<|")
-                                if _p_idx != -1 and len(streamable) - _p_idx < 64:
-                                    _hold = max(_hold, len(streamable) - _p_idx)
-                                _lt_idx = streamable.rfind("<")
-                                if _lt_idx != -1 and len(streamable) - _lt_idx < 24:
-                                    _hold = max(_hold, len(streamable) - _lt_idx)
-                                if _hold:
-                                    streamable = streamable[:-_hold]
-                            _ans_s = streamable.lstrip()
-                            if _ans_s.startswith(("<|tool_call", "<ctrl42>call:", "<|tool>call:", "<tool_call>", "[TOOL_CALLS]", "<function=", "<function_calls", "<atem:", "<|start|>assistant to=")):
-                                pass
-                            elif _ans_s.startswith(("<|", "to=", "<channel")) and len(_ans_s) < 50:
-                                pass
-                            else:
-                                ans_chunk = streamable[streamed_answer_chars:]
-                                if ans_chunk:
-                                    self.process_queue.put({"status": "streaming", "content": ans_chunk})
-                                    streamed_answer_chars += len(ans_chunk)
+                    turn0_demux.feed(txt)
 
                 # Loop Mitigation: Check for infinite repetition loops (throttled every 16 tokens)
                 if token_count % 16 == 0 and len(full_resp) > 200 and self._detect_repetition(full_resp):
                     self.process_queue.put({"status": "diag_log_update", "content": "[RUNTIME] Repetition loop detected! Breaking inference stream to preserve sanity."})
                     print("[RUNTIME] Repetition loop detected! Breaking inference stream.")
                     break
+
+            turn0_demux.finish()
+            streamed_draft_to_ui = bool(turn0_demux.streamed_visible)
+            streamed_answer_chars = 1 if turn0_demux.streamed_visible else 0
 
             was_halted = bool(getattr(self, "stop_process", None) and self.stop_process.is_set() is True)
             if not was_halted and token_count % 16 != 0 and len(full_resp) > 200 and self._detect_repetition(full_resp):
@@ -8856,46 +9061,37 @@ class ChatbotApp:
                         f.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {extracted_prime}\n")
                 except Exception: pass
 
-            # Advanced Scout & Split
-            closers_patterns = [
-                r'<\/think>', r'<\/thought>', r'<\/\|think\|>', r'<\/\|thought\|>',
-                r'\[\/THOUGHT\]', r'\[\/thought\]', r'\[\/thinking\]', r'\[\/reasoning\]', r'\[\/DRAFT\]',
-                r'<\|channel>text', r'<\|channel>assistant', r'<\|channel\|>final', r'<\|channel\|>text', r'<\|channel\|>assistant',
-                r'<channel\|>', r'<\/channel\|>',
-                r'[\u27e7⟧]\s*<\/think>', r'[\u27e7⟧]',
-                r'<\|start\|>assistant\s+to=(?!self\b)[\w.-]+(?:<\|message\|>)?', r'to=(?:user|commentary|final)<\|message\|>',
-
-                r'(?i)\n(?:Final Output|Final Polish|Grandmaster Verdict|Final Answer|Execution complete)[\s:]+'
-            ]
+            # Advanced Scout & Split (protocol-scoped so quoted foreign tags survive verbatim)
+            closers_patterns, _proto_openers_re, tag_clean_pattern = ChatbotApp._get_protocol_clean_patterns(channel_proto)
             all_splits = []
             for tag_pattern in closers_patterns:
                 for m in re.finditer(tag_pattern, final_answer, re.IGNORECASE):
                     all_splits.append(m.end())
-            
+
             if not all_splits and (
-                any(t in final_answer.lower() for t in ["<think>", "<thought>", "<|think|>", "<|thought|>", "<|channel>thought", "<channel|thought>", "<|channel|>analysis", "<|channel|>thought", "<|channel|>reasoning", "<|im_start|>thought", "<|im_start>thought", "[draft]", "[thinking]", "[thought]", "[reasoning]", "[thought]", "to=self", "<|start|>assistant to=self", "here's a thinking process", "here is a thinking process", "\u27e6", "⟦", "<｜start▁of▁sentence｜>"])
-                or _is_thought_opening(final_answer)
+                re.search(_proto_openers_re, final_answer, re.IGNORECASE)
+                or preopened_thought
             ):
                 all_splits.append(len(final_answer))
-            
+
             all_splits.sort()
             best_split = -1
             if all_splits:
                 for split in all_splits:
                     remaining = final_answer[split:].strip()
-                    if re.search(r'<think>|<thought>|\[DRAFT\]|\[thinking\]|\[thought\]|\[reasoning\]|\[THOUGHT\]|<\|channel>thought|<channel\s*\|?>|<\|channel\|?>analysis|<\|channel\|?>thought|<\|channel\|?>reasoning|<\|think\|>|<\|thought\|>|<\|im_start\|?>thought|to=self|here\'s a thinking process|here is a thinking process|[\u27e6⟦]', remaining, re.IGNORECASE):
+                    if re.search(_proto_openers_re, remaining, re.IGNORECASE):
                         continue
                     best_split = split
                     break
                 if best_split == -1:
                     best_split = all_splits[-1]
-            
+
             if best_split != -1:
                 think_log = final_answer[:best_split].strip()
                 final_answer = final_answer[best_split:].strip()
             else:
-                has_thought_openers = bool(re.search(r'<think>|<thought>|\[DRAFT\]|\[thinking\]|\[thought\]|\[reasoning\]|\[THOUGHT\]|<\|channel>thought|<channel\s*\|?>|<\|channel\|?>analysis|<\|channel\|?>thought|<\|channel\|?>reasoning|<\|think\|>|<\|thought\|>|<\|im_start\|?>thought|to=self|^thought\s+|here\'s a thinking process|here is a thinking process|[\u27e6⟦]', final_answer, re.IGNORECASE))
-                if has_thought_openers or _is_thought_opening(final_answer) or preopened_thought:
+                has_thought_openers = bool(re.search(_proto_openers_re, final_answer, re.IGNORECASE))
+                if has_thought_openers or preopened_thought:
                     think_log = final_answer
                     final_answer = ""
                 else:
@@ -8907,7 +9103,7 @@ class ChatbotApp:
             raw_tool_candidate = final_answer
             if not raw_tool_candidate and think_log:
                 tc_in_thought = re.search(
-                    r'(?:<\|tool_call>call:|<ctrl42>call:|<\|tool_call\|>call:|<\|tool>call:|<tool_call>|\[TOOL_CALLS\]|<function=[\w_]+>|<function\s+name=|<(?:[a-zA-Z_][\w.-]*:)?function_calls?\b|<\|start\|>assistant\s+to=(?!user\b|commentary\b|final\b|self\b)[\w.-]+(?:<\|message\|>)?|```(?:python|py|tool_call)\b)[\s\S]*$',
+                    r'(?:<\|tool_call>call:|<ctrl42>call:|<\|tool_call\|>call:|<\|tool>call:|call:[a-zA-Z_][\w_]*\s*\{|<tool_call>|\[TOOL_CALLS\]|<function=[\w_]+>|<function\s+name=|<(?:[a-zA-Z_][\w.-]*:)?function_calls?\b|<\|start\|>assistant\s+to=(?!user\b|commentary\b|final\b|self\b)[\w.-]+(?:<\|message\|>)?|```(?:python|py|tool_call)\b)[\s\S]*$',
                     think_log,
                     re.IGNORECASE,
                 )
@@ -8916,23 +9112,7 @@ class ChatbotApp:
                     think_log = think_log[:tc_in_thought.start()].strip()
 
             # Strip wrapper tags and residual tool markers across all S:/LLM models
-            tag_clean_pattern = (
-                r'(?i)<think>|<thought>|\[DRAFT\]|\[thinking\]|\[thought\]|\[reasoning\]|\[THOUGHT\]|\[\/THOUGHT\]|'
-                r'<\|channel>thought|<channel\|thought>|<\|channel\|?>analysis|<\|channel\|?>thought|<\|channel\|?>reasoning|'
-                r'<\|channel\|?>final|<\|channel\|?>text|<\|channel\|?>assistant|<channel\s*\|?>|'
-                r'<\/think>|<\/thought>|<\/\|think\|>|<\/\|thought\|>|<\|think\|>|<\|thought\|>|<\/\|thought>|'
-                r'<\|im_start\|?>thought|<\|im_end\|?>|\[\/DRAFT\]|\[\/thinking\]|\[\/thought\]|\[\/reasoning\]|'
-                r'<\|channel>text|<\|channel>assistant|<channel\|>|<\/channel\|>|'
-                r'<\/?(?:(?:[a-zA-Z_][\w.-]*:)?(?:tool_call|tool_response|tools|function_calls?|function|invoke|param(?:eter)?|arg_key|arg_value))[^>]*>|'
-                r'<\|tool_call>|<tool_call\|>|<\|tool_response>|<tool_response\|>|<\|tool>|<tool\|>|<ctrl42>|<\/ctrl42>|<\|?turn\|?>|'
-                r'<\|start\|>assistant\s+to=[\w.-]+(?:<\|message\|>)?|'
-                r'to=[\w.-]+<\|message\|>|<\|message\|>|<\|start\|>|<\|end\|>|<\|eom\|>|<\|eot\|>|'
-                r'<｜(?:start|end)▁of▁sentence｜>|<\|(?:Bot|User|System|Tool)\|>[ \t]*|'
-                r'<\|(?:system|user|assistant|tool)\|>[ \t]*|'
-                r'\[TOOL_CALLS\]|'
-                r'[\u27e6\u27e7⟦⟧]|here\'s a thinking process:?|here is a thinking process:?'
-            )
-            tool_block_clean = r'(?i)<(?:[a-zA-Z_][\w.-]*:)?(?:tool_call|function_calls?|tools|functions)[\s\S]*?(?:<\/(?:[a-zA-Z_][\w.-]*:)?(?:tool_call|function_calls?|tools|functions)>|$)|\[TOOL_CALLS\][\s\S]*?(?=\n\n|$)|<function=[\w_]+>[\s\S]*?(?:<\/function>|$)|:[a-zA-Z_][a-zA-Z0-9_]*:\s*\{[\s\S]*?(?:\}|$)'
+            tool_block_clean = r'(?i)<(?:[a-zA-Z_][\w.-]*:)?(?:tool_call|function_calls?|tools|functions)[\s\S]*?(?:<\/(?:[a-zA-Z_][\w.-]*:)?(?:tool_call|function_calls?|tools|functions)>|$)|<\|tool_call>[\s\S]*?(?:<tool_call\|>|$)|<ctrl42>call:[\s\S]*?(?:<\/ctrl42>|<ctrl42>|$)|(?m:^)\s*call:[a-zA-Z_][\w_]*\s*\{[\s\S]*?(?:<tool_call\|>|\}|$)|\[TOOL_CALLS\][\s\S]*?(?=\n\n|$)|<function=[\w_]+>[\s\S]*?(?:<\/function>|$)|:[a-zA-Z_][a-zA-Z0-9_]*:\s*\{[\s\S]*?(?:\}|$)'
             self._log_cleaned_tags(f"{think_log}\n{final_answer}", tag_clean_pattern, tool_block_clean)
             think_log = re.sub(tool_block_clean, '', think_log).strip()
             final_answer = re.sub(tool_block_clean, '', final_answer).strip()
@@ -9007,14 +9187,12 @@ class ChatbotApp:
                     elif self._detect_any_tool_calls(nudge_out):
                         detected_initial_calls = True
                     else:
-                        post_splits_n = [m.end() for pat in closers_patterns for m in re.finditer(pat, nudge_out, re.IGNORECASE)]
-                        if post_splits_n:
-                            ps_n = max(post_splits_n)
-                            pt_n = re.sub(tag_clean_pattern, '', nudge_out[:ps_n]).strip()
-                            if pt_n and thinking_enabled:
+                        post_t_n, post_v_n = ChatbotApp._split_step_thought_and_visible(nudge_out, protocol=channel_proto)
+                        if post_t_n and thinking_enabled:
+                            pt_n = re.sub(tag_clean_pattern, '', post_t_n).strip()
+                            if pt_n:
                                 think_log = f"{think_log}\n{pt_n}".strip() if think_log else pt_n
-                            nudge_out = nudge_out[ps_n:].strip()
-                        cand_ans = re.sub(tool_block_clean, '', nudge_out).strip()
+                        cand_ans = re.sub(tool_block_clean, '', post_v_n).strip()
                         cand_ans = re.sub(tag_clean_pattern, '', cand_ans).strip()
                         cand_ans = re.sub(r'(?i)^thought\s+', '', cand_ans).strip()
                         if cand_ans:
@@ -9036,14 +9214,13 @@ class ChatbotApp:
                     if structured_calls or tool_out != raw_tool_candidate:
                         tool_executed = True
                         # Isolate any post-tool reasoning channel so thoughts never leak into final_answer
-                        post_splits = [m.end() for pat in closers_patterns for m in re.finditer(pat, tool_out, re.IGNORECASE)]
-                        if post_splits:
-                            post_split = max(post_splits)
-                            post_thought = re.sub(tag_clean_pattern, '', tool_out[:post_split]).strip()
-                            if post_thought and thinking_enabled:
+                        post_thought, post_vis = ChatbotApp._split_step_thought_and_visible(tool_out, protocol=channel_proto)
+                        if post_thought and thinking_enabled:
+                            post_thought = re.sub(tag_clean_pattern, '', post_thought).strip()
+                            if post_thought:
                                 think_log = f"{think_log}\n{post_thought}".strip() if think_log else post_thought
-                            tool_out = tool_out[post_split:].strip()
-                        final_answer = re.sub(tool_block_clean, '', tool_out).strip()
+                        self._log_cleaned_tags(tool_out, tag_clean_pattern, tool_block_clean)
+                        final_answer = re.sub(tool_block_clean, '', post_vis).strip()
                         final_answer = re.sub(tag_clean_pattern, '', final_answer).strip()
                         final_answer = re.sub(r'(?i)^thought\s+', '', final_answer).strip()
 
@@ -9075,15 +9252,25 @@ class ChatbotApp:
                     _sh_demux = None
                     if "stream_callback" in inspect.signature(self._run_blocking_inference).parameters:
                         _q4_sh = bool(
-                            self._is_preopened_thought_model(getattr(self, "model", None), getattr(self, "model_path", ""))
-                            and (_soft_mode != "respond")
+                            (_soft_mode != "respond")
+                            and ChatbotApp._prompt_ends_with_preopened_thought(
+                                getattr(self, "model", None),
+                                _sh_msgs,
+                                _sh_params.get("chat_template_kwargs"),
+                                getattr(self, "model_path", ""),
+                            )
                         )
-                        _sh_demux = _ChatStreamDemux(self.process_queue, start_in_thought=_q4_sh)
+                        _sh_demux = _ChatStreamDemux(
+                            self.process_queue,
+                            start_in_thought=_q4_sh,
+                            protocol=channel_proto,
+                            thinking_enabled=bool(thinking_enabled and _soft_mode != "respond"),
+                        )
                     _sh_kw = {"stream_callback": _sh_demux.feed} if _sh_demux is not None else {}
                     _sh_raw = self._run_blocking_inference(_sh_msgs, _sh_params, **_sh_kw)
                     if _sh_demux is not None:
                         _sh_demux.finish()
-                    _sh_think, _sh_vis = ChatbotApp._split_step_thought_and_visible(_sh_raw or "")
+                    _sh_think, _sh_vis = ChatbotApp._split_step_thought_and_visible(_sh_raw or "", protocol=channel_proto)
                     if _sh_think and thinking_enabled and _soft_mode != "respond":
                         think_log = f"{think_log}\n{_sh_think}".strip() if think_log else _sh_think
                     _sh_vis = re.sub(tool_block_clean, '', _sh_vis).strip()
@@ -9269,8 +9456,17 @@ class ChatbotApp:
                     else:
                         tool_defs = self.tool_registry.get_python_stubs(self.active_persona_level)
                         sys_msg = f"{sys_msg}{dc_chain_rule}\n[PROGRAMMATIC TOOL CALLING]:\n{tool_defs}".strip()
-                    if self.config.get("expanded_file_access", False):
-                        sys_msg += "\n[LOCAL FILE ACCESS]: Local file/dir access is authorized via `list_directory`, `read_file`, `read_file_range`, `write_file`, `patch_file`, `organize_files`. Always pass exact full verbatim paths; never use '...'."
+                    _dc_roots = [
+                        r.strip().strip("\"'")
+                        for r in re.split(r"[;,\r\n]+", str(self.config.get("expanded_file_roots", "") or ""))
+                        if r.strip().strip("\"'")
+                    ]
+                    if self.config.get("expanded_file_access", False) or _dc_roots:
+                        _dc_en = {t.get("function", {}).get("name") for t in (dc_tools or []) if isinstance(t, dict)}
+                        _dc_ft = [n for n in ("list_directory", "read_file", "read_file_range", "write_file", "patch_file", "organize_files") if n in _dc_en]
+                        if _dc_ft:
+                            _dc_rn = f" Extra allowed roots: {', '.join(_dc_roots)}." if _dc_roots else ""
+                            sys_msg += f"\n[LOCAL FILE ACCESS]: Local file/dir access is authorized via {', '.join(f'`{n}`' for n in _dc_ft)}.{_dc_rn} Always pass exact full verbatim paths; never use '...'."
                 
                 msgs = [{"role": "system", "content": sys_msg}, {"role": "user", "content": prompt}]
                 self._ensure_model_chat_format(self.model)
@@ -10843,6 +11039,93 @@ class ChatbotApp:
             self.toggle_terminal_drawer(expand=True)
         threading.Thread(target=self.run_terminal_drawer_command, args=(cmd,), daemon=True).start()
 
+    def _confirm_file_access(self, intent: str, target_path: str) -> str:
+        """Thread-safe 3-way modal: 'allow_once', 'allow_folder' (saves to expanded_file_roots), or 'deny'."""
+        root = getattr(self, "root", None)
+        if root is None:
+            return "deny"
+        folder = target_path if os.path.isdir(target_path) else (os.path.dirname(target_path) or target_path)
+
+        def _show_dialog() -> str:
+            choice = ["deny"]
+            dlg = tk.Toplevel(root)
+            try:
+                dlg.title("Approve External File Access")
+                dlg.configure(bg=THEME["bg_color"])
+                dlg.transient(root)
+                dlg.resizable(False, False)
+                msg = (
+                    f"The AI requested '{intent}' access outside trusted roots:\n\n"
+                    f"Path:\n{target_path}\n\n"
+                    f"Folder (for Allow Folder):\n{folder}"
+                )
+                tk.Label(
+                    dlg, text=msg, justify="left", wraplength=520,
+                    bg=THEME["bg_color"], fg=THEME["fg_color"],
+                    font=self.fonts["ui_small"], padx=14, pady=12,
+                ).pack(fill="x")
+                btn_row = tk.Frame(dlg, bg=THEME["bg_color"])
+                btn_row.pack(fill="x", padx=14, pady=(0, 12))
+
+                def _pick(val: str):
+                    choice[0] = val
+                    try:
+                        dlg.grab_release()
+                    except Exception:
+                        pass
+                    dlg.destroy()
+
+                tk.Button(btn_row, text="Allow Folder (Save Root)", command=lambda: _pick("allow_folder"), bg=THEME["widget_bg_color"], fg="#44dd88", font=self.fonts["ui_small"], padx=10, pady=4).pack(side="left", padx=(0, 6))
+                tk.Button(btn_row, text="Allow Once", command=lambda: _pick("allow_once"), bg=THEME["widget_bg_color"], fg=THEME["electric_blue"], font=self.fonts["ui_small"], padx=10, pady=4).pack(side="left", padx=(0, 6))
+                tk.Button(btn_row, text="Deny", command=lambda: _pick("deny"), bg=THEME["widget_bg_color"], fg="#ff5555", font=self.fonts["ui_small"], padx=10, pady=4).pack(side="right")
+                dlg.protocol("WM_DELETE_WINDOW", lambda: _pick("deny"))
+                try:
+                    dlg.grab_set()
+                    dlg.focus_force()
+                except Exception:
+                    pass
+                root.wait_window(dlg)
+            except Exception:
+                try:
+                    dlg.destroy()
+                except Exception:
+                    pass
+                raise
+            return choice[0]
+
+        if threading.current_thread() is threading.main_thread():
+            try:
+                return _show_dialog()
+            except Exception:
+                return "deny"
+
+        done = threading.Event()
+        decision = ["deny"]
+        confirm_set = getattr(self, "_active_confirm_events", None)
+        if confirm_set is not None:
+            confirm_set.add(done)
+
+        def _ask():
+            try:
+                decision[0] = _show_dialog()
+            except Exception:
+                decision[0] = "deny"
+            finally:
+                done.set()
+
+        try:
+            root.after(0, _ask)
+        except Exception:
+            if confirm_set is not None:
+                confirm_set.discard(done)
+            return "deny"
+        try:
+            done.wait(timeout=120.0)
+        finally:
+            if confirm_set is not None:
+                confirm_set.discard(done)
+        return decision[0]
+
     def _confirm_terminal_command(self, cmd: str, cwd: str) -> bool:
         """Prompt the user on the UI thread to explicitly approve or deny an LLM terminal command."""
         root = getattr(self, "root", None)
@@ -12075,31 +12358,52 @@ class ChatbotApp:
         return vis
 
     @staticmethod
-    def _split_step_thought_and_visible(raw_text: str) -> Tuple[str, str]:
+    def _split_step_thought_and_visible(raw_text: str, protocol: str = "generic") -> Tuple[str, str]:
         """Splits pre-closer reasoning (<channel|>, </think>, </thought>) from visible output/tool calls."""
         if not raw_text:
             return "", ""
         thought_blocks: List[str] = []
         rem = raw_text
-        # Explicit paired blocks first
-        paired = r'(?is)<(?:think|thought|\|think\|)>(.*?)</(?:think|thought|\|think\|)>|\[THOUGHT\](.*?)\[/THOUGHT\]|<\|channel>thought(.*?)<channel\|>'
-        for m in re.finditer(paired, raw_text):
+        # 1. Peel one or more pre-opened thought channels scoped to the active model protocol
+        if protocol == "gemma4":
+            _pre_close = re.compile(r'(?i)<channel\|>|<\/channel\|?>|<\|channel\|?>\s*(?:final|text|assistant)')
+            _pre_open = re.compile(r'(?i)<\|channel>thought|<channel\|thought>|<\|channel\|?>\s*(?:thought|analysis|reasoning)')
+            paired = r'(?is)<\|channel>thought(.*?)<channel\|>'
+        elif protocol == "think_xml":
+            _pre_close = re.compile(r'(?i)<\/think>|<\/thought>|<\/\|think\|>|<\/\|thought\|>')
+            _pre_open = re.compile(r'(?i)<(?:think|thought|\|think\||\|thought\|)>|\[THOUGHT\]')
+            paired = r'(?is)<(?:think|thought|\|think\|)>(.*?)</(?:think|thought|\|think\|)>|\[THOUGHT\](.*?)\[/THOUGHT\]'
+        elif protocol == "inkling":
+            _pre_close = re.compile(r'(?i)(?:<\|end_message\|>\s*)?(?:<\|message_model\|>)?<\|content_text\|>|<\/\|think\|>|<\/think>')
+            _pre_open = re.compile(r'(?i)<\|?think\|?>|<\|content_thinking\|>')
+            paired = r'(?is)<(?:think|\|think\|)>(.*?)</(?:think|\|think\|)>|<\|content_thinking\|>(.*?)<\|content_text\|>'
+        else:
+            _pre_close = re.compile(r'(?i)<channel\|>|<\/think>|<\/thought>|<\/\|think\|>')
+            _pre_open = re.compile(r'(?i)<(?:think|thought|\|think\|)>|\[THOUGHT\]|<\|channel>thought')
+            paired = r'(?is)<(?:think|thought|\|think\|)>(.*?)</(?:think|thought|\|think\|)>|\[THOUGHT\](.*?)\[/THOUGHT\]|<\|channel>thought(.*?)<channel\|>'
+        while True:
+            _cm = _pre_close.search(rem)
+            if not _cm or _pre_open.search(rem[:_cm.start()]):
+                break
+            pre = re.sub(r'(?i)^(?:\s*<\|channel>thought|\s*<(?:think|thought|\|think\|)>|\s*thought\b)\s*', '', rem[:_cm.start()]).strip()
+            if pre:
+                thought_blocks.append(pre)
+            rem = rem[_cm.end():].strip()
+        # 2. Explicit paired blocks
+        paired_found = False
+        for m in re.finditer(paired, rem):
+            paired_found = True
             chunk = next((g for g in m.groups() if g is not None), "")
             if chunk.strip():
                 thought_blocks.append(chunk.strip())
-        if thought_blocks:
-            rem = re.sub(paired, "", raw_text).strip()
+        if paired_found:
+            rem = re.sub(paired, "", rem).strip()
+        if thought_blocks or paired_found:
             return "\n".join(thought_blocks), rem
-        # Prefilled thought channel closer (e.g. Gemma-4 post-tool '<|channel>thought\n' prefill closing with '<channel|>')
-        closer_m = list(re.finditer(r'(?i)<channel\|>|<\/think>|<\/thought>|<\/\|think\|>', raw_text))
-        if closer_m:
-            idx = closer_m[-1].end()
-            pre = re.sub(r'(?i)^(?:\s*<\|channel>thought|\s*<(?:think|thought)>|\s*thought\b)\s*', '', raw_text[:closer_m[-1].start()]).strip()
-            post = raw_text[idx:].strip()
-            return pre, post
         # Harmony / ATEM thought channels (leading <|message|> or to=self before to=commentary/user/<tool>)
-        if raw_text.lstrip().lower().startswith(("<|message|>", "to=self", "<|start|>assistant to=self")) or re.search(
-            r'(?i)(?:<\|start\|>assistant\s+)?to=self(?:<\|message\|>)?', raw_text
+        if protocol in ("harmony_atem", "generic") and (
+            raw_text.lstrip().lower().startswith(("<|message|>", "to=self", "<|start|>assistant to=self"))
+            or re.search(r'(?i)(?:<\|start\|>assistant\s+)?to=self(?:<\|message\|>)?', raw_text)
         ):
             h_headers = list(re.finditer(
                 r'(?i)(?:<\|start\|>assistant\s+)?to=(?!self\b)[^<|\r\n]{1,120}<\|message\|>|<\|start\|>assistant\s+to=(?!self\b)[\w.-]+',
@@ -12260,19 +12564,36 @@ class ChatbotApp:
             except Exception:
                 allowed_tool_names = None
 
-        def _is_valid_call(c_name: Optional[str], c_args: Any) -> bool:
-            if not c_name:
-                return False
-            if allowed_tool_names is not None and c_name not in allowed_tool_names:
-                print(f"[SECURITY] Blocking tool '{c_name}' not permitted at persona Lvl {_eff_lvl}.")
-                return False
+        blocked_calls: List[Tuple[str, Dict[str, Any]]] = []
+        _known_tool_names = set(req_arg_tools.keys()) | {
+            t.get("function", {}).get("name", "") for t in GemmaToolRegistry.DEFAULT_TOOLS if isinstance(t, dict)
+        }
+        _reg_obj = getattr(getattr(self, "tool_registry", None), "registry", None)
+        if _reg_obj is not None and hasattr(_reg_obj, "list_keys"):
+            try:
+                _known_tool_names |= set(_reg_obj.list_keys())
+            except Exception:
+                pass
+
+        def _has_req_args(c_name: str, c_args: Any) -> bool:
             if c_name in req_arg_tools:
                 req_keys = req_arg_tools[c_name]
                 if not isinstance(c_args, dict) or not any(k in c_args for k in req_keys):
                     return False
             return True
 
-        step_thought, parse_target = ChatbotApp._split_step_thought_and_visible(full_resp)
+        def _is_valid_call(c_name: Optional[str], c_args: Any) -> bool:
+            if not c_name:
+                return False
+            if allowed_tool_names is not None and c_name not in allowed_tool_names:
+                print(f"[SECURITY] Blocking tool '{c_name}' not permitted at persona Lvl {_eff_lvl}.")
+                if c_name in _known_tool_names and _has_req_args(c_name, c_args):
+                    blocked_calls.append((c_name, dict(c_args) if isinstance(c_args, dict) else {}))
+                return False
+            return _has_req_args(c_name, c_args)
+
+        channel_proto = ChatbotApp._get_model_channel_protocol(getattr(self, "model", None), getattr(self, "model_path", ""))
+        step_thought, parse_target = ChatbotApp._split_step_thought_and_visible(full_resp, protocol=channel_proto)
         if not parse_target:
             parse_target = full_resp
 
@@ -12285,7 +12606,7 @@ class ChatbotApp:
                     valid_calls.append((norm_name, dict(c_args) if isinstance(c_args, dict) else {}))
 
         # 0. Modular multi-format tool parser (supporting PTC, Nemotron, MiniCPM, Spark, Olmo, Mistral, JSON)
-        if not valid_calls and hasattr(self, "tool_registry") and hasattr(self.tool_registry, "parse_tool_calls"):
+        if not valid_calls and not blocked_calls and hasattr(self, "tool_registry") and hasattr(self.tool_registry, "parse_tool_calls"):
             try:
                 parsed_tools = self.tool_registry.parse_tool_calls(parse_target)
                 if isinstance(parsed_tools, (list, tuple)):
@@ -12297,7 +12618,7 @@ class ChatbotApp:
             except Exception:
                 pass
 
-        if not valid_calls:
+        if not valid_calls and not blocked_calls:
             static_cands = GemmaToolRegistry.parse_tool_calls_static(parse_target)
             for c_name, c_args in static_cands:
                 if _is_valid_call(c_name, c_args):
@@ -12306,7 +12627,7 @@ class ChatbotApp:
                     print(f"[TOOL] Suppressing false-positive invocation of '{c_name}' with missing required args {c_args}.")
                     continue
 
-        if not valid_calls or (getattr(self, "stop_process", None) and self.stop_process.is_set() is True):
+        if (not valid_calls and not (blocked_calls and allowed_tool_names)) or (getattr(self, "stop_process", None) and self.stop_process.is_set() is True):
             return "DONE", full_resp
 
         if step_thought and depth > 0:
@@ -12503,6 +12824,23 @@ class ChatbotApp:
                     self._defer_subagent_orch_restore = False
                     self._restore_orchestrator_after_batch(_batch_orch_level, _batch_orch_tier)
 
+            if blocked_calls and allowed_tool_names:
+                _avail_str = ", ".join(sorted(allowed_tool_names))
+                for _b_idx, (_b_name, _b_args) in enumerate(blocked_calls):
+                    _b_id = f"tc_{depth}_blk_{_b_idx}_{int(time.time() * 1000) % 1000000}"
+                    _b_hint = " Use `read_file_range` instead." if (_b_name == "read_file" and "read_file_range" in allowed_tool_names) else ""
+                    _b_obs = f"Notice: Tool '{_b_name}' is disabled or not permitted here.{_b_hint} Available tools: {_avail_str}."
+                    self.process_queue.put({"status": "tool_log_update", "content": f"\n[BLOCKED TOOL] {_b_name}: {_b_obs}"})
+                    executed_records.append({
+                        "call_id": _b_id,
+                        "call_name": _b_name,
+                        "args": _b_args,
+                        "observation": _b_obs,
+                        "ok": False,
+                        "cached": False,
+                        "unrecognized_tool": False,
+                    })
+
             clean_resp = parse_target
 
             if (
@@ -12562,10 +12900,20 @@ class ChatbotApp:
                 _use_cs_stream = (not system_prompt_override and nested_cyc_tag is None and "stream_callback" in inspect.signature(self._run_blocking_inference).parameters)
                 if _use_cs_stream:
                     _cs_think = bool(
-                        self._is_preopened_thought_model(getattr(self, "model", None), getattr(self, "model_path", ""))
-                        and bool((_stop_params.get("chat_template_kwargs") or {}).get("enable_thinking", True))
+                        bool((_stop_params.get("chat_template_kwargs") or {}).get("enable_thinking", True))
+                        and ChatbotApp._prompt_ends_with_preopened_thought(
+                            getattr(self, "model", None),
+                            _stop_p,
+                            _stop_params.get("chat_template_kwargs"),
+                            getattr(self, "model_path", ""),
+                        )
                     )
-                    _cs_demux = _ChatStreamDemux(self.process_queue, start_in_thought=_cs_think)
+                    _cs_demux = _ChatStreamDemux(
+                        self.process_queue,
+                        start_in_thought=_cs_think,
+                        protocol=channel_proto,
+                        thinking_enabled=bool((_stop_params.get("chat_template_kwargs") or {}).get("enable_thinking", True)),
+                    )
                     _cs_out = self._run_blocking_inference(_stop_p, _stop_params, stream_callback=_cs_demux.feed)
                     _cs_demux.finish()
                     return "DONE", (_cs_out or _res_str)
@@ -12603,21 +12951,32 @@ class ChatbotApp:
                         {"role": "user", "content": f"{orig_hdr}{ctx_body}".strip()},
                     ]
 
-                _inline_pre = re.sub(
-                    r'(?is)<(?:[a-zA-Z_][\w.-]*:)?(?:tool_call|function_calls?|tools|functions)[\s\S]*?(?:</(?:[a-zA-Z_][\w.-]*:)?(?:tool_call|function_calls?|tools|functions)>|$)'
-                    r'|\[TOOL_CALLS\][\s\S]*?(?=\n\n|$)'
-                    r'|<\|tool_call>[\s\S]*?(?:<tool_call\|>|$)'
-                    r'|<ctrl42>call:[\s\S]*?(?:</ctrl42>|<ctrl42>|$)'
-                    r'|<\|start\|>assistant\s+to=[\w.-]+(?:<\|message\|>)?|<\|eom\|>|<\|eot\|>',
-                    '',
-                    parse_target or "",
-                ).strip()
+                _tpl_str = str(((getattr(getattr(self, "model", None), "metadata", None) or {}) if isinstance(getattr(getattr(self, "model", None), "metadata", None), dict) else {}).get("tokenizer.chat_template", ""))
+                _is_gemma4_native = (channel_proto == "gemma4") or ("<|tool_response>" in _tpl_str and "prev_message_type" in _tpl_str)
                 assistant_tc_msg = ChatbotApp._build_native_tool_call_msg(
                     executed_records,
                     step_thought=step_thought,
                     model_obj=getattr(self, "model", None),
                 )
-                assistant_tc_msg["content"] = _inline_pre
+                if _is_gemma4_native:
+                    # Gemma-4's Jinja template inserts <turn|>\n instead of <|tool_response> if assistant.content is non-empty
+                    assistant_tc_msg["content"] = ""
+                else:
+                    _inline_pre = re.sub(
+                        r'(?is)<(?:[a-zA-Z_][\w.-]*:)?(?:tool_call|function_calls?|tools|functions)[\s\S]*?(?:</(?:[a-zA-Z_][\w.-]*:)?(?:tool_call|function_calls?|tools|functions)>|$)'
+                        r'|\[TOOL_CALLS\][\s\S]*?(?=\n\n|$)'
+                        r'|<\|tool_call>[\s\S]*?(?:<tool_call\|>|$)'
+                        r'|<ctrl42>call:[\s\S]*?(?:</ctrl42>|<ctrl42>|$)'
+                        r'|(?m:^)\s*call:[a-zA-Z_][\w_]*\s*\{[\s\S]*?(?:<tool_call\|>|\}|$)'
+                        r'|<function=[\w_]+>[\s\S]*?(?:</function>|$)'
+                        r'|:[a-zA-Z_][a-zA-Z0-9_]*:\s*\{[\s\S]*?(?:\}|$)'
+                        r'|<\|tool_call>|<tool_call\|>|<\|tool_response>|<tool_response\|>'
+                        r'|<think>[\s\S]*?(?:</think>|$)|</think>|<channel\|>'
+                        r'|<\|start\|>assistant\s+to=[\w.-]+(?:<\|message\|>)?|<\|eom\|>|<\|eot\|>',
+                        '',
+                        parse_target or "",
+                    ).strip()
+                    assistant_tc_msg["content"] = _inline_pre
 
                 tool_resp_msgs = [
                     {
@@ -12696,11 +13055,22 @@ class ChatbotApp:
             if use_live_ui_stream:
                 try:
                     if "stream_callback" in inspect.signature(self._run_blocking_inference).parameters:
+                        _loop_think_on = bool(((params or {}).get("chat_template_kwargs") or {}).get("enable_thinking", True))
                         _q4_think = bool(
-                            self._is_preopened_thought_model(getattr(self, "model", None), getattr(self, "model_path", ""))
-                            and bool(((params or {}).get("chat_template_kwargs") or {}).get("enable_thinking", True))
+                            _loop_think_on
+                            and ChatbotApp._prompt_ends_with_preopened_thought(
+                                getattr(self, "model", None),
+                                new_prompt,
+                                loop_params.get("chat_template_kwargs"),
+                                getattr(self, "model_path", ""),
+                            )
                         )
-                        ui_demux = _ChatStreamDemux(self.process_queue, start_in_thought=_q4_think)
+                        ui_demux = _ChatStreamDemux(
+                            self.process_queue,
+                            start_in_thought=_q4_think,
+                            protocol=channel_proto,
+                            thinking_enabled=_loop_think_on,
+                        )
                 except Exception:
                     ui_demux = None
 
@@ -12729,7 +13099,7 @@ class ChatbotApp:
                 and hesitation_retries < int((getattr(self, "config", {}) or {}).get("max_tool_hesitation_nudges", 2) or 0)
                 and not ChatbotApp._detect_any_tool_calls(self, new_text)
             ):
-                post_t, visible_new = ChatbotApp._split_step_thought_and_visible(new_text)
+                post_t, visible_new = ChatbotApp._split_step_thought_and_visible(new_text, protocol=channel_proto)
                 if ChatbotApp._is_tool_hesitation(visible_new, mid_chain=True):
                     if ui_demux is not None and ui_demux.streamed_visible:
                         self.process_queue.put({"status": "streaming_replace", "content": ""})
@@ -12754,11 +13124,22 @@ class ChatbotApp:
                     hes_structured_calls: List[Tuple[str, Dict[str, Any]]] = []
                     hes_kw: Dict[str, Any] = {"out_tool_calls": hes_structured_calls} if "out_tool_calls" in infer_sig_params else {}
                     if use_live_ui_stream and "stream_callback" in infer_sig_params:
+                        _hes_think_on = bool((loop_params.get("chat_template_kwargs") or {}).get("enable_thinking", True))
                         _hes_think = bool(
-                            self._is_preopened_thought_model(getattr(self, "model", None), getattr(self, "model_path", ""))
-                            and bool((loop_params.get("chat_template_kwargs") or {}).get("enable_thinking", True))
+                            _hes_think_on
+                            and ChatbotApp._prompt_ends_with_preopened_thought(
+                                getattr(self, "model", None),
+                                hesitation_prompt,
+                                loop_params.get("chat_template_kwargs"),
+                                getattr(self, "model_path", ""),
+                            )
                         )
-                        hes_demux = _ChatStreamDemux(self.process_queue, start_in_thought=_hes_think)
+                        hes_demux = _ChatStreamDemux(
+                            self.process_queue,
+                            start_in_thought=_hes_think,
+                            protocol=channel_proto,
+                            thinking_enabled=_hes_think_on,
+                        )
                         recovered_text = self._run_blocking_inference(hesitation_prompt, loop_params, stream_callback=hes_demux.feed, **hes_kw)
                         hes_demux.finish()
                     else:
@@ -13120,8 +13501,13 @@ class ChatbotApp:
         hist = getattr(self, "chat_history", None)
         if hist is None:
             return
-        if self.state.get("current_think_block_id"):
+        if getattr(self, "thought_stream_buffer", "") or self.state.get("current_think_block_id"):
             ChatbotApp._handle_thought_close(self)
+        if getattr(self, "text_buffer", ""):
+            _pending_vis = self.text_buffer
+            self.text_buffer = ""
+            if hasattr(self, "_update_ai_message"):
+                self._update_ai_message(_pending_vis)
 
         call_id = str(msg.get("call_id") or f"tc_{int(time.time() * 1000)}")
         call_name = str(msg.get("call_name") or "tool")
@@ -14880,31 +15266,28 @@ class ChatbotApp:
 
     def _sanitize_synthesis_output(self, raw_text):
         if not raw_text: return ""
-        
-        # 1. Split raw response at the end of the thinking tag and discard thought prefix
-        closers = [
-            r'<\/think>', r'<\/thought>', r'<\/\|think\|>', r'<channel\|>', r'<\/channel\|>',
-            r'<\|channel>text', r'<\|channel>assistant', r'<\|channel\|>final', r'<\|channel\|>text', r'<\|channel\|>assistant', r'\[\/DRAFT\]',
-            r'<\|start\|>assistant\s+to=(?:user|commentary|final)(?:<\|message\|>)?', r'(?:<\|start\|>assistant\s+)?to=(?!self\b)[^<|\r\n]{1,120}<\|message\|>',
-            r'<\|turn>model', r'<turn\|>'
-        ]
+
+        proto = ChatbotApp._get_model_channel_protocol(getattr(self, "model", None), getattr(self, "model_path", ""))
+        closers, _, _ = ChatbotApp._get_protocol_clean_patterns(proto)
+        closers = list(closers) + [r'<\|turn>model']
         best_split = -1
         for pattern in closers:
-            match = re.search(pattern, raw_text, re.IGNORECASE)
-            if match:
+            for match in re.finditer(pattern, raw_text, re.IGNORECASE):
                 best_split = max(best_split, match.end())
-        
+
         if best_split != -1:
             cleaned = raw_text[best_split:]
         else:
             cleaned = raw_text
-            
+
         # 2. Strip paired thinking/draft/cycle blocks that may be unclosed or embedded
-        cleaned = re.sub(r'(?si)<think>.*?<\/think>', '', cleaned)
-        cleaned = re.sub(r'(?si)<thought>.*?<\/thought>', '', cleaned)
-        cleaned = re.sub(r'(?si)<\|think\|>.*?<\/\|think\|>', '', cleaned)
-        cleaned = re.sub(r'(?si)<\|channel\|?>thought.*?<channel\|>', '', cleaned)
-        cleaned = re.sub(r'(?si)<\|channel\|?>analysis.*?(?:<\|channel\|?>final|<channel\|>|$)', '', cleaned)
+        if proto in ("think_xml", "inkling", "generic"):
+            cleaned = re.sub(r'(?si)<think>.*?<\/think>', '', cleaned)
+            cleaned = re.sub(r'(?si)<thought>.*?<\/thought>', '', cleaned)
+            cleaned = re.sub(r'(?si)<\|think\|>.*?<\/\|think\|>', '', cleaned)
+        if proto in ("gemma4", "generic"):
+            cleaned = re.sub(r'(?si)<\|channel\|?>thought.*?<channel\|>', '', cleaned)
+            cleaned = re.sub(r'(?si)<\|channel\|?>analysis.*?(?:<\|channel\|?>final|<channel\|>|$)', '', cleaned)
         cleaned = re.sub(r'(?si)\[DRAFT\].*?\[\/DRAFT\]', '', cleaned)
         cleaned = re.sub(r'(?si)\[STATUS:[^\]]*\]', '', cleaned)
         cleaned = re.sub(r'(?si)\[CURRENT RANGE:[^\]]*\]', '', cleaned)
@@ -14915,20 +15298,14 @@ class ChatbotApp:
         cleaned = re.sub(r'(?si)<(?:[a-zA-Z_][\w.-]*:)?function_calls?>[\s\S]*?(?:<\/(?:[a-zA-Z_][\w.-]*:)?function_calls?>|$)', '', cleaned)
         cleaned = re.sub(r'(?si)--- Cycle \d+ ---', '', cleaned)
 
-        # 3. Strip residual structural / turn tokens
-        residual_tags = [
-            r'<think>', r'<\/think>', r'<thought>', r'<\/thought>', r'<\|think\|>', r'<\/\|think\|>',
-            r'<\|channel\|?>thought', r'<\|channel\|?>analysis', r'<channel\|>', r'<\/channel\|>',
-            r'<\|channel\|?>final', r'<\|channel\|?>text', r'<\|channel\|?>assistant',
-            r'<\|im_start\|>', r'<\|im_end\|>', r'<\|endoftext\|>', r'<\|eom\|>', r'<\|eot\|>', r'<\|end_of_text\|>',
+        # 3. Strip residual structural / turn tokens (scoped by protocol so quoted foreign tags survive verbatim)
+        _, _, tag_pat = ChatbotApp._get_protocol_clean_patterns(proto)
+        cleaned = re.sub(tag_pat, '', cleaned)
+        for pat in (
             r'<\|turn>system', r'<\|turn>user', r'<\|turn>model', r'<turn\|>',
-            r'<\|start\|>assistant\s+to=[^<|\r\n]{1,120}(?:<\|message\|>)?',
-            r'to=[^<|\r\n]{1,120}<\|message\|>', r'<\|message\|>', r'<\|start\|>', r'<\|end\|>',
             r'to=self', r'to=user', r'to=commentary',
             r'\[DIRECT STRIKE MODE\]:?', r'\[DIRECT STRIKE\]:?', r'\[TASK\]:?',
-            r'Final Response:', r'Final Answer:'
-        ]
-        for pat in residual_tags:
+        ):
             cleaned = re.sub(pat, '', cleaned, flags=re.IGNORECASE)
 
         # 4. Strip model-generated self-prefix (e.g. "Cecilia:", "**Cecilia:**", "Serenity:") at start of output
@@ -15241,6 +15618,7 @@ class ChatbotApp:
 
         # 4 & 5. Atomic Reset & UI Rendering (never delete before last_chronological_end, never relocate thought dropdowns)
         has_tool_mark = bool(self.state.get("tool_calls_rendered")) and ("last_tool_call_end" in hist.mark_names())
+        _ui_proto = ChatbotApp._get_model_channel_protocol(getattr(self, "model", None), getattr(self, "model_path", ""))
         if not self.state.get("deep_cook"):
             hist.config(state='normal')
             if think_log and thinking_enabled:
@@ -15251,13 +15629,16 @@ class ChatbotApp:
                     if is_halted:
                         render_start = tail_start
                     else:
-                        has_leak = any(t in curr_text for t in ["<think>", "<|channel>", "to=self", "<channel|>", "</think>", "<thought>", "<|message|>", "<|start|>", "<atem:", "to=commentary"])
+                        has_leak = ChatbotApp._has_ui_tag_leak(curr_text, protocol=_ui_proto)
                         if has_leak:
                             try: hist.delete(tail_start, tk.END)
                             except: pass
                             if final_answer:
                                 self._append_to_chat(final_answer, "ai")
                         elif final_answer and not (curr_text.endswith(final_answer.strip()[-40:]) if len(final_answer) >= 40 else final_answer.strip() in curr_text):
+                            if curr_text:
+                                try: hist.delete(tail_start, tk.END)
+                                except: pass
                             self._append_to_chat(final_answer, "ai")
                         render_start = tail_start
                 else:
@@ -15277,7 +15658,7 @@ class ChatbotApp:
                                 except Exception:
                                     start_idx = floor_idx
                                 curr_rendered = hist.get(start_idx, tk.END).strip()
-                                has_leak = any(t in curr_rendered for t in ["<think>", "<|channel>", "to=self", "<channel|>", "</think>", "<thought>", "<|message|>", "<|start|>", "<atem:", "to=commentary"])
+                                has_leak = ChatbotApp._has_ui_tag_leak(curr_rendered, protocol=_ui_proto)
                                 if not self.state.get("response_started") or has_leak:
                                     try: hist.delete(start_idx, tk.END)
                                     except: pass
@@ -15317,7 +15698,7 @@ class ChatbotApp:
                     if is_halted:
                         render_start = tail_start
                     else:
-                        has_leak = any(t in curr_text for t in ["<think>", "<|channel>", "to=self", "<channel|>", "</think>", "<thought>", "<|message|>", "<|start|>", "<atem:", "to=commentary"])
+                        has_leak = ChatbotApp._has_ui_tag_leak(curr_text, protocol=_ui_proto)
                         if has_leak:
                             try:
                                 hist.delete(tail_start, tk.END)
@@ -15328,6 +15709,12 @@ class ChatbotApp:
                             if final_answer:
                                 self._append_to_chat(final_answer, "ai")
                         elif final_answer and not (curr_text.endswith(final_answer.strip()[-40:]) if len(final_answer) >= 40 else final_answer.strip() in curr_text):
+                            if curr_text:
+                                try:
+                                    hist.delete(tail_start, tk.END)
+                                except: pass
+                                if not has_tool_mark and "last_chronological_end" not in hist.mark_names() and not self.state.get("thought_streamed"):
+                                    hist.insert(tk.END, f"\n\n{self._get_persona_label()}: ", "ai_lead")
                             render_start = hist.index(tk.END + "-1c")
                             self._append_to_chat(final_answer, "ai")
                         else:
@@ -16789,6 +17176,7 @@ class ChatbotApp:
             "repeat_detection_mode": "lazy",
             "expanded_file_access": False,
             "expanded_file_roots": "",
+            "confirm_external_file_ops": False,
             "show_terminal_drawer": True,
             "max_tokens_per_step": 65536,
             "max_tokens_per_cycle": 524288,
@@ -17382,6 +17770,8 @@ class ChatbotApp:
             'trim_queue_persist': bool(self.config.get("trim_queue_persist", True)),
             'trim_oversight_nonblocking': bool(self.config.get("trim_oversight_nonblocking", True)),
             'expanded_file_access': bool(self.config.get("expanded_file_access", False)),
+            'expanded_file_roots': str(self.config.get("expanded_file_roots", "")),
+            'confirm_external_file_ops': bool(self.config.get("confirm_external_file_ops", False)),
             'theme': self.config.get("theme", "apex"),
             'texture_style': self.config.get("texture_style", "default"),
             'dark_mode': self.config.get("dark_mode", False),

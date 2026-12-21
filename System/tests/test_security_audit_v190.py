@@ -258,11 +258,12 @@ def test_tool_registry_defaults_sandbox_blocklist_terminal_and_static_parser(tmp
     outside_file = tmp_path.parent / f"outside_{tmp_path.name}.txt"
     outside_file.write_text("outside-secret", encoding="utf-8")
     try:
-        # 1. Default expanded_file_access is False
+        # 1. Non-sensitive external path is allowed (workspace confinement removed)
         app_default = _make_tool_app(tmp_path, extra_config={"username": "kavakarma"})
         reg_default = GemmaToolRegistry(app_default)
         res_out = reg_default.execute("read_file", {"path": str(outside_file)})
-        assert "SECURITY RESTRICTION" in res_out
+        assert "SECURITY RESTRICTION" not in res_out
+        assert "outside-secret" in res_out
 
         # 2. Expanded file access still blocks full sensitive blocklist
         app_exp = _make_tool_app(tmp_path, extra_config={"expanded_file_access": True, "username": "Alice"})
@@ -324,7 +325,7 @@ def test_tool_registry_defaults_sandbox_blocklist_terminal_and_static_parser(tmp
         sys_blocked_dir = r"C:\Windows\System32" if os.name == "nt" else "/etc"
         assert "SECURITY RESTRICTION" in reg_exp.execute("run_terminal_command", {"command": f"cd {sys_blocked_dir}"})
         app_default._confirm_terminal_command = MagicMock(return_value=True)
-        assert "SECURITY RESTRICTION" in reg_default.execute("run_terminal_command", {"command": f"cd {outside_file.parent}"})
+        assert "SECURITY RESTRICTION" in reg_default.execute("run_terminal_command", {"command": f"cd {sys_blocked_dir}"})
 
         app_exp.config["offline_mode"] = True
         assert "OFFLINE MODE" in reg_exp.execute("run_terminal_command", {"command": "curl https://example.com"})

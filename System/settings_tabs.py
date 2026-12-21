@@ -11,6 +11,7 @@ Provides modular, clean builders for all 6 settings tabs:
 """
 
 import os
+import re
 import json
 import shutil
 import tkinter as tk
@@ -1422,6 +1423,7 @@ def build_additional_tab(parent, app, win, vars_dict):
         "kiwix_zim_dir_var": tk.StringVar(value=app.config.get("kiwix_zim_dir", "")),
         "extended_archive_dir_var": tk.StringVar(value=app.config.get("extended_archive_dir", "")),
         "auto_vram_var": tk.BooleanVar(value=app.config.get("auto_vram_offload", False)),
+        "vram_floor_var": tk.StringVar(value=str(app.config.get("apex_vram_floor_mb", 420))),
         "spec_draft_var": tk.BooleanVar(value=app.config.get("speculative_drafting", False)),
         "ghost_var": tk.BooleanVar(value=app.config.get("ghost_mode", False)),
         "thinking_var": tk.BooleanVar(value=app.config.get("thinking_checkbox", True)),
@@ -1458,6 +1460,8 @@ def build_additional_tab(parent, app, win, vars_dict):
         "sb_linger_var": tk.DoubleVar(value=float(app.config.get("status_bar_linger_sec", 5.0))),
         "wait_on_tool_calls_var": tk.BooleanVar(value=app.config.get("wait_on_tool_calls", False)),
         "expanded_file_access_var": tk.BooleanVar(value=app.config.get("expanded_file_access", False)),
+        "expanded_file_roots_var": tk.StringVar(value=str(app.config.get("expanded_file_roots", "") or "")),
+        "confirm_external_file_ops_var": tk.BooleanVar(value=bool(app.config.get("confirm_external_file_ops", False))),
         "media_gen_mode_var": tk.StringVar(value=app.config.get("media_gen_mode", "off")),
         "media_gen_backend_var": tk.StringVar(value=app.config.get("media_gen_backend", "sd_cpp")),
         "media_gen_res_var": tk.StringVar(value=app.config.get("media_gen_resolution", "768x768")),
@@ -1484,7 +1488,8 @@ def build_additional_tab(parent, app, win, vars_dict):
         ("Enable Hover Tooltips / Help", vars_dict["show_tooltips_var"], "Displays helpful linger-hover information boxes across UI controls."),
         ("Show Bottom Terminal Drawer", vars_dict["show_terminal_drawer_var"], "Shows or hides the collapsible bottom terminal drawer under the chat area."),
         ("Wait on Tool Calls", vars_dict["wait_on_tool_calls_var"], "Wait synchronously for external tool subprocesses and media synthesis to finish before resuming LLM generation."),
-        ("Expanded File Access (Read/Write/Move for Cecilia & Power Users)", vars_dict["expanded_file_access_var"], "Allows read_file, write_file, list_directory, and organize_files across user/workspace folders (sensitive .env/keys/OS dirs remain blocked)."),
+        ("Expanded File Access (Read/Write/Move for Cecilia & Power Users)", vars_dict["expanded_file_access_var"], "Injects local file-access authorization into model prompts for read_file, write_file, patch_file, list_directory, and organize_files (sensitive .env/keys/OS dirs remain blocked)."),
+        ("Allow/Deny Popup for External File Ops", vars_dict["confirm_external_file_ops_var"], "Prompts Allow Once / Allow Folder / Deny when file tools access paths outside Serenity workspace + Extra Allowed Roots. OFF = auto-allow non-protected paths."),
         ("True Autonomy (Unattended Terminal — Offline Only)", vars_dict["true_autonomy_var"], "Bypasses the terminal command approval popup for unattended runs. REQUIRES Offline Mode ON. Credential/key/vault, sandbox, and destructive-command guards remain enforced.")
     ]
 
@@ -1566,6 +1571,26 @@ def build_additional_tab(parent, app, win, vars_dict):
     btn_zim = tk.Button(zim_row, text="Browse...", command=_browse_zim_dir, bg=THEME["widget_bg_color"], fg=THEME["electric_blue"], font=app.fonts["ui_small"], padx=8, pady=1)
     btn_zim.pack(side="left")
     ToolTip(zim_row, "Folder containing local .zim archives searched by Lvl 2 / web_search.", app=app)
+
+    # Extra Allowed Roots selector (semicolon-separated project/repo dirs)
+    roots_row = tk.Frame(frame, bg=THEME["bg_color"])
+    roots_row.pack(fill="x", pady=(2, 4))
+    tk.Label(roots_row, text="Extra Allowed Roots:", bg=THEME["bg_color"], fg=THEME["fg_color"], font=app.fonts["ui_small"]).pack(side="left", padx=(0, 6))
+    tk.Entry(roots_row, textvariable=vars_dict["expanded_file_roots_var"], bg=THEME["widget_bg_color"], fg=THEME["fg_color"], insertbackground=THEME["fg_color"], font=app.fonts["ui_small"]).pack(side="left", fill="x", expand=True, padx=(0, 6))
+
+    def _browse_add_root():
+        from tkinter import filedialog
+        d = filedialog.askdirectory(parent=win, initialdir=getattr(app, "script_dir", os.getcwd()))
+        if d:
+            cur = [p.strip() for p in re.split(r"[;,\r\n]+", vars_dict["expanded_file_roots_var"].get() or "") if p.strip()]
+            norm_d = os.path.normpath(d)
+            if not any(os.path.normcase(p) == os.path.normcase(norm_d) for p in cur):
+                cur.append(norm_d)
+                vars_dict["expanded_file_roots_var"].set("; ".join(cur))
+
+    tk.Button(roots_row, text="Add Folder...", command=_browse_add_root, bg=THEME["widget_bg_color"], fg=THEME["electric_blue"], font=app.fonts["ui_small"], padx=8, pady=1).pack(side="left", padx=(0, 4))
+    tk.Button(roots_row, text="Clear", command=lambda: vars_dict["expanded_file_roots_var"].set(""), bg=THEME["widget_bg_color"], fg=THEME["fg_color"], font=app.fonts["ui_small"], padx=6, pady=1).pack(side="left")
+    ToolTip(roots_row, "Semicolon-separated extra repo/project folders auto-allowed (no popup) and surfaced to models in [LOCAL FILE ACCESS].", app=app)
 
     # Extended Archive Storage Folder selector
     ext_row = tk.Frame(frame, bg=THEME["bg_color"])
@@ -1679,6 +1704,15 @@ def build_additional_tab(parent, app, win, vars_dict):
     vram_ent.pack(side=tk.LEFT)
     vars_dict["vram_ent"] = vram_ent
     ToolTip(vram_ent, "Target VRAM budget (GB) used by Auto-Detect when computing GPU layer splits.", app=app)
+    tk.Label(r_vram, text="Floor (MB):", bg=THEME["bg_color"], fg=THEME["fg_color"], font=app.fonts["ui_label"]).pack(side=tk.LEFT, padx=(10, 4))
+    if "vram_floor_var" not in vars_dict:
+        vars_dict["vram_floor_var"] = tk.StringVar(value=str(app.config.get("apex_vram_floor_mb", 420)))
+    vram_floor_ent = tk.Entry(r_vram, textvariable=vars_dict["vram_floor_var"], bg=THEME["widget_bg_color"], fg=THEME["fg_color"],
+                              insertbackground=THEME.get("electric_blue", THEME["fg_color"]), width=5)
+    bind_entry_limit(vram_floor_ent, max_len=4)
+    vram_floor_ent.pack(side=tk.LEFT)
+    vars_dict["vram_floor_ent"] = vram_floor_ent
+    ToolTip(vram_floor_ent, "APEX free VRAM floor in MB (default 420; 0 disables self-heal layer drop).", app=app)
 
     # Video Sub-Chunk Size
     r_chunk = tk.Frame(hw_f, bg=THEME["bg_color"])

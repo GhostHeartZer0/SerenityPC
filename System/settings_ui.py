@@ -520,6 +520,7 @@ def open_settings_window(app, is_generating=None):
             "kiwix_zim_dir_var": tk.StringVar(value=app.config.get("kiwix_zim_dir", "")),
             "extended_archive_dir_var": tk.StringVar(value=app.config.get("extended_archive_dir", "")),
             "auto_vram_var": tk.BooleanVar(value=app.config.get("auto_vram_offload", False)),
+            "vram_floor_var": tk.StringVar(value=str(app.config.get("apex_vram_floor_mb", 420))),
             "spec_draft_var": tk.BooleanVar(value=app.config.get("speculative_drafting", False)),
             "ghost_var": tk.BooleanVar(value=app.config.get("ghost_mode", False)),
             "thinking_var": tk.BooleanVar(value=app.config.get("thinking_checkbox", True)),
@@ -578,6 +579,8 @@ def open_settings_window(app, is_generating=None):
             "show_extended_kv_var": tk.BooleanVar(value=app.config.get("show_extended_kv_types", False)),
             "wait_on_tool_calls_var": tk.BooleanVar(value=app.config.get("wait_on_tool_calls", False)),
             "expanded_file_access_var": tk.BooleanVar(value=app.config.get("expanded_file_access", False)),
+            "expanded_file_roots_var": tk.StringVar(value=str(app.config.get("expanded_file_roots", "") or "")),
+            "confirm_external_file_ops_var": tk.BooleanVar(value=bool(app.config.get("confirm_external_file_ops", False))),
             "qs_reasoning_var": tk.BooleanVar(value=("reasoning_strength" in app.config.get("quick_settings_items", ["reasoning_strength", "response_length", "kv_cache", "headroom"]))),
             "qs_length_var": tk.BooleanVar(value=("response_length" in app.config.get("quick_settings_items", ["reasoning_strength", "response_length", "kv_cache", "headroom"]))),
             "qs_kv_var": tk.BooleanVar(value=("kv_cache" in app.config.get("quick_settings_items", ["reasoning_strength", "response_length", "kv_cache", "headroom"]))),
@@ -877,6 +880,10 @@ def open_settings_window(app, is_generating=None):
                 app.config["wait_on_tool_calls"] = bool(vars_dict["wait_on_tool_calls_var"].get())
             if "expanded_file_access_var" in vars_dict:
                 app.config["expanded_file_access"] = bool(vars_dict["expanded_file_access_var"].get())
+            if "expanded_file_roots_var" in vars_dict:
+                app.config["expanded_file_roots"] = str(vars_dict["expanded_file_roots_var"].get() or "").strip()
+            if "confirm_external_file_ops_var" in vars_dict:
+                app.config["confirm_external_file_ops"] = bool(vars_dict["confirm_external_file_ops_var"].get())
             qs_map = [
                 ("qs_reasoning_var", "reasoning_strength"),
                 ("qs_length_var", "response_length"),
@@ -1007,6 +1014,12 @@ def open_settings_window(app, is_generating=None):
             if "vram_ent" in vars_dict:
                 try: app.state["virtual_vram"] = int(float(vars_dict["vram_ent"].get()) * 1024)
                 except: pass
+            if "vram_floor_var" in vars_dict:
+                try:
+                    raw_floor = str(vars_dict["vram_floor_var"].get()).strip()
+                    app.config["apex_vram_floor_mb"] = max(0, min(2048, int(float(raw_floor)))) if raw_floor else 420
+                except Exception:
+                    app.config["apex_vram_floor_mb"] = 420
 
             for t, e in ents.items():
                 try: app.gpu_layer_config[t] = int(e.get())
@@ -1280,6 +1293,13 @@ def open_settings_window(app, is_generating=None):
                     app.config["swa_kv_cache"] = vars_dict["swa_var"].get()
                 if "auto_vram_var" in vars_dict:
                     app.config["auto_vram_offload"] = bool(vars_dict["auto_vram_var"].get())
+                if "vram_floor_var" in vars_dict:
+                    try:
+                        _rf = str(vars_dict["vram_floor_var"].get()).strip()
+                        if _rf:
+                            app.config["apex_vram_floor_mb"] = max(0, min(2048, int(float(_rf))))
+                    except Exception:
+                        pass
                 if "spec_draft_var" in vars_dict:
                     app.config["speculative_drafting"] = bool(vars_dict["spec_draft_var"].get())
                 if "thinking_var" in vars_dict:
@@ -1309,6 +1329,10 @@ def open_settings_window(app, is_generating=None):
                     app.config["max_token_ratio"] = vars_dict["ratio_var"].get()
                 if "expanded_file_access_var" in vars_dict:
                     app.config["expanded_file_access"] = bool(vars_dict["expanded_file_access_var"].get())
+                if "expanded_file_roots_var" in vars_dict:
+                    app.config["expanded_file_roots"] = str(vars_dict["expanded_file_roots_var"].get() or "").strip()
+                if "confirm_external_file_ops_var" in vars_dict:
+                    app.config["confirm_external_file_ops"] = bool(vars_dict["confirm_external_file_ops_var"].get())
                 if "true_autonomy_var" in vars_dict:
                     off_now = bool(vars_dict["offline_mode_var"].get()) if "offline_mode_var" in vars_dict else bool(app.config.get("offline_mode", False))
                     app.config["true_autonomy_enabled"] = bool(vars_dict["true_autonomy_var"].get()) and off_now

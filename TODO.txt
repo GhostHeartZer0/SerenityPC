@@ -2,6 +2,8 @@
 
 - [ ] Allow multiple Serenity instances (e.g. Lvl 1_1, Lvl 1_2) with task-specific context save/load from disk (separate ownership & contexts).
 
+-add halt behavior to quick settings
+
 ### 0b. Delegation & Escalation Refactor (`Docs/delegation_handoff_refactor_plan.md`)
 - [ ] **Part E — Escalation Gates** (`subagent_escalation_gate` 3-way, `cecilia_escalation_gate` 4-way, `request_escalation` choke point, `BudgetTracker` escalation cap, `System/Logs/escalation_ledger.jsonl`, `cecilia_p2p_mode` migration & 5 test migrations) — awaits approval where persona/prompt/Lvl 7 gating is touched, then lockstep port to `Legacy`.
 - [ ] **S2S Pairing Completion** (live `serenity_mailbox.db` peer backfill, stale `dead_drop_path` fix, re-issued invites, S2S matrix, Legacy `build_exe.bat` check).

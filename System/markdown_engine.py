@@ -367,8 +367,8 @@ class MarkdownEngine:
         # Find all match candidates with (start, end, rendered_text, tags, priority)
         intervals = []
 
-        # 1. Inline code (Highest priority)
-        for m in re.finditer(r'`([^`\n]+?)`', text):
+        # 1. Inline code (Highest priority; never split triple-backtick fences)
+        for m in re.finditer(r'(?<!`)`([^`\n]+?)`(?!`)', text):
             intervals.append((m.start(), m.end(), m.group(1), base_tags + ("md_code",), 1))
 
         # 2. Math display inside text: $$$$...$$$$, $$...$$, \[...\]
@@ -485,7 +485,7 @@ class MarkdownEngine:
         # Thoughts handling
         if is_thought:
             thought_tags = base_tags if "md_thought" in base_tags else base_tags + ("md_thought",)
-            parts = re.split(r'(```[\w]*[ \t]*\r?\n?[\s\S]*?```|`[^`\n]+?`)', text)
+            parts = re.split(r'(```[\w]*[ \t]*\r?\n?[\s\S]*?```|(?<!`)`[^`\n]+?`(?!`))', text)
             spans: List[Tuple[str, tuple]] = []
             for part in parts:
                 if not part:
@@ -504,8 +504,8 @@ class MarkdownEngine:
         # Each block item: (start_idx, end_idx, block_type, data)
         blocks = []
 
-        # 1. Fenced Code Blocks: ```lang\n...```
-        for m in re.finditer(r'```(\w*)[ \t]*\r?\n([\s\S]*?)```', text):
+        # 1. Fenced Code Blocks: ```lang\n...``` (tolerate missing newline after fence)
+        for m in re.finditer(r'```(\w*)[ \t]*\r?\n?([\s\S]*?)```', text):
             lang = m.group(1).strip() if m.group(1) else ""
             code_content = m.group(2)
             header_str = f"[{lang.upper()}]\n" if lang else ""
@@ -674,7 +674,7 @@ class MarkdownEngine:
             thought_tag = "md_thought"
             tag_ranges.append((0, len(text), thought_tag))
             code_blocks = []
-            for m in re.finditer(r'```(\w*)[ \t]*\r?\n([\s\S]*?)```', text):
+            for m in re.finditer(r'```(\w*)[ \t]*\r?\n?([\s\S]*?)```', text):
                 code_blocks.append((m.start(), m.end()))
                 tag_ranges.append((m.start(), m.end(), "md_code"))
 
@@ -682,7 +682,7 @@ class MarkdownEngine:
                 return any(not (e_idx <= cs or s_idx >= ce) for cs, ce in code_blocks)
 
             intervals = []
-            for m in re.finditer(r'`([^`\n]+?)`', text):
+            for m in re.finditer(r'(?<!`)`([^`\n]+?)`(?!`)', text):
                 if not _in_code_block(m.start(), m.end()):
                     intervals.append((m.start(), m.end(), "code", 1, 1))
             for m in re.finditer(r'(?<![a-zA-Z0-9_*])\*\*\*(.+?)\*\*\*(?![a-zA-Z0-9_*])|(?<![a-zA-Z0-9_])___(.+?)___(?![a-zA-Z0-9_])', text):
@@ -718,7 +718,7 @@ class MarkdownEngine:
 
         # Phase 1: Identify top-level code blocks and display math blocks
         blocks = []
-        for m in re.finditer(r'```(\w*)[ \t]*\r?\n([\s\S]*?)```', text):
+        for m in re.finditer(r'```(\w*)[ \t]*\r?\n?([\s\S]*?)```', text):
             blocks.append((m.start(), m.end(), "code", None))
         for m in re.finditer(r'\${2,4}([\s\S]+?)\${2,4}|\\\[([\s\S]+?)\\\]', text):
             inner = m.group(1) if m.group(1) is not None else m.group(2)
@@ -838,8 +838,8 @@ class MarkdownEngine:
 
         intervals = []
 
-        # 1. Inline code: `...`
-        for m in re.finditer(r'`([^`\n]+?)`', line):
+        # 1. Inline code: `...` (never split triple-backtick fences)
+        for m in re.finditer(r'(?<!`)`([^`\n]+?)`(?!`)', line):
             intervals.append((m.start(), m.end(), "code", 1, 1, None))
 
         # 1.5 Inline math: $...$ or \(...\) (avoid matching pure currency like $100 or $596,046,447,753,906)

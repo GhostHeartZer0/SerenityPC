@@ -310,6 +310,57 @@ _TA_VALUE_FLAGS = frozenset({
 _TA_REDIR_RE = re.compile(r'(?:^|\s)(?:[0-9*]*>>?|<)\s*([^\s;&|]+)')
 
 
+def _strip_quoted_literals(text: str) -> str:
+    """Linear O(n) quote stripper for shell redirection checks (fail-closed on unclosed quotes)."""
+    out: List[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "'":
+            j = i + 1
+            closed = False
+            while j < n:
+                if text[j] == "'":
+                    if j + 1 < n and text[j + 1] == "'":
+                        j += 2
+                        continue
+                    closed = True
+                    j += 1
+                    break
+                j += 1
+            if not closed:
+                out.append(text[i:])
+                break
+            out.append(" ")
+            i = j
+        elif ch == '"':
+            j = i + 1
+            closed = False
+            while j < n:
+                c = text[j]
+                if c in ("`", "\\") and j + 1 < n:
+                    j += 2
+                    continue
+                if c == '"':
+                    if j + 1 < n and text[j + 1] == '"':
+                        j += 2
+                        continue
+                    closed = True
+                    j += 1
+                    break
+                j += 1
+            if not closed:
+                out.append(text[i:])
+                break
+            out.append(" ")
+            i = j
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
 def evaluate_true_autonomy_allowlist(
     cmd_text: str,
     extra_allowed: Optional[Sequence[str]] = None,
@@ -388,7 +439,7 @@ def evaluate_true_autonomy_allowlist(
 
         if callable(is_sandboxed_fn):
             # Strip quoted literals before checking shell redirection so `echo "a > b"` is not flagged
-            unquoted_s = re.sub(r"'[^']*'|\"(?:`|\"\"|[^\"])*\"", " ", s)
+            unquoted_s = _strip_quoted_literals(s)
             # Validate shell redirection targets (>, >>, <)
             for rm in _TA_REDIR_RE.finditer(unquoted_s):
                 redir_op = rm.group(0).lstrip()
@@ -1619,13 +1670,11 @@ class GemmaToolRegistry:
 
         def _is_sandboxed_path(target_p: str, intent: str = "read") -> bool:
             """
-            Intent-aware tool file sandboxing:
-            - Secret files (.env except .example/.sample/.template, vault DBs, *.dpapi, *.encz, keys, config.json[.bak]) and OS roots are ALWAYS blocked.
-            - Expanded access (`expanded_file_access` True) permits user folders, home, non-OS drives, and configured roots.
-            - Workspace read/list/cwd are permitted directly inside workspace/bundle roots; write/delete outside Users/Logs/tmp/History still require expanded access or 72h veteran trust.
+            Tool file protection guard:
+            - Secret files (.env except .example/.sample/.template, vault DBs, *.dpapi, *.encz, keys, config.json[.bak]),
+              .git/hooks & .git/config writes/deletes, and OS system roots are ALWAYS blocked.
+            - All other paths are permitted (workspace/72h directory confinement removed).
             """
-            w_root = os.path.realpath(SerenityEnvResolver.get_writable_root(self.app))
-            b_root = os.path.realpath(SerenityEnvResolver.get_bundle_root(self.app))
             real_p = os.path.realpath(target_p)
             path_obj = Path(real_p)
             fname_lower = path_obj.name.lower()
@@ -1671,73 +1720,105 @@ class GemmaToolRegistry:
                 except Exception:
                     pass
 
-            cfg = getattr(self.app, "config", {}) if self.app else {}
-            if not isinstance(cfg, dict):
-                cfg = {}
-            expanded_on = bool(cfg.get("expanded_file_access", False))
-
-            if expanded_on:
-                allowed_expanded = [w_root, b_root, os.path.realpath(str(Path.home())), os.path.realpath(tempfile.gettempdir())]
-                raw_roots = str(cfg.get("expanded_file_roots", "") or "")
-                for r in re.split(r"[;,]", raw_roots):
-                    if r.strip():
-                        allowed_expanded.append(os.path.realpath(r.strip()))
-                drive_head = os.path.splitdrive(real_p)[0].upper()
-                if os.name == "nt" and drive_head and drive_head != os.environ.get("SystemDrive", "C:").upper():
-                    return True
-                for root in allowed_expanded:
-                    try:
-                        if os.path.commonpath([root, real_p]) == root:
-                            return True
-                    except Exception:
-                        pass
-
-            # Intent-aware workspace rule: read/list/cwd inside workspace/bundle roots is always permitted
-            if intent in ("read", "list", "cwd"):
-                try:
-                    roots = [w_root] if w_root == b_root else [w_root, b_root]
-                    if any(os.path.commonpath([r, real_p]) == r for r in roots):
-                        return True
-                except Exception:
-                    pass
-
-            vm = getattr(self.app, "vault_manager", None) if self.app else None
-            full_repo_allowed = False
-            if self.app is None:
-                full_repo_allowed = True
-            elif vm is not None and hasattr(vm, "has_full_repo_read_access"):
-                try:
-                    full_repo_allowed = bool(vm.has_full_repo_read_access(min_age_hours=72.0))
-                except Exception:
-                    full_repo_allowed = False
-
-            try:
-                if full_repo_allowed:
-                    roots = [w_root] if w_root == b_root else [w_root, b_root]
-                    return any(os.path.commonpath([r, real_p]) == r for r in roots)
-                allowed_dirs = [
-                    os.path.realpath(os.path.join(w_root, "Users")),
-                    os.path.realpath(os.path.join(w_root, "Logs")),
-                    os.path.realpath(os.path.join(w_root, ".tmp")),
-                    os.path.realpath(os.path.join(w_root, "tmp")),
-                    os.path.realpath(os.path.join(w_root, "History")),
-                ]
-                return any(os.path.commonpath([d, real_p]) == d for d in allowed_dirs)
-            except Exception:
-                return False
+            return True
 
         self._is_sandboxed_path = _is_sandboxed_path
 
+        def _get_extra_allowed_roots() -> List[str]:
+            cfg = getattr(self.app, "config", None) if self.app else None
+            if not isinstance(cfg, dict):
+                return []
+            raw = str(cfg.get("expanded_file_roots", "") or "")
+            out: List[str] = []
+            seen = set()
+            for part in re.split(r"[;,\r\n]+", raw):
+                cleaned = part.strip().strip("\"'")
+                if not cleaned:
+                    continue
+                rp = os.path.realpath(cleaned)
+                key = rp.lower() if os.name == "nt" else rp
+                if key not in seen:
+                    seen.add(key)
+                    out.append(rp)
+            return out
+
+        def _add_allowed_root(target_p: str) -> str:
+            real_p = os.path.realpath(target_p)
+            folder = real_p if os.path.isdir(real_p) else os.path.realpath(os.path.dirname(real_p) or real_p)
+            cfg = getattr(self.app, "config", None) if self.app else None
+            if isinstance(cfg, dict):
+                existing = _get_extra_allowed_roots()
+                key = folder.lower() if os.name == "nt" else folder
+                existing_keys = {r.lower() if os.name == "nt" else r for r in existing}
+                if key not in existing_keys:
+                    existing.append(folder)
+                    cfg["expanded_file_roots"] = "; ".join(existing)
+                    save_fn = getattr(self.app, "save_config", None)
+                    if callable(save_fn):
+                        try:
+                            save_fn()
+                        except Exception:
+                            pass
+            return folder
+
+        def _is_in_trusted_roots(target_p: str) -> bool:
+            real_p = os.path.realpath(target_p)
+            w_root = os.path.realpath(SerenityEnvResolver.get_writable_root(self.app))
+            b_root = os.path.realpath(SerenityEnvResolver.get_bundle_root(self.app))
+            roots = [w_root] if w_root == b_root else [w_root, b_root]
+            roots.extend(_get_extra_allowed_roots())
+            for r in roots:
+                try:
+                    if os.path.commonpath([r, real_p]) == r:
+                        return True
+                except Exception:
+                    pass
+            return False
+
+        _file_access_prompt_lock = threading.RLock()
+
+        def _check_file_access(target_p: str, intent: str, display_path: str) -> Optional[str]:
+            if not _is_sandboxed_path(target_p, intent=intent):
+                return f"[SECURITY RESTRICTION] Access to protected file or OS system path is blocked: '{display_path}'."
+            cfg = getattr(self.app, "config", None) if self.app else None
+            if not isinstance(cfg, dict) or not bool(cfg.get("confirm_external_file_ops", False)):
+                return None
+            if _is_in_trusted_roots(target_p):
+                return None
+            confirm_fn = getattr(self.app, "_confirm_file_access", None) if self.app else None
+            if not callable(confirm_fn):
+                return f"[USER DENIED] External file access ({intent}) requires approval for '{display_path}'."
+            with _file_access_prompt_lock:
+                if _is_in_trusted_roots(target_p):
+                    return None
+                decision = confirm_fn(intent, os.path.realpath(target_p))
+                if decision == "allow_folder":
+                    _add_allowed_root(target_p)
+                    return None
+                if decision == "allow_once" or decision is True:
+                    return None
+                return f"[USER DENIED] File access ({intent}) denied by user for '{display_path}'."
+
+        self._get_extra_allowed_roots = _get_extra_allowed_roots
+        self._is_in_trusted_roots = _is_in_trusted_roots
+        self._check_file_access = _check_file_access
+
         def _resolve_target_path(raw_path: str) -> str:
             p = str(raw_path or "").strip()
+            root = SerenityEnvResolver.get_writable_root(self.app)
             if not p:
-                return SerenityEnvResolver.get_writable_root(self.app)
+                return root
+            p_norm = p.replace("\\", "/")
+            if p_norm == "/cwd":
+                return root
+            if p_norm.startswith("/cwd/"):
+                return os.path.join(root, p_norm[5:])
             if not os.path.isabs(p):
-                return os.path.join(SerenityEnvResolver.get_writable_root(self.app), p)
+                return os.path.join(root, p)
             return p
 
         def _resolve_file_path(raw_path: str) -> Tuple[str, Optional[str]]:
-            """Resolves paths verbatim or recovers '...' ellipsis paths against recently listed dirs."""
+            """Resolves paths verbatim or recovers '...' ellipsis / relative paths against recent dirs & extra roots."""
             raw_p = str(raw_path or "").strip().strip("\"'")
             is_abbrev = (
                 raw_p == "..."
@@ -1749,7 +1830,7 @@ class GemmaToolRegistry:
                 m_suf = re.split(r'\.\.\.[\\/]+', raw_p)
                 suffix = m_suf[-1].lstrip("\\/") if len(m_suf) > 1 else ""
                 if suffix:
-                    for base_d in self._last_listed_dirs:
+                    for base_d in list(self._last_listed_dirs) + _get_extra_allowed_roots():
                         for cand in (os.path.join(base_d, suffix), os.path.join(base_d, os.path.basename(suffix))):
                             if os.path.exists(cand):
                                 return cand, None
@@ -1761,7 +1842,7 @@ class GemmaToolRegistry:
 
             target_p = _resolve_target_path(raw_p)
             if raw_p and not os.path.isabs(raw_p) and not os.path.exists(target_p):
-                for base_d in self._last_listed_dirs:
+                for base_d in list(self._last_listed_dirs) + _get_extra_allowed_roots():
                     cand = os.path.join(base_d, raw_p)
                     if os.path.exists(cand):
                         return cand, None
@@ -1784,8 +1865,9 @@ class GemmaToolRegistry:
             if resolve_err:
                 return resolve_err
 
-            if not _is_sandboxed_path(target_path, intent="read"):
-                return f"[SECURITY RESTRICTION] File operations outside Serenity workspace directories are blocked: '{path}'."
+            access_err = _check_file_access(target_path, "read", path)
+            if access_err:
+                return access_err
 
             if not os.path.exists(target_path):
                 return f"Notice: File '{path}' was not found. Please proceed to answer based on available context and inform user that the path was not found."
@@ -1858,8 +1940,9 @@ class GemmaToolRegistry:
             if resolve_err:
                 return resolve_err
 
-            if not _is_sandboxed_path(target_path, intent="read"):
-                return f"[SECURITY RESTRICTION] File operations outside Serenity workspace directories are blocked: '{path}'."
+            access_err = _check_file_access(target_path, "read", path)
+            if access_err:
+                return access_err
 
             if not os.path.exists(target_path):
                 return f"Notice: File '{path}' was not found."
@@ -1913,8 +1996,9 @@ class GemmaToolRegistry:
                 return "Notice: Both 'path' and 'content' are required for write_file."
 
             target_path = _resolve_target_path(path)
-            if not _is_sandboxed_path(target_path, intent="write"):
-                return f"[SECURITY RESTRICTION] Write access blocked outside permitted workspace/expanded roots: '{path}'."
+            access_err = _check_file_access(target_path, "write", path)
+            if access_err:
+                return access_err
 
             try:
                 open_mode = "a" if mode == "append" else "w"
@@ -1952,9 +2036,12 @@ class GemmaToolRegistry:
             if not path or not target or replacement is None:
                 return "Notice: 'path', 'target', and 'replacement' are required for patch_file."
 
-            target_path = _resolve_target_path(path)
-            if not _is_sandboxed_path(target_path, intent="write"):
-                return f"[SECURITY RESTRICTION] Patch access blocked outside permitted workspace/expanded roots: '{path}'."
+            target_path, resolve_err = _resolve_file_path(path)
+            if resolve_err:
+                return resolve_err
+            access_err = _check_file_access(target_path, "write", path)
+            if access_err:
+                return access_err
             if not os.path.isfile(target_path):
                 return f"Notice: File '{path}' not found."
 
@@ -1968,7 +2055,26 @@ class GemmaToolRegistry:
 
                 count = orig_lf.count(tgt_lf)
                 if count == 0:
-                    return f"Notice: Target snippet not found in '{path}'."
+                    hint = ""
+                    anchor_line = next((ln.strip() for ln in tgt_lf.splitlines() if ln.strip()), "")
+                    if anchor_line:
+                        import difflib as _difflib
+                        orig_lines = orig_lf.splitlines()
+                        best_ratio, best_idx = 0.0, -1
+                        if len(orig_lines) <= 25000:
+                            for idx_l, cand_l in enumerate(orig_lines):
+                                cs = cand_l.strip()
+                                if not cs:
+                                    continue
+                                r = _difflib.SequenceMatcher(None, anchor_line, cs).ratio()
+                                if r > best_ratio:
+                                    best_ratio, best_idx = r, idx_l
+                        if best_idx >= 0 and best_ratio >= 0.55:
+                            lo = max(0, best_idx - 1)
+                            hi = min(len(orig_lines), best_idx + 3)
+                            ctx = "\n".join(f"L{k + 1}: {orig_lines[k]}" for k in range(lo, hi))
+                            hint = f" Closest anchor near line {best_idx + 1}:\n{ctx}"
+                    return f"Notice: Target snippet not found in '{path}'.{hint}"
                 if count > 1 and not replace_all:
                     return (
                         f"Notice: Target snippet matched {count} times in '{path}'. "
@@ -2011,8 +2117,9 @@ class GemmaToolRegistry:
                 target_path, resolve_err = _resolve_file_path(path)
                 if resolve_err:
                     return resolve_err
-            if not _is_sandboxed_path(target_path, intent="list"):
-                return f"[SECURITY RESTRICTION] Directory listing blocked outside permitted roots: '{path}'."
+            access_err = _check_file_access(target_path, "list", path)
+            if access_err:
+                return access_err
             if not os.path.exists(target_path) or not os.path.isdir(target_path):
                 return f"Notice: Directory '{path}' not found."
             try:
@@ -2043,8 +2150,9 @@ class GemmaToolRegistry:
                 return "Notice: 'action' and 'source_path' are required for organize_files."
 
             src_p = _resolve_target_path(src_raw)
-            if not _is_sandboxed_path(src_p, intent="write"):
-                return f"[SECURITY RESTRICTION] Source path blocked outside permitted roots: '{src_raw}'."
+            src_err = _check_file_access(src_p, "write", src_raw)
+            if src_err:
+                return src_err
 
             if action == "mkdir":
                 try:
@@ -2056,8 +2164,9 @@ class GemmaToolRegistry:
             if not dst_raw:
                 return f"Notice: 'destination_path' is required for action '{action}'."
             dst_p = _resolve_target_path(dst_raw)
-            if not _is_sandboxed_path(dst_p, intent="write"):
-                return f"[SECURITY RESTRICTION] Destination path blocked outside permitted roots: '{dst_raw}'."
+            dst_err = _check_file_access(dst_p, "write", dst_raw)
+            if dst_err:
+                return dst_err
             if not os.path.exists(src_p):
                 return f"Notice: Source path '{src_raw}' does not exist."
             if os.path.isdir(src_p):
@@ -2840,14 +2949,23 @@ class GemmaToolRegistry:
     def parse_tool_calls_static(cls, model_output: str) -> List[Tuple[str, Dict[str, Any]]]:
         """Stateless tool-call parser backed by class-level DEFAULT_TOOLS schemas."""
         schema_props_map: Dict[str, List[str]] = {}
+        schema_prop_types: Dict[str, Dict[str, str]] = {}
         valid_names = set()
         for t in cls.DEFAULT_TOOLS:
             fn = t.get("function", {})
             fname = fn.get("name")
             if fname:
                 valid_names.add(fname)
-                schema_props_map[fname] = list(fn.get("parameters", {}).get("properties", {}).keys())
-        return cls._parse_ptc_calls_with_schema(model_output, valid_names, schema_props_map)
+                props = fn.get("parameters", {}).get("properties", {})
+                schema_props_map[fname] = list(props.keys())
+                schema_prop_types[fname] = {
+                    pk: str(pv.get("type", "")).lower()
+                    for pk, pv in props.items()
+                    if isinstance(pv, dict)
+                }
+        return cls._parse_ptc_calls_with_schema(
+            model_output, valid_names, schema_props_map, schema_prop_types=schema_prop_types
+        )
 
     def parse_ptc_calls(self, model_output: str) -> List[Tuple[str, Dict[str, Any]]]:
         """
@@ -2863,12 +2981,21 @@ class GemmaToolRegistry:
         """
         valid_names = set(self.registry.list_keys())
         schema_props_map: Dict[str, List[str]] = {}
+        schema_prop_types: Dict[str, Dict[str, str]] = {}
         for t in self.tools:
             fn = t.get("function", {})
             fname = fn.get("name")
             if fname:
-                schema_props_map[fname] = list(fn.get("parameters", {}).get("properties", {}).keys())
-        return self._parse_ptc_calls_with_schema(model_output, valid_names, schema_props_map)
+                props = fn.get("parameters", {}).get("properties", {})
+                schema_props_map[fname] = list(props.keys())
+                schema_prop_types[fname] = {
+                    pk: str(pv.get("type", "")).lower()
+                    for pk, pv in props.items()
+                    if isinstance(pv, dict)
+                }
+        return self._parse_ptc_calls_with_schema(
+            model_output, valid_names, schema_props_map, schema_prop_types=schema_prop_types
+        )
 
     @classmethod
     def _parse_ptc_calls_with_schema(
@@ -2876,19 +3003,22 @@ class GemmaToolRegistry:
         model_output: str,
         valid_names: set,
         schema_props_map: Dict[str, List[str]],
+        schema_prop_types: Optional[Dict[str, Dict[str, str]]] = None,
     ) -> List[Tuple[str, Dict[str, Any]]]:
         if not model_output:
             return []
 
-        # Handle pre-opened reasoning channel (prompt ended with <think> or <|channel>thought)
-        _pre_m = re.search(
-            r'(?i)</(?:think|thought|\|think\||\|thought\|)>|<channel\|>|(?:<\|end_message\|>\s*)?(?:<\|message_model\|>)?<\|content_text\|>',
-            model_output,
+        # Handle one or more pre-opened reasoning channels (prompt ended with <think> or <|channel>thought)
+        _pre_close_re = re.compile(
+            r'(?i)</(?:think|thought|\|think\||\|thought\|)>|<channel\|>|(?:<\|end_message\|>\s*)?(?:<\|message_model\|>)?<\|content_text\|>'
         )
-        if _pre_m and not re.search(
-            r'(?i)<(?:think|thought|\|think\||\|thought\|)>|<\|channel>thought|<\|content_thinking\|>',
-            model_output[:_pre_m.start()],
-        ):
+        _pre_open_re = re.compile(
+            r'(?i)<(?:think|thought|\|think\||\|thought\|)>|<\|channel>thought|<\|content_thinking\|>'
+        )
+        while True:
+            _pre_m = _pre_close_re.search(model_output)
+            if not _pre_m or _pre_open_re.search(model_output[:_pre_m.start()]):
+                break
             model_output = model_output[_pre_m.end():].strip()
 
         # Handle Harmony / ATEM thought channels (leading <|message|> or to=self before to=commentary/user/<tool>)
@@ -2934,6 +3064,50 @@ class GemmaToolRegistry:
             if n in alias_map and alias_map[n] in valid_names:
                 return alias_map[n]
             return None
+
+        def _coerce_xml_param(raw_val: str, resolved_fn: str, key: str) -> Any:
+            v = raw_val.strip()
+            if v.startswith("{") or v.startswith("["):
+                try:
+                    return json.loads(v)
+                except Exception:
+                    return v
+            exp_type = (schema_prop_types or {}).get(resolved_fn, {}).get(key, "")
+            if exp_type == "string":
+                return v
+            if exp_type == "boolean":
+                lv = v.lower()
+                if lv in ("true", "1", "yes"):
+                    return True
+                if lv in ("false", "0", "no"):
+                    return False
+                return v
+            if exp_type == "integer":
+                if re.fullmatch(r'-?\d+', v):
+                    return int(v)
+                if re.fullmatch(r'-?\d+\.0+', v):
+                    return int(float(v))
+                return v
+            if exp_type == "number":
+                if re.fullmatch(r'-?\d+', v):
+                    return int(v)
+                try:
+                    return float(v)
+                except Exception:
+                    return v
+            if not exp_type:
+                lv = v.lower()
+                if lv == "true":
+                    return True
+                if lv == "false":
+                    return False
+                if lv == "null":
+                    return None
+                if re.fullmatch(r'-?(?:0|[1-9]\d*)', v):
+                    return int(v)
+                if re.fullmatch(r'-?(?:0|[1-9]\d*)\.\d+', v):
+                    return float(v)
+            return v
 
         def _repair_json_backslashes(text: str) -> str:
             text = re.sub(
@@ -3073,11 +3247,7 @@ class GemmaToolRegistry:
             )
             for pm in param_matches:
                 k = pm.group(1).strip()
-                v = pm.group(2).strip()
-                if v.startswith("{") or v.startswith("["):
-                    try: v = json.loads(v)
-                    except Exception: pass
-                parsed_args[k] = v
+                parsed_args[k] = _coerce_xml_param(pm.group(2), resolved, k)
             calls.append((resolved, parsed_args))
 
         if calls:
@@ -3107,9 +3277,8 @@ class GemmaToolRegistry:
                 cdata = re.search(r'<!\[CDATA\[(.*?)\]\]>', v, re.DOTALL)
                 if cdata:
                     v = cdata.group(1)
-                elif v.startswith("{") or v.startswith("["):
-                    try: v = json.loads(v)
-                    except Exception: pass
+                else:
+                    v = _coerce_xml_param(v, resolved, k)
                 parsed_args[k] = v
             calls.append((resolved, parsed_args))
 
@@ -3149,11 +3318,8 @@ class GemmaToolRegistry:
                     cdata = re.search(r'<!\[CDATA\[(.*?)\]\]>', v, re.DOTALL)
                     if cdata:
                         v = cdata.group(1)
-                    elif v.startswith("{") or v.startswith("["):
-                        try:
-                            v = json.loads(v)
-                        except Exception:
-                            pass
+                    else:
+                        v = _coerce_xml_param(v, resolved, k)
                     parsed_args[k] = v
                 calls.append((resolved, parsed_args))
 
@@ -3183,11 +3349,7 @@ class GemmaToolRegistry:
             if not kv_matches:
                 continue
             for k, v in kv_matches:
-                v = v.strip()
-                if v.startswith("{") or v.startswith("["):
-                    try: v = json.loads(v)
-                    except Exception: pass
-                parsed_args[k] = v
+                parsed_args[k] = _coerce_xml_param(v, resolved, k)
             calls.append((resolved, parsed_args))
 
         if calls:
