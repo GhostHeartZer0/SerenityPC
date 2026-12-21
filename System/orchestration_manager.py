@@ -1404,7 +1404,9 @@ class OrchestrationManager:
             _model = getattr(self.app, "model", None)
             _mpath = getattr(self.app, "model_path", "")
             _think_on = bool((sub_params.get("chat_template_kwargs") or {}).get("enable_thinking", True))
-            if hasattr(self.app, "_is_preopened_thought_model"):
+            if hasattr(self.app, "_prompt_ends_with_preopened_thought"):
+                _preopened = bool(self.app._prompt_ends_with_preopened_thought(_model, msgs, sub_params.get("chat_template_kwargs"), _mpath) and _think_on)
+            elif hasattr(self.app, "_is_preopened_thought_model"):
                 _preopened = bool(self.app._is_preopened_thought_model(_model, _mpath) and _think_on)
             elif hasattr(self.app, "_is_qwen4_model"):
                 _preopened = bool(self.app._is_qwen4_model(_model, _mpath) and _think_on)
@@ -1551,6 +1553,22 @@ class OrchestrationManager:
                         break
                     did_exec_last_hop = False
                     hop_structured_calls: List[Tuple[str, Dict[str, Any]]] = []
+                    if _hop > 0 and self.app is not None and hasattr(self.app, "_prompt_ends_with_preopened_thought"):
+                        _hop_pre = bool(
+                            self.app._prompt_ends_with_preopened_thought(
+                                getattr(self.app, "model", None),
+                                msgs,
+                                sub_params.get("chat_template_kwargs"),
+                                getattr(self.app, "model_path", ""),
+                            )
+                            and bool((sub_params.get("chat_template_kwargs") or {}).get("enable_thinking", True))
+                        )
+                        demux = _SubagentThoughtDemux(
+                            lambda chunk: emit_dropdown(sub_id, "stream", subagent_level, chunk=chunk, is_thought=False),
+                            start_in_thought=_hop_pre,
+                            activity_label=_activity_label,
+                            thought_emit_fn=lambda chunk: emit_dropdown(sub_id, "stream", subagent_level, chunk=chunk, is_thought=True),
+                        )
                     infer_kw: Dict[str, Any] = {}
                     if supports_stream_cb:
                         infer_kw["stream_callback"] = demux.feed

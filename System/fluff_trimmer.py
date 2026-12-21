@@ -90,6 +90,8 @@ def strip_thought_tags(text: str) -> str:
     if not text:
         return ""
     cleaned = _THOUGHT_BLOCK_RE.sub("", text)
+    # Strip any remaining pre-opened reasoning segments ending in </think>, </thought>, or <channel|>
+    cleaned = re.sub(r"(?is)^.*(?:</(?:think|thought)>|<channel\|>)", "", cleaned)
     cleaned = _THOUGHT_TAG_RE.sub("", cleaned)
     # Collapse blank-line gaps left behind by removed thought blocks.
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)

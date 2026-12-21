@@ -252,6 +252,152 @@ def test_inkling2_and_preopened_closer_isolation():
     assert r5 == "Clean visible reply."
     assert "random_anything_here" not in ThoughtIsolation.strip_control_tags("to=random_anything_here<|message|>Clean")
 
+
+def test_multihop_preopened_thought_and_sanitizer():
+    import main as app_main
+    from System.fluff_trimmer import strip_thought_tags
+    from System.thought_isolation import ThoughtIsolation
+
+    iso = ThoughtIsolation()
+    t, _, s = iso.isolate_stages("", "hop1</think>\n\nhop2</think>\n\nFinal answer.")
+    assert s == "Final answer." and "hop1" in t and "hop2" in t
+
+    # Paired blocks preserve visible prose before explicit opener
+    t_pair, _, s_pair = iso.isolate_stages("", "Visible intro <think>secret</think> tail.")
+    assert "Visible intro" in s_pair and "tail." in s_pair and "secret" in t_pair
+
+    # Fluff trimmer strips multi-hop pre-opened blocks
+    assert strip_thought_tags("hop1</think>\n\nhop2<channel|>\n\nClean text.") == "Clean text."
+
+    # _split_step_thought_and_visible handles mixed pre-opened + paired multi-hop blocks
+    st, vis = app_main.ChatbotApp._split_step_thought_and_visible(
+        "hop1<channel|>\n<|channel>thought\nhop2<channel|>\nFinal."
+    )
+    assert vis == "Final." and "hop1" in st and "hop2" in st
+
+    # _sanitize_synthesis_output splits after LAST closer and keeps content before trailing <turn|>
+    stub = object.__new__(app_main.ChatbotApp)
+    assert stub._sanitize_synthesis_output("hop1</think>hop2</think>Clean reply.<turn|>") == "Clean reply."
+
+
+def test_generation_worker_tool_block_clean_compiles_and_strips():
+    import ast, pathlib
+    import main as app_main
+
+    src = pathlib.Path(app_main.__file__).read_text(encoding="utf-8")
+    tree = ast.parse(src)
+    pats = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            if node.targets[0].id == "tool_block_clean" and isinstance(node.value, ast.Constant):
+                pats["tool_block_clean"] = node.value.value
+    _, _, tag_pat = app_main.ChatbotApp._get_protocol_clean_patterns("generic")
+    assert "tool_block_clean" in pats and tag_pat
+    tool_pat = pats["tool_block_clean"]
+
+    # Must compile cleanly on Python 3.11+ (no mid-pattern global flags)
+    re.compile(tool_pat)
+    re.compile(tag_pat)
+
+    stub = object.__new__(app_main.ChatbotApp)
+    sample = (
+        "Visible lead.\n"
+        "call:read_file{\n  \"path\": \"a.py\"\n}\n"
+        "<tool_call>\n{\"name\": \"web_search\"}\n</tool_call>\n"
+        "<|tool_call>call:list_directory{path:<|\"|>.<|\"|>}<tool_call|>\n"
+        "Mid-line prose about call:not_a_block{x} stays.\n"
+        "Final text."
+    )
+    found = stub._log_cleaned_tags(sample, tag_pat, tool_pat)
+    assert any("call:read_file" in x for x in found)
+    assert any("<tool_call>" in x for x in found)
+    cleaned = re.sub(tool_pat, "", sample).strip()
+    assert "call:read_file" not in cleaned
+    assert "<tool_call>" not in cleaned and "web_search" not in cleaned
+    assert "<|tool_call>" not in cleaned and "list_directory" not in cleaned
+    assert "Visible lead." in cleaned
+    assert "Mid-line prose about call:not_a_block{x} stays." in cleaned
+    assert "Final text." in cleaned
+
+
+def test_cascade3_bos_alignment_and_template_preopen_detection():
+    import types
+    import llama_cpp.llama_chat_format as lcf
+    import main as app_main
+
+    # 1. BOS alignment: add_bos_token=true + template without {{ bos_token }} -> prepends <s>
+    tpl_cascade = "{%- for m in messages %}<|im_start|>{{ m.role }}\n{{ m.content }}<|im_end|>\n{% endfor %}{%- if add_generation_prompt %}<|im_start|>assistant\n<think>{% endif %}"
+    fmt = lcf.Jinja2ChatFormatter(template=tpl_cascade, eos_token="<|im_end|>", bos_token="<s>")
+    fake_model = types.SimpleNamespace(
+        metadata={"tokenizer.ggml.add_bos_token": "true", "tokenizer.chat_template": tpl_cascade, "general.architecture": "nemotron_h_moe"},
+        chat_handler=None,
+        _chat_handlers={"chat_template.default": fmt.to_chat_handler()},
+        token_bos=lambda: 1,
+        token_eos=lambda: 11,
+        detokenize=lambda toks, special=True: b"<s>" if toks == [1] else b"<|im_end|>",
+    )
+    app_main._patch_model_bos_chat_handler(fake_model)
+    assert getattr(fake_model, "_bos_chat_handler_patched", False) is True
+    assert app_main.ChatbotApp._prompt_ends_with_preopened_thought(fake_model, [{"role": "user", "content": "Hi"}], {"enable_thinking": True}) is True
+    assert app_main.ChatbotApp._is_preopened_thought_model(fake_model, "Cascade-3.gguf") is True
+
+    # 2. Gemma-4 canonical template: user -> False, tool -> True, post-stall user -> False
+    tpl_gemma4 = (
+        "{%- for m in messages %}{{ m.role }}{% endfor %}"
+        "{%- if add_generation_prompt %}"
+        "{%- if messages[-1].role != 'tool' %}<|turn>model\n{%- elif enable_thinking %}<|channel>thought\n{%- endif %}"
+        "{%- endif %}"
+    )
+    gemma_model = types.SimpleNamespace(
+        metadata={"general.architecture": "gemma4", "tokenizer.chat_template": tpl_gemma4},
+    )
+    assert app_main.ChatbotApp._get_model_channel_protocol(gemma_model, "gemma-4-26B.gguf") == "gemma4"
+    assert app_main.ChatbotApp._prompt_ends_with_preopened_thought(gemma_model, [{"role": "user", "content": "Hi"}], {"enable_thinking": True}) is False
+    assert app_main.ChatbotApp._prompt_ends_with_preopened_thought(gemma_model, [{"role": "tool", "content": "ok"}], {"enable_thinking": True}) is True
+    assert app_main.ChatbotApp._prompt_ends_with_preopened_thought(gemma_model, [{"role": "tool", "content": "ok"}, {"role": "user", "content": "nudge"}], {"enable_thinking": True}) is False
+
+
+def test_gemma4_protocol_preserves_quoted_think_tags_and_no_prose_closer_split():
+    import queue
+    import main as app_main
+
+    # _ChatStreamDemux under gemma4 must preserve quoted </think> & <think>, suppress empty thoughts, hold partial < & call:
+    pq = queue.Queue()
+    demux = app_main._ChatStreamDemux(pq, start_in_thought=False, protocol="gemma4", thinking_enabled=True)
+    stream = "<|channel>thought\n<channel|>Quote: </think> and <think> stay.<turn|>"
+    for i in range(0, len(stream), 2):
+        demux.feed(stream[i:i + 2])
+    demux.finish()
+    evs = [pq.get() for _ in range(pq.qsize())]
+    assert not any(e["status"] == "thought_stream" for e in evs)
+    assert not any(e["status"] == "thought_close" for e in evs)
+    vis = "".join(e["content"] for e in evs if e["status"] == "streaming")
+    assert vis == "Quote: </think> and <think> stay."
+
+    # Partial bare call: prefix held until { arrives
+    pq2 = queue.Queue()
+    d2 = app_main._ChatStreamDemux(pq2, start_in_thought=False, protocol="gemma4", thinking_enabled=True)
+    for tok in ["cal", "l:rea", "d_file", "{path:", "\"a.py\"}"]:
+        d2.feed(tok)
+    d2.finish()
+    assert not any(e["status"] == "streaming" for e in [pq2.get() for _ in range(pq2.qsize())])
+
+    # Partial </think> held in thought mode under think_xml (no '<' or '</think' leak)
+    pq3 = queue.Queue()
+    d3 = app_main._ChatStreamDemux(pq3, start_in_thought=True, protocol="think_xml", thinking_enabled=True)
+    for tok in ["Deep ", "thought", "</thi", "nk>", "Final Answer:\nDone."]:
+        d3.feed(tok)
+    d3.finish()
+    evs3 = [pq3.get() for _ in range(pq3.qsize())]
+    th3 = "".join(e["content"] for e in evs3 if e["status"] == "thought_stream")
+    vis3 = "".join(e["content"] for e in evs3 if e["status"] == "streaming")
+    assert th3 == "Deep thought"
+    assert vis3 == "Final Answer:\nDone."
+
+    # closers_patterns must NOT contain prose headers like Final Answer
+    closers, _, _ = app_main.ChatbotApp._get_protocol_clean_patterns("generic")
+    assert not any("Final Answer" in p for p in closers)
+
 if __name__ == "__main__":
     test_qwen_thought_split()
     test_deepseek_think_split()

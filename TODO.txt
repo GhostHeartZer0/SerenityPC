@@ -2,6 +2,8 @@
 
 ## Pending Verification
 
+- [ ] Add halt behavior to Quick Settings.
+
 ### 0. v1.10.0 Release Verification (`Security, Users & P2P`, System Prompt Editor, 3-Mode Cecilia, Archive & Trim Oversight)
 - [ ] Human verification: Open Settings -> `Security, Users & P2P` tab (renamed Tab 5) to verify relocated Inter-Serenity P2P Courier & Cecilia P2P Gatekeeper controls and 8-char Vault password minimum.
 - [ ] Human verification: Open Settings -> `Agents & Deep Cook` tab -> `System Prompt Editor` to verify per-user editing/resetting of Personas (1-6), Orchestrator (Lvl 6), Subagents (1-6), Deep Cook Prompts/Phases, and separate locked-by-default Cecilia (Lvl 7) override.

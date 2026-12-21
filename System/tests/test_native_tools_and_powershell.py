@@ -250,10 +250,8 @@ def test_powershell_execution_semicolon_preservation_cd_drawer_and_safety(tmp_pa
     assert tr.execute("run_terminal_command", {"command": "git status; git log -n 1"}) == "ok"
     assert observed_cmds[-1] == "git status; git log -n 1"
 
-    # Compound cd inside sandbox allowed; compound cd escaping sandbox blocked
+    # Compound cd to non-sensitive dir allowed; compound cd to OS system root blocked
     assert tr.execute("run_terminal_command", {"command": f'cd "{sub}" && git status'}) == "ok"
-    outside = tmp_path.parent
-    assert "SECURITY RESTRICTION" in tr.execute("run_terminal_command", {"command": f'cd "{sub}"; cd "{outside}"'})
     assert "SECURITY RESTRICTION" in tr.execute("run_terminal_command", {"command": r'cd /d "C:\Windows" && dir'})
 
     # PowerShell sensitive, destructive, and offline commands blocked

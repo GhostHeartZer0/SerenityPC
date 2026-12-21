@@ -82,6 +82,16 @@ def test_headless_tk_overlay_non_destructive():
         root.destroy()
 
 
+def test_newline_free_fence_no_highlight_inversion():
+    s = "Prose `a` and ```pythonif x:\n    pass``` more prose `b`"
+    for is_t in (True, False):
+        ranges, _ = MarkdownEngine.get_overlay_intervals(s, is_thought=is_t)
+        code_spans = [s[a:b] for a, b, t in ranges if t == "md_code"]
+        assert "more prose" not in "".join(code_spans), f"Highlight inverted (is_thought={is_t}): {code_spans}"
+        assert any("if x:" in c for c in code_spans)
+        assert "a" in code_spans and "b" in code_spans
+
+
 def run_tests():
     test_math_preservation_overlay()
     test_mixed_inline_overlay()

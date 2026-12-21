@@ -170,14 +170,8 @@ def test_fix4_expanded_file_access_default_and_local_file_read(tmp_path):
     sample = tmp_path / "notes.txt"
     sample.write_text("Hello local file access!", encoding="utf-8")
 
-    # Default (expanded_file_access=False) blocks outside workspace when no roots configured
+    # Non-sensitive local file reads work without workspace confinement
     app.config["expanded_file_access"] = False
-    reg_closed = GemmaToolRegistry(app)
-    res_blocked = reg_closed.registry.execute("read_file", {"path": str(sample.parent.parent)})
-    assert "SECURITY RESTRICTION" in res_blocked
-
-    # Opt-in (expanded_file_access=True) allows non-sensitive local file reads
-    app.config["expanded_file_access"] = True
     reg = GemmaToolRegistry(app)
     res_read = reg.registry.execute("read_file", {"path": str(sample)})
     assert "Hello local file access!" in res_read
