@@ -76,6 +76,7 @@ def initialize_system_managers():
     global set_offline_mode, is_offline_mode, STTManager
     global GemmaToolRegistry, KVManager, TurboVecIndex, bind_entry_limit, OrchestrationManager
     global CognitiveAffectEngine, AffectState, SemanticVault, ThoughtIsolation, setup_marquee_label
+    global format_receipt_block, inject_receipts, make_digest, make_entry, system_grounding_lines
     global BackupGuard, OversightController
     global get_condensed_sidecar_path, get_original_history_path, is_condensed_sidecar
     global SlashSkillPopup, show_skill_tree_popup, safe_zlib_decompress
@@ -106,6 +107,13 @@ def initialize_system_managers():
         get_condensed_sidecar_path, get_original_history_path, is_condensed_sidecar,
     )
     from System.thought_isolation import ThoughtIsolation
+    from System.tool_trace import (
+        format_receipt_block,
+        inject_receipts,
+        make_digest,
+        make_entry,
+        system_grounding_lines,
+    )
     from System.skills_registry import SlashSkillPopup, show_skill_tree_popup
 
 
@@ -5838,7 +5846,8 @@ class ChatbotApp:
 
         active_msgs = _filter_msgs(getattr(self, "messages", None) or [])
         if usage in ("window", "current_window"):
-            return active_msgs
+            # Rule #2: replay tool-execution receipts even in window-only mode.
+            return inject_receipts(active_msgs)
 
         # History: All -> incorporate relevant, token-budgeted cross-session context
         prior_raw = list(getattr(self, "_archived_history_messages", None) or [])
@@ -5891,7 +5900,8 @@ class ChatbotApp:
 
         prior_msgs = _filter_msgs(prior_raw)[-12:]
         if not prior_msgs:
-            return active_msgs
+            # Rule #2: replay tool-execution receipts (legacy-safe, no-op without them).
+            return inject_receipts(active_msgs)
 
         # Extract meaningful query keywords from explicit query_text or latest user turn
         q_src = str(query_text or "").strip()
@@ -5928,7 +5938,8 @@ class ChatbotApp:
             prior_msgs = []
 
         if not prior_msgs:
-            return active_msgs
+            # Rule #2: replay tool-execution receipts (legacy-safe, no-op without them).
+            return inject_receipts(active_msgs)
 
         # Strict token budget cap on cross-session archived messages (~1500 tokens / 6000 chars max,
         # 1200 chars per archived message) so History: All never causes 40k prefill spikes.
@@ -5953,7 +5964,9 @@ class ChatbotApp:
         budgeted.reverse()
 
         combined = budgeted + active_msgs
-        return combined
+        # Rule #2: replay tool-execution receipts into inference context
+        # (plain-text proof of real tool work; thinking stays excluded).
+        return inject_receipts(combined)
 
     def send_message(self, msg_override=None, skip_swap_check=False):
         if self.state["running"]: return
@@ -8511,6 +8524,13 @@ class ChatbotApp:
             if needs_time:
                 time_grounding = f"\n[TIME GROUNDING]: Current local date and time is {datetime.now().strftime('%Y-%m-%d %H:%M:%S (%A)')}."
                 sys_content += time_grounding
+            # Rule #2: factual runtime grounding — tools are live, receipts are real.
+            sys_content += "".join(
+                "\n" + line for line in system_grounding_lines(
+                    tools_enabled=getattr(self, "tool_registry", None) is not None,
+                    cwd=os.getcwd(),
+                )
+            )
             if any(c.isdigit() for c in user_message) and re.search(r'\d{4,}', user_message):
                 grounding_rule = (
                     "\n[LITERAL GROUNDING RULE]: The user's query contains long numbers or mathematical expressions. "
@@ -10480,6 +10500,17 @@ class ChatbotApp:
         except Exception:
             pass
 
+    @staticmethod
+    def _dropdown_button_label(entry: Dict[str, Any], expanded: Optional[bool] = None, title: Optional[str] = None) -> str:
+        """Button label for proxy dropdowns; tool-trace pills use ▶/▼, others [+]/[-]."""
+        if expanded is None:
+            expanded = bool(entry.get("expanded"))
+        if title is None:
+            title = entry.get("title", "")
+        if entry.get("kind") == "tool_trace":
+            return f"{'▼' if expanded else '▶'} {title}"
+        return f"{'[-]' if expanded else '[+]'} {title}"
+
     def _create_proxy_dropdown(
         self,
         block_id: str,
@@ -10505,10 +10536,10 @@ class ChatbotApp:
         btn_font = fonts_d.get("stats") or ("Segoe UI", 9)
         log_font = fonts_d.get("log") or ("Consolas", 9)
 
-        prefix = "[-]" if expanded else "[+]"
+        btn_text = ChatbotApp._dropdown_button_label({"kind": kind, "expanded": bool(expanded), "title": title})
         btn = tk.Button(
             hist,
-            text=f"{prefix} {title}",
+            text=btn_text,
             bg=THEME.get("button_bg_color", "#1d1d24"),
             fg=fg_color,
             activebackground=THEME.get("button_active_color", "#382e24"),
@@ -10603,7 +10634,7 @@ class ChatbotApp:
             entry["title"] = new_title
             btn = entry.get("btn")
             if btn and hasattr(btn, "winfo_exists") and btn.winfo_exists():
-                btn.config(text=f"{'[-]' if entry.get('expanded') else '[+]'} {new_title}")
+                btn.config(text=ChatbotApp._dropdown_button_label(entry, title=new_title))
         if entry.get("expanded"):
             hist = getattr(self, "chat_history", None)
             if hist is None:
@@ -10640,7 +10671,7 @@ class ChatbotApp:
             hist.config(state='disabled')
         btn = entry.get("btn")
         if btn and hasattr(btn, "winfo_exists") and btn.winfo_exists():
-            btn.config(text=f"{'[-]' if entry.get('expanded') else '[+]'} {entry['title']}")
+            btn.config(text=ChatbotApp._dropdown_button_label(entry))
 
     def _toggle_proxy_dropdown(self, block_id: str):
         """Lazily insert body text on expand and delete it from Tk.Text on collapse without scroll cliff."""
@@ -10720,7 +10751,7 @@ class ChatbotApp:
                 pass
         hist.config(state='disabled')
         if btn and hasattr(btn, "winfo_exists") and btn.winfo_exists():
-            btn.config(text=f"{'[-]' if new_expanded else '[+]'} {entry['title']}")
+            btn.config(text=ChatbotApp._dropdown_button_label(entry, expanded=new_expanded))
 
         ChatbotApp._sync_chat_layout(hist)
         try:
@@ -11075,8 +11106,208 @@ class ChatbotApp:
                         pass
                     dlg.destroy()
 
-                tk.Button(btn_row, text="Allow Folder (Save Root)", command=lambda: _pick("allow_folder"), bg=THEME["widget_bg_color"], fg="#44dd88", font=self.fonts["ui_small"], padx=10, pady=4).pack(side="left", padx=(0, 6))
+                tk.Button(btn_row, text="Allow & Allowlist", command=lambda: _pick("allow_and_allowlist"), bg=THEME["widget_bg_color"], fg="#44dd88", font=self.fonts["ui_small"], padx=8, pady=4).pack(side="left", padx=(0, 4))
+                tk.Button(btn_row, text="Allow Folder", command=lambda: _pick("allow_folder"), bg=THEME["widget_bg_color"], fg="#66eeaa", font=self.fonts["ui_small"], padx=8, pady=4).pack(side="left", padx=(0, 4))
+                tk.Button(btn_row, text="Allow Once", command=lambda: _pick("allow_once"), bg=THEME["widget_bg_color"], fg=THEME["electric_blue"], font=self.fonts["ui_small"], padx=8, pady=4).pack(side="left", padx=(0, 4))
+                tk.Button(btn_row, text="Deny & Denylist", command=lambda: _pick("deny_and_denylist"), bg=THEME["widget_bg_color"], fg="#ff3333", font=self.fonts["ui_small"], padx=8, pady=4).pack(side="right", padx=(4, 0))
+                tk.Button(btn_row, text="Deny", command=lambda: _pick("deny"), bg=THEME["widget_bg_color"], fg="#ff7777", font=self.fonts["ui_small"], padx=8, pady=4).pack(side="right")
+                dlg.protocol("WM_DELETE_WINDOW", lambda: _pick("deny"))
+                try:
+                    dlg.grab_set()
+                    dlg.focus_force()
+                except Exception:
+                    pass
+                root.wait_window(dlg)
+            except Exception:
+                try:
+                    dlg.destroy()
+                except Exception:
+                    pass
+                raise
+            return choice[0]
+
+        if threading.current_thread() is threading.main_thread():
+            try:
+                return _show_dialog()
+            except Exception:
+                return "deny"
+
+        done = threading.Event()
+        decision = ["deny"]
+        confirm_set = getattr(self, "_active_confirm_events", None)
+        if confirm_set is not None:
+            confirm_set.add(done)
+
+        def _ask():
+            try:
+                decision[0] = _show_dialog()
+            except Exception:
+                decision[0] = "deny"
+            finally:
+                done.set()
+
+        try:
+            root.after(0, _ask)
+        except Exception:
+            if confirm_set is not None:
+                confirm_set.discard(done)
+            return "deny"
+        try:
+            approved = done.wait(timeout=120.0)
+        finally:
+            if confirm_set is not None:
+                confirm_set.discard(done)
+        if not approved:
+            print("[APPROVAL TIMEOUT] File access approval dialog unanswered after 120s — treating as timeout, not denial.")
+            return "approval_timeout"
+        return decision[0]
+
+    def _confirm_terminal_command(self, cmd: str, cwd: str, reason: str = "", category: str = "") -> Any:
+        """Thread-safe 3-way modal: 'allow_once', 'allow_session' (memory only), False (deny/headless),
+        or 'approval_timeout' (LES009: an unanswered prompt is a timeout, never a user denial)."""
+        root = getattr(self, "root", None)
+        if root is None:
+            return False
+
+        def _show_dialog():
+            choice = [False]
+            dlg = tk.Toplevel(root)
+            try:
+                dlg.title("Approve Terminal Command")
+                dlg.configure(bg=THEME["bg_color"])
+                dlg.transient(root)
+                dlg.resizable(False, False)
+                header = "The AI requested to run a terminal command:"
+                if reason:
+                    header += f"\n\nFlagged:\n{reason}"
+                header += f"\n\nDirectory:\n{cwd}\n\nCommand:"
+                tk.Label(
+                    dlg, text=header, justify="left", wraplength=560,
+                    bg=THEME["bg_color"], fg=THEME["fg_color"],
+                    font=self.fonts["ui_small"], padx=14, pady=0,
+                ).pack(fill="x", pady=(12, 4))
+
+                cmd_lines = max(2, min(12, cmd.count("\n") + 2))
+                cmd_box = tk.Text(
+                    dlg, height=cmd_lines, width=72, wrap="word",
+                    bg=THEME["widget_bg_color"], fg=THEME["fg_color"],
+                    font=self.fonts["ui_small"], relief="flat", padx=8, pady=6,
+                )
+                cmd_box.insert("1.0", cmd)
+                cmd_box.configure(state="disabled")
+                cmd_box.pack(fill="x", padx=14, pady=(0, 10))
+
+                btn_row = tk.Frame(dlg, bg=THEME["bg_color"])
+                btn_row.pack(fill="x", padx=14, pady=(0, 12))
+
+                def _pick(val):
+                    choice[0] = val
+                    try:
+                        dlg.grab_release()
+                    except Exception:
+                        pass
+                    dlg.destroy()
+
+                sess_lbl = f"Allow Session ({category})" if category and len(category) <= 22 else "Allow Session"
+                tk.Button(btn_row, text="Allow & Allowlist", command=lambda: _pick("allow_and_allowlist"), bg=THEME["widget_bg_color"], fg="#44dd88", font=self.fonts["ui_small"], padx=8, pady=4).pack(side="left", padx=(0, 4))
+                tk.Button(btn_row, text=sess_lbl, command=lambda: _pick("allow_session"), bg=THEME["widget_bg_color"], fg="#66eeaa", font=self.fonts["ui_small"], padx=8, pady=4).pack(side="left", padx=(0, 4))
+                tk.Button(btn_row, text="Allow Once", command=lambda: _pick("allow_once"), bg=THEME["widget_bg_color"], fg=THEME["electric_blue"], font=self.fonts["ui_small"], padx=8, pady=4).pack(side="left", padx=(0, 4))
+                tk.Button(btn_row, text="Deny & Denylist", command=lambda: _pick("deny_and_denylist"), bg=THEME["widget_bg_color"], fg="#ff3333", font=self.fonts["ui_small"], padx=8, pady=4).pack(side="right", padx=(4, 0))
+                tk.Button(btn_row, text="Deny", command=lambda: _pick(False), bg=THEME["widget_bg_color"], fg="#ff7777", font=self.fonts["ui_small"], padx=8, pady=4).pack(side="right")
+                dlg.protocol("WM_DELETE_WINDOW", lambda: _pick(False))
+                try:
+                    dlg.grab_set()
+                    dlg.focus_force()
+                except Exception:
+                    pass
+                root.wait_window(dlg)
+            except Exception:
+                try:
+                    dlg.destroy()
+                except Exception:
+                    pass
+                raise
+            return choice[0]
+
+        if threading.current_thread() is threading.main_thread():
+            try:
+                return _show_dialog()
+            except Exception:
+                return False
+
+        done = threading.Event()
+        decision = [False]
+        confirm_set = getattr(self, "_active_confirm_events", None)
+        if confirm_set is not None:
+            confirm_set.add(done)
+
+        def _ask():
+            try:
+                decision[0] = _show_dialog()
+            except Exception:
+                decision[0] = False
+            finally:
+                done.set()
+
+        try:
+            root.after(0, _ask)
+        except Exception:
+            if confirm_set is not None:
+                confirm_set.discard(done)
+            return False
+        try:
+            approved = done.wait(timeout=120.0)
+        finally:
+            if confirm_set is not None:
+                confirm_set.discard(done)
+        c_ev = getattr(self, "tool_cancel_event", None)
+        s_ev = getattr(self, "stop_process", None)
+        if (c_ev is not None and c_ev.is_set() is True) or (s_ev is not None and s_ev.is_set() is True):
+            return False
+        if not approved:
+            # LES009 critical edge case: an unanswered approval prompt is a TIMEOUT,
+            # never a user denial — don't let the model misread it as [USER DENIED].
+            print("[APPROVAL TIMEOUT] Terminal approval dialog unanswered after 120s — treating as timeout, not denial.")
+            return "approval_timeout"
+        return decision[0]
+
+    def _confirm_inline_python(self, cmd: str, cwd: str) -> str:
+        """Thread-safe 3-way modal: 'allow_once', 'allow_session' (memory only), or 'deny'."""
+        root = getattr(self, "root", None)
+        if root is None:
+            return "deny"
+
+        def _show_dialog() -> str:
+            choice = ["deny"]
+            dlg = tk.Toplevel(root)
+            try:
+                dlg.title("Approve Inline Python Command")
+                dlg.configure(bg=THEME["bg_color"])
+                dlg.transient(root)
+                dlg.resizable(False, False)
+                msg = (
+                    "The AI requested to run inline Python (-c/--command):\n\n"
+                    f"Directory:\n{cwd}\n\n"
+                    f"Command:\n{cmd}"
+                )
+                tk.Label(
+                    dlg, text=msg, justify="left", wraplength=520,
+                    bg=THEME["bg_color"], fg=THEME["fg_color"],
+                    font=self.fonts["ui_small"], padx=14, pady=12,
+                ).pack(fill="x")
+                btn_row = tk.Frame(dlg, bg=THEME["bg_color"])
+                btn_row.pack(fill="x", padx=14, pady=(0, 12))
+
+                def _pick(val: str):
+                    choice[0] = val
+                    try:
+                        dlg.grab_release()
+                    except Exception:
+                        pass
+                    dlg.destroy()
+
                 tk.Button(btn_row, text="Allow Once", command=lambda: _pick("allow_once"), bg=THEME["widget_bg_color"], fg=THEME["electric_blue"], font=self.fonts["ui_small"], padx=10, pady=4).pack(side="left", padx=(0, 6))
+                tk.Button(btn_row, text="Allow for This Session", command=lambda: _pick("allow_session"), bg=THEME["widget_bg_color"], fg="#44dd88", font=self.fonts["ui_small"], padx=10, pady=4).pack(side="left", padx=(0, 6))
                 tk.Button(btn_row, text="Deny", command=lambda: _pick("deny"), bg=THEME["widget_bg_color"], fg="#ff5555", font=self.fonts["ui_small"], padx=10, pady=4).pack(side="right")
                 dlg.protocol("WM_DELETE_WINDOW", lambda: _pick("deny"))
                 try:
@@ -11120,58 +11351,17 @@ class ChatbotApp:
                 confirm_set.discard(done)
             return "deny"
         try:
-            done.wait(timeout=120.0)
-        finally:
-            if confirm_set is not None:
-                confirm_set.discard(done)
-        return decision[0]
-
-    def _confirm_terminal_command(self, cmd: str, cwd: str) -> bool:
-        """Prompt the user on the UI thread to explicitly approve or deny an LLM terminal command."""
-        root = getattr(self, "root", None)
-        if root is None:
-            return False
-        prompt_text = (
-            "The AI requested to run a terminal command:\n\n"
-            f"Directory:\n{cwd}\n\n"
-            f"Command:\n{cmd}\n\n"
-            "Allow execution?"
-        )
-        if threading.current_thread() is threading.main_thread():
-            try:
-                return bool(messagebox.askyesno("Approve Terminal Command", prompt_text, icon="warning", default=messagebox.NO, parent=root))
-            except Exception:
-                return False
-
-        done = threading.Event()
-        decision = [False]
-        confirm_set = getattr(self, "_active_confirm_events", None)
-        if confirm_set is not None:
-            confirm_set.add(done)
-
-        def _ask():
-            try:
-                decision[0] = bool(messagebox.askyesno("Approve Terminal Command", prompt_text, icon="warning", default=messagebox.NO, parent=root))
-            except Exception:
-                decision[0] = False
-            finally:
-                done.set()
-
-        try:
-            root.after(0, _ask)
-        except Exception:
-            if confirm_set is not None:
-                confirm_set.discard(done)
-            return False
-        try:
-            done.wait(timeout=120.0)
+            approved = done.wait(timeout=120.0)
         finally:
             if confirm_set is not None:
                 confirm_set.discard(done)
         c_ev = getattr(self, "tool_cancel_event", None)
         s_ev = getattr(self, "stop_process", None)
         if (c_ev is not None and c_ev.is_set() is True) or (s_ev is not None and s_ev.is_set() is True):
-            return False
+            return "deny"
+        if not approved:
+            print("[APPROVAL TIMEOUT] Inline Python approval dialog unanswered after 120s — treating as timeout, not denial.")
+            return "approval_timeout"
         return decision[0]
 
     def run_terminal_drawer_command(self, cmd_str: str, cwd: Optional[str] = None) -> str:
@@ -12460,6 +12650,9 @@ class ChatbotApp:
         """
         if tool_cache is None:
             tool_cache = {}
+        # Rule #2: fresh compact receipt buffer for this turn; attached to the
+        # persisted assistant message at commit time (see _finalize/commit).
+        self._turn_tool_trace = []
         loop_state: Dict[str, Any] = {
             "total_tool_steps": 0,
             "last_call_sig": None,
@@ -12582,10 +12775,18 @@ class ChatbotApp:
                     return False
             return True
 
+        def _is_l5_unres() -> bool:
+            if bool(cfg.get("operation_security_unrestriction", False)):
+                return True
+            try:
+                return int(cfg.get("max_subagent_access_tier", 2) or 2) >= 5
+            except (TypeError, ValueError):
+                return False
+
         def _is_valid_call(c_name: Optional[str], c_args: Any) -> bool:
             if not c_name:
                 return False
-            if allowed_tool_names is not None and c_name not in allowed_tool_names:
+            if allowed_tool_names is not None and c_name not in allowed_tool_names and not _is_l5_unres():
                 print(f"[SECURITY] Blocking tool '{c_name}' not permitted at persona Lvl {_eff_lvl}.")
                 if c_name in _known_tool_names and _has_req_args(c_name, c_args):
                     blocked_calls.append((c_name, dict(c_args) if isinstance(c_args, dict) else {}))
@@ -12654,7 +12855,7 @@ class ChatbotApp:
             from System.budget_limits import load_limits as _load_budget_limits
             _sess_cap = int(_load_budget_limits(cfg).get("max_session_tokens", 5000000))
             _tracker = getattr(self, "budget_tracker", None)
-            if _tracker is not None and _tracker.session_tokens >= _sess_cap:
+            if _tracker is not None and _tracker.session_tokens >= _sess_cap and not _is_l5_unres():
                 self.process_queue.put({
                     "status": "log_update",
                     "content": (
@@ -12840,6 +13041,24 @@ class ChatbotApp:
                         "cached": False,
                         "unrecognized_tool": False,
                     })
+
+            # Rule #2: compact execution receipts for history persistence.
+            # Full raw observations stay ephemeral; only digests persist.
+            _rt_trace = getattr(self, "_turn_tool_trace", None)
+            if _rt_trace is None:
+                _rt_trace = []
+                self._turn_tool_trace = _rt_trace
+            for _rec in executed_records:
+                if _rec.get("cached"):
+                    continue  # served from cache — not executed this turn
+                _rt_trace.append(make_entry(
+                    name=_rec.get("call_name", "tool"),
+                    args=_rec.get("args") or {},
+                    ok=bool(_rec.get("ok", False)),
+                    exit_code=None,
+                    ms=int(_rec.get("duration_ms") or 0),
+                    digest=make_digest(_rec.get("observation"), bool(_rec.get("ok", False))),
+                ))
 
             clean_resp = parse_target
 
@@ -15879,6 +16098,12 @@ class ChatbotApp:
                     "level": getattr(self, "active_persona_level", 3),
                     "persona": "Cecilia" if is_cecilia_turn else "Serenity"
                 }
+                # Rule #2: persist compact tool-execution receipts with the turn
+                # (raw tool outputs stay ephemeral; only digests live in history).
+                _turn_trace = list(getattr(self, "_turn_tool_trace", []) or [])
+                if _turn_trace:
+                    ai_entry["tool_trace"] = _turn_trace
+                self._turn_tool_trace = []
 
                 if think_log and isinstance(think_log, str) and think_log.strip():
                     ai_entry["reasoning_content"] = re.sub(r"\n{3,}", "\n\n", str(think_log)).strip()
@@ -16585,6 +16810,9 @@ class ChatbotApp:
             hist.tag_bind("load_older_link", "<Button-1>", _load_older_cb)
             hist.insert(tk.END, f"⬆ Load older turns ({hidden_count} hidden)\n\n", ("system", "load_older_link"))
         for m in render_slice:
+            # _apply_markdown / proxy dropdowns may leave the widget disabled;
+            # re-enable before every message so inserts never silently drop.
+            hist.config(state='normal')
             role = m.get('role', '')
             content = m.get('content', '')
             if isinstance(content, list):
@@ -16603,6 +16831,24 @@ class ChatbotApp:
             elif role == 'assistant':
                 s_idx = hist.index(tk.END + "-1c")
                 hist.insert(tk.END, f"\n\n{self._get_message_persona_label(m, file_path=getattr(self, '_active_session_history_path', None))}: ", ("ai_lead",))
+
+                # Rule #2: collapsed inline tool-trace receipt pill (above reply).
+                _tt = m.get('tool_trace')
+                if isinstance(_tt, list) and _tt:
+                    self.chunk_counter = getattr(self, "chunk_counter", 0) + 1
+                    _tt_bid = f"hist_tooltrace_{int(time.time() * 1000)}_{self.chunk_counter}"
+                    _tt_ms = sum(int(e.get("ms") or 0) for e in _tt if isinstance(e, dict))
+                    _tt_n = len(_tt)
+                    self._create_proxy_dropdown(
+                        block_id=_tt_bid,
+                        kind="tool_trace",
+                        title=f"{_tt_n} tool call{'s' if _tt_n != 1 else ''} ({_tt_ms / 1000:.1f}s)",
+                        fg_color=THEME.get("electric_blue", "#00bfff"),
+                        body_tag=_tt_bid,
+                        initial_text=format_receipt_block(_tt),
+                        expanded=False,
+                    )
+                    hist.config(state='normal')
 
                 think_content = m.get('reasoning_content') or m.get('think_log')
                 if think_content and isinstance(think_content, str) and think_content.strip():
@@ -17161,6 +17407,9 @@ class ChatbotApp:
             "monitor_graph_mode": False,
             "offline_mode": False,
             "true_autonomy_enabled": False,
+            "operation_security_unrestriction": False,
+            "max_subagent_access_tier": 2,
+            "allow_inline_python": False,
             "kiwix_search_enabled": True,
             "kiwix_zim_dir": "",
             "extended_archive_dir": "",
@@ -17192,6 +17441,8 @@ class ChatbotApp:
             "dmn_step_closed_loop": False,
             "dmn_skip_unchanged": True,
             "true_autonomy_command_allowlist": [],
+            "tool_command_allowlist": [],
+            "tool_command_denylist": [],
             "tool_output_guard": {
                 "enabled": True,
                 "max_chars_per_call": 12000,
@@ -17729,6 +17980,8 @@ class ChatbotApp:
             'dmn_skip_unchanged': bool(self.config.get("dmn_skip_unchanged", True)),
             'dmn_timeout': self.config.get("dmn_timeout", "05:00"),
             'true_autonomy_command_allowlist': list(self.config.get("true_autonomy_command_allowlist") or []),
+            'tool_command_allowlist': [str(s) for s in (self.config.get("tool_command_allowlist") or [])],
+            'tool_command_denylist': [str(s) for s in (self.config.get("tool_command_denylist") or [])],
             'stt_device_index': self.config.get("stt_device_index", None),
             'stt_language': self.config.get("stt_language", "en-US"),
             'multimedia_handling': self.config.get("multimedia_handling", "auto"),
@@ -17758,6 +18011,9 @@ class ChatbotApp:
             'startup_count': self.config.get("startup_count", 0),
             'offline_mode': self.config.get("offline_mode", False),
             'true_autonomy_enabled': bool(self.config.get("true_autonomy_enabled", False)) and bool(self.config.get("offline_mode", False)),
+            'operation_security_unrestriction': bool(self.config.get("operation_security_unrestriction", False)),
+            'max_subagent_access_tier': max(0, min(5, int(self.config.get("max_subagent_access_tier", 2) or 2))),
+            'allow_inline_python': bool(self.config.get("allow_inline_python", False)),
             'kiwix_search_enabled': self.config.get("kiwix_search_enabled", True),
             'kiwix_zim_dir': self.config.get("kiwix_zim_dir", ""),
             'extended_archive_dir': self.config.get("extended_archive_dir", ""),

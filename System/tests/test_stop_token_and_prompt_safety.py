@@ -421,10 +421,17 @@ class TestStopTokenAndPromptSafety(unittest.TestCase):
         repo_cwd = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
         app._confirm_terminal_command = MagicMock(return_value=True)
         app.run_terminal_drawer_command = MagicMock(return_value="tool_registry.py")
+        # Tier 1 read-only workspace command auto-allows without popup and forwards target_cwd
         out = tr.execute("run_terminal_command", {"command": "Get-ChildItem -Name", "cwd": repo_cwd})
         self.assertEqual(out, "tool_registry.py")
-        app._confirm_terminal_command.assert_called_once_with("Get-ChildItem -Name", repo_cwd)
+        app._confirm_terminal_command.assert_not_called()
         app.run_terminal_drawer_command.assert_called_once_with("Get-ChildItem -Name", cwd=repo_cwd)
+        # Non-Tier-1 command routes through _confirm_terminal_command with target_cwd
+        app.run_terminal_drawer_command.reset_mock()
+        out2 = tr.execute("run_terminal_command", {"command": 'Write-Output "hi"', "cwd": repo_cwd})
+        self.assertEqual(out2, "tool_registry.py")
+        app._confirm_terminal_command.assert_called_once_with('Write-Output "hi"', repo_cwd)
+        app.run_terminal_drawer_command.assert_called_once_with('Write-Output "hi"', cwd=repo_cwd)
 
     def test_list_directory_header_and_ellipsis_path_recovery(self):
         """list_directory prepends Directory header and read_file resolves '.../file.json' safely against listed dirs."""

@@ -143,7 +143,150 @@ def search_kiwix_zims(query: str, zim_dir: str, max_results: int = 4) -> List[Di
             if dedup_key in used_resolved or len(snippet) < 40:
                 continue
             used_resolved.add(dedup_key)
-            results.append({"source": name, "title": title, "snippet": snippet})
+            results.append({"source": name, "title": title, "snippet": snippet, "path": path})
         except Exception:
             continue
     return results
+#-----------
+# LES006 patch — metadata-first search, alpha-browsing, overflow offload
+# (Directive #50, item 3). Preserves active context integrity: search returns
+# metadata only; divergent/large result sets are offloaded to .md overflow.
+# NOTE: LES006 source doc not found in KB/file tree; implemented per the
+# directive's own spec (metadata-first + alpha-browsing + .md overflow).
+#-----------
+import json
+from datetime import datetime
+
+ZIM_OVERFLOW_DIR = Path(__file__).resolve().parent / "Logs" / "zim_overflow"
+OVERFLOW_CHAR_BUDGET = 1500
+
+
+def _resolve_zim_dir(zim_dir) -> Path:
+    """Resolve the ZIM library root. Explicit arg wins; otherwise read
+    config.json 'kiwix_zim_dir' (S:/Wikiwiki on this box)."""
+    if zim_dir:
+        return Path(zim_dir)
+    try:
+        cfg_path = Path(__file__).resolve().parent / "config.json"
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        return Path(cfg.get("kiwix_zim_dir") or ".")
+    except Exception:
+        return Path(".")
+
+
+def search_kiwix_metadata_first(query: str, zim_dir: Path | str = "",
+                                max_results: int = 6) -> List[Dict[str, str]]:
+    """LES006 pass 1: metadata-first. Title-suggest + fulltext, but return only
+    {source, title, path} — article bodies are never fetched."""
+    query = query.strip()
+    if not query:
+        return []
+    archives = _get_archives(str(_resolve_zim_dir(zim_dir)))
+    if not archives:
+        return []
+    out: List[Dict[str, str]] = []
+    seen: set = set()
+
+    def add(source: str, title: str, path: str) -> None:
+        key = path or title
+        if key and key not in seen and len(out) < max_results:
+            seen.add(key)
+            out.append({"source": source, "title": title, "path": path})
+
+    for name, arch, arch_lock in archives:
+        if len(out) >= max_results:
+            break
+        # pass A: title suggestions (metadata only)
+        try:
+            with arch_lock:
+                if arch.has_title_index:
+                    sugg = SuggestionSearcher(arch).suggest(query)
+                    for path in sugg.get_results(0, max_results):
+                        if len(out) >= max_results:
+                            break
+                        entry = arch.get_entry_by_path(path)
+                        title = getattr(entry, "title", "") or path
+                        add(name, title, path)
+        except Exception:
+            pass
+        # pass B: fulltext, metadata only (SearchResult has .title/.path, no body fetch)
+        try:
+            with arch_lock:
+                if arch.has_fulltext_index:
+                    res = Searcher(arch).search(Query().set_query(query))
+                    if res.get_estimated_matches() > 0:
+                        for hit in res.get_results(0, max_results * 3):
+                            if len(out) >= max_results:
+                                break
+                            title = getattr(hit, "title", "") or getattr(hit, "path", "")
+                            path = getattr(hit, "path", "") or title
+                            add(name, title, path)
+        except Exception:
+            pass
+    return out
+
+
+def browse_zim_alpha(zim_name: str | None = None, zim_dir: Path | str = "",
+                     prefix: str = "", limit: int = 40) -> List[Dict[str, str]]:
+    """LES006 pass 2: alpha-browsing. Walks ZIM entries and returns metadata for
+    entries whose title starts with `prefix`, sorted alphabetically."""
+    archives = _get_archives(str(_resolve_zim_dir(zim_dir)))
+    if not archives:
+        return []
+    out: List[Dict[str, str]] = []
+    prefix_l = prefix.lower()
+    for name, arch, arch_lock in archives:
+        if len(out) >= limit:
+            continue
+        if zim_name is not None and zim_name.lower() not in name.lower():
+            continue
+        try:
+            with arch_lock:
+                # libzim has no titles() iterator; use the title index via
+                # SuggestionSearcher with an empty prefix, which returns paths.
+                sugg = SuggestionSearcher(arch).suggest(prefix or "")
+                paths = list(sugg.get_results(0, max(limit * 8, 64)))
+        except Exception:
+            continue
+        for path in paths:
+            if len(out) >= limit:
+                break
+            try:
+                entry = arch.get_entry_by_path(path)
+                title = getattr(entry, "title", "") or path
+            except Exception:
+                title = path
+            if not prefix_l or title.lower().startswith(prefix_l):
+                out.append({"source": name, "title": title, "path": path})
+    out.sort(key=lambda r: r.get("title", "").lower())
+    return out[:limit]
+
+
+def search_kiwix_with_overflow(query: str, zim_dir: Path | str = "",
+                               max_results: int = 4,
+                               overflow_dir: Path | str | None = None) -> Dict[str, object]:
+    """LES006 context-integrity guard. Runs the fulltext search; when results
+    are divergent or large (count > max_results or snippet budget exceeded),
+    offloads the full set to a .md overflow file and returns an inline summary
+    plus the overflow path — active context stays intact."""
+    wide = search_kiwix_zims(query, str(_resolve_zim_dir(zim_dir)), max_results=12)
+    total_chars = sum(len(r.get("snippet", "")) for r in wide)
+    overflow_dir = Path(overflow_dir) if overflow_dir else ZIM_OVERFLOW_DIR
+    if len(wide) <= max_results and total_chars <= OVERFLOW_CHAR_BUDGET:
+        return {"query": query, "offloaded": False, "total_results": len(wide),
+                "inline": wide, "overflow_file": None}
+    overflow_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%dT%H%M%S")
+    slug = "".join(c if c.isalnum() else "-" for c in query.lower())[:40].strip("-")
+    ofile = overflow_dir / f"zim_overflow_{stamp}_{slug or 'query'}.md"
+    lines = [f"# ZIM overflow — {stamp}", f"Query: {query}",
+             f"Total results: {len(wide)} ({total_chars} chars, budget {OVERFLOW_CHAR_BUDGET})", ""]
+    for i, r in enumerate(wide, 1):
+        lines.append(f"## {i}. [{r['source']}] {r['title']}")
+        lines.append(f"- path: {r['path']}")
+        lines.append(f"- snippet: {r['snippet']}")
+        lines.append("")
+    ofile.write_text("\n".join(lines), encoding="utf-8")
+    inline = wide[:max_results]
+    return {"query": query, "offloaded": True, "total_results": len(wide),
+            "inline": inline, "overflow_file": str(ofile)}

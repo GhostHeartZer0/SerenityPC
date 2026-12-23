@@ -4,6 +4,18 @@
 
 -add halt behavior to quick settings
 
+- overhaul/creature comforts for Research (such as cycle and token cap selections & a time limit)
+
+- Warning: No handler for status 'research_lifecycle'
+
+- No matching literature entries found in local FTS5 or Kiwix ZIMs.
+
+- Ensure this isn't bugged:
+[DMN] Simmering on 0 workspace nodes...
+[DMN] Initiating Simmer cycle on 0 semantic nodes.
+
+- Add cache hit rate % tracking
+
 ### 0b. Delegation & Escalation Refactor (`Docs/delegation_handoff_refactor_plan.md`)
 - [ ] **Part E — Escalation Gates** (`subagent_escalation_gate` 3-way, `cecilia_escalation_gate` 4-way, `request_escalation` choke point, `BudgetTracker` escalation cap, `System/Logs/escalation_ledger.jsonl`, `cecilia_p2p_mode` migration & 5 test migrations) — awaits approval where persona/prompt/Lvl 7 gating is touched, then lockstep port to `Legacy`.
 - [ ] **S2S Pairing Completion** (live `serenity_mailbox.db` peer backfill, stale `dead_drop_path` fix, re-issued invites, S2S matrix, Legacy `build_exe.bat` check).

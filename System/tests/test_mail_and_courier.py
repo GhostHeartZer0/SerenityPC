@@ -237,11 +237,13 @@ class TestSerenityMailAndCourier(unittest.TestCase):
         app_young = MockSerenityApp(self.tmp_dir, vm_young)
         reg_young = GemmaToolRegistry(app_young)
 
-        # 1. Read-only inspection in workspace root is allowed by intent, while write outside Users/Logs is blocked before 72h
+        # 1. Post-v1.10.4: workspace/72h directory confinement removed for non-sensitive files;
+        # reads and writes in workspace root are allowed, while .env / vault / OS system roots stay blocked.
         read_root = reg_young.execute("read_file", {"path": "wringer_summary.md"})
         self.assertIn("Wringer Report", read_root)
         write_root = reg_young.execute("write_file", {"path": "wringer_summary.md", "content": "overwrite"})
-        self.assertIn("SECURITY RESTRICTION", write_root)
+        self.assertNotIn("SECURITY RESTRICTION", write_root)
+        self.assertIn("Success:", write_root)
 
         # File inside Users/Chris/ is allowed even before 72h
         read_user = reg_young.execute("read_file", {"path": "Users/Chris/notes.txt"})

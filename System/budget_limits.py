@@ -39,7 +39,7 @@ DEFAULT_LIMITS: Dict[str, int] = {
     "max_tokens_per_cycle": 32000,
     "max_session_tokens": 5000000,
     "tool_output_token_cap": 4096,
-    "compact_trigger_pct": 80,
+    "compact_trigger_pct": 97,
 }
 
 # Generous sanity caps — "absurdly high" is allowed, unbounded is not.
@@ -50,7 +50,7 @@ SANITY_CAPS: Dict[str, int] = {
     "max_tokens_per_cycle": 1048576,   # 1M tok / cycle
     "max_session_tokens": 100000000,   # 100M tok / session
     "tool_output_token_cap": 1048576,  # 1M tok / tool obs (was 256K)
-    "compact_trigger_pct": 99,
+    "compact_trigger_pct": 97,
 }
 
 FLOORS: Dict[str, int] = {
@@ -58,14 +58,14 @@ FLOORS: Dict[str, int] = {
     "max_tokens_per_cycle": 1024,
     "max_session_tokens": 4096,
     "tool_output_token_cap": 256,
-    "compact_trigger_pct": 10,
+    "compact_trigger_pct": 95,
 }
 
 # Tools gated by the SerenityDev exposure toggle.
 SERENITYDEV_TOOLS: Tuple[str, ...] = ("delegate_to_serenitydev", "control_serenitydev")
 
 # Default per-session escalation cap for Part E escalation gates.
-DEFAULT_MAX_SESSION_ESCALATIONS = 10
+DEFAULT_MAX_SESSION_ESCALATIONS = 20
 
 # Hard floor for tool-output truncation (chars). ~1024 tokens.
 _TOOL_CHAR_FLOOR = 4096
@@ -533,10 +533,25 @@ class BudgetTracker:
         raw = (cfg or {}).get("max_session_escalations", DEFAULT_MAX_SESSION_ESCALATIONS) if isinstance(cfg, dict) else DEFAULT_MAX_SESSION_ESCALATIONS
         return clamp_int(raw, 1, 1000)
 
+    @staticmethod
+    def _is_unrestricted_cfg(cfg: Any) -> bool:
+        if not isinstance(cfg, dict):
+            return False
+        if bool(cfg.get("operation_security_unrestriction", False)):
+            return True
+        try:
+            return int(cfg.get("max_subagent_access_tier", 2) or 2) >= 5
+        except (TypeError, ValueError):
+            return False
+
     def can_escalate(self, cfg: Optional[Dict[str, Any]] = None) -> Tuple[bool, int, int]:
         cap = self.max_escalations(cfg)
         with self._lock:
             cnt = int(self.escalation_count)
+        if cfg is None and self.app is not None:
+            cfg = getattr(self.app, "config", None)
+        if self._is_unrestricted_cfg(cfg):
+            return (True, cnt, cap)
         return (cnt < cap, cnt, cap)
 
     def record_escalation(self) -> int:
@@ -635,10 +650,12 @@ class BudgetTracker:
             f"Context: ~{used:,} / {size:,} tok ({cpct:.1f}%)",
             f"Last step: {last:,} tok   Steps: {steps}",
         ]
-        if cpct >= trig:
-            lines.append(f"[!] Compact due (context >= {trig}%)")
-        if cap > 0 and sess >= cap:
-            lines.append("[!] Session cap reached — tool loops will halt")
+        _cfg_u = getattr(app, "config", None) if app is not None else None
+        if not self._is_unrestricted_cfg(_cfg_u):
+            if cpct >= trig:
+                lines.append(f"[!] Compact due (context >= {trig}%)")
+            if cap > 0 and sess >= cap:
+                lines.append("[!] Session cap reached — tool loops will halt")
         return "\n".join(lines)
 
     @staticmethod
@@ -704,6 +721,9 @@ class BudgetTracker:
         line = " | ".join(parts) if parts else f"Sess: {fmt(m['sess'])}/{fmt(m['cap'])}"
         cap_hit = m["cap"] > 0 and m["sess"] >= m["cap"]
         cmp_due = m["cpct"] >= m["trig"]
+        if self._is_unrestricted_cfg(cfg):
+            cap_hit = False
+            cmp_due = False
         if cap_hit:
             line += " [!CAP]"
         elif cmp_due:
