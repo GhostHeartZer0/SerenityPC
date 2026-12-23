@@ -498,7 +498,7 @@ class ResearchStateLedger:
                 SELECT tool_name, cache_key, raw_output
                 FROM tool_syntax_ledger
                 WHERE session_id = ? AND is_error = 0 AND raw_output != ''
-                  AND tool_name IN ('exact_circuit_sandbox', 'arxiv_eccc_fetch', 'lean4_verify', 'research_knowledge_search')
+                  AND tool_name IN ('mcsp_circuit_sandbox', 'arxiv_eccc_fetch', 'lean4_verify', 'research_knowledge_search')
                 """,
                 (session_id,),
             ).fetchall()
@@ -546,7 +546,7 @@ class ResearchStateLedger:
     def format_tool_and_syntax_ledger(self, session_id: str, max_items: int = 8) -> str:
         with self._connect() as conn:
             sbx_rows = conn.execute(
-                "SELECT cycle_num, query_or_expr, summary FROM tool_syntax_ledger WHERE session_id = ? AND tool_name = 'exact_circuit_sandbox' AND is_error = 0 ORDER BY updated_at DESC LIMIT ?",
+                "SELECT cycle_num, query_or_expr, summary FROM tool_syntax_ledger WHERE session_id = ? AND tool_name = 'mcsp_circuit_sandbox' AND is_error = 0 ORDER BY updated_at DESC LIMIT ?",
                 (session_id, max_items),
             ).fetchall()
             arxiv_rows = conn.execute(
@@ -560,11 +560,11 @@ class ResearchStateLedger:
         lines = [
             f"{self.LEDGER_MARKER}:",
             f"- Syntax Rules: {SANDBOX_GRAMMAR_CONSTRAINT}",
-            "- Sandbox Scope Gate: exact_circuit_sandbox is strictly a small-n (1 <= n <= 5) counterexample filter; transition to a concrete sorry-free lean4_verify theorem skeleton within 2 turns.",
+            "- Sandbox Scope Gate: mcsp_circuit_sandbox is strictly a small-n (1 <= n <= 5) counterexample filter; transition to a concrete sorry-free lean4_verify theorem skeleton within 2 turns.",
             "- GF(2) Classification: before generating any Lean block for a circuit/algebra claim, explicitly classify the claim as GF(2)-linear vs. affine and state the classification in the proposal/ledger.",
             "- Compiler-First Gating: never emit 'Constraint Adherence Confirmed' (or any adherence/verification claim) without a PASSING lean4_verify exit code on a concrete finite model (e.g., Fin 2 -> Bool or Matrix).",
             "- Falsification Rule: when a counterexample trace fails to hit v_target, revise the hypothesis (or prove an impossibility/invariance lemma) BEFORE attempting any complexity claim.",
-            "- Cached exact_circuit_sandbox Expressions (do NOT re-run identically):",
+            "- Cached mcsp_circuit_sandbox Expressions (do NOT re-run identically):",
         ]
         if sbx_rows:
             for r in reversed(sbx_rows):
@@ -1007,7 +1007,7 @@ class AutonomousResearchOrchestrator:
     CONCRETE_RESEARCH_TOOLS = frozenset({
         "arxiv_eccc_fetch",
         "lean4_verify",
-        "exact_circuit_sandbox",
+        "mcsp_circuit_sandbox",
         "research_knowledge_search",
         "read_file",
         "read_file_range",
@@ -1168,7 +1168,7 @@ class AutonomousResearchOrchestrator:
         if int(self.max_access_tier) >= int(AccessTier.RESEARCH_NET):
             allowed.update({"arxiv_eccc_fetch", "web_search"})
         if int(self.max_access_tier) >= int(AccessTier.VERIFIED_COMPUTE):
-            allowed.update({"lean4_verify", "exact_circuit_sandbox", "read_file", "read_file_range", "list_directory"})
+            allowed.update({"lean4_verify", "mcsp_circuit_sandbox", "read_file", "read_file_range", "list_directory"})
         return allowed
 
     def _call_role(self, role_id: str, prompt: str, cycle_num: int, extra_sys: str = "", extra_kwargs: Optional[Dict[str, Any]] = None) -> Tuple[str, str, int]:
@@ -1224,10 +1224,10 @@ class AutonomousResearchOrchestrator:
                 stubs = "Permitted tools: " + ", ".join(sorted(allowed_tools))
             sandbox_hint = (
                 f"\nFor Boolean circuit / MCSP / truth-table / communication-matrix checks, call "
-                "`exact_circuit_sandbox(expr=..., n=4, mask_expr=...)` strictly on small n (1 <= n <= 5) "
+                "`mcsp_circuit_sandbox(expr=..., n=4, mask_expr=...)` strictly on small n (1 <= n <= 5) "
                 "as a finite counterexample filter ONLY (never as an asymptotic proof engine), "
                 f"and move to a concrete `lean4_verify(lean_code='theorem ...')` skeleton within 2 turns. {SANDBOX_GRAMMAR_CONSTRAINT}"
-                if "exact_circuit_sandbox" in allowed_tools
+                if "mcsp_circuit_sandbox" in allowed_tools
                 else ""
             )
             sys_p = (
@@ -1372,12 +1372,12 @@ class AutonomousResearchOrchestrator:
                             f"[TOOL BLOCKED: `{c_name}` requires higher AccessTier than {int(self.max_access_tier)}]"
                         )
                         continue
-                    if c_name == "exact_circuit_sandbox" and can_lean_gate and sandbox_streak >= 2 and not lean_skeleton_done:
+                    if c_name == "mcsp_circuit_sandbox" and can_lean_gate and sandbox_streak >= 2 and not lean_skeleton_done:
                         all_step_cached = False
                         must_lean_this_turn = True
                         observations.append(
                             "[TOOL BLOCKED BY 2-TURN SANDBOX->LEAN GATE: 2 sandbox turns already elapsed without formalization. "
-                            "Use exact_circuit_sandbox strictly as a counterexample filter, never an asymptotic proof engine. "
+                            "Use mcsp_circuit_sandbox strictly as a counterexample filter, never an asymptotic proof engine. "
                             "Invoke `lean4_verify(lean_code='theorem ...')` now.]"
                         )
                         continue
@@ -1392,7 +1392,7 @@ class AutonomousResearchOrchestrator:
                         except Exception as exc:
                             obs = f"Notice: Tool '{c_name}' failed ({exc})."
                         obs = truncate_tool_output(obs, self.budget.tool_output_token_cap)
-                        if c_name == "exact_circuit_sandbox":
+                        if c_name == "mcsp_circuit_sandbox":
                             is_err = not obs.startswith("EXACT CIRCUIT SANDBOX")
                             q_lbl = f"expr={c_args.get('expr')!r}, n={c_args.get('n', 4)}, mask={c_args.get('mask_expr', '')!r}, basis={c_args.get('basis', 'full')!r}"
                             obs_lines = obs.splitlines()
@@ -1433,7 +1433,7 @@ class AutonomousResearchOrchestrator:
                     if c_name == "arxiv_eccc_fetch" and not is_err:
                         post_reset_arxiv_done = True
                         self.ledger.update_gate_state(self.active_session_id, awaiting_post_reset_arxiv=0)
-                    if c_name == "exact_circuit_sandbox" and not is_err:
+                    if c_name == "mcsp_circuit_sandbox" and not is_err:
                         step_ran_valid_sandbox = True
                     if c_name == "lean4_verify" and not is_err and self._is_concrete_lean_skeleton(str(c_args.get("lean_code") or "")):
                         lean_skeleton_done = True
@@ -1447,7 +1447,7 @@ class AutonomousResearchOrchestrator:
                     if sandbox_streak >= 2:
                         must_lean_this_turn = True
                         observations.append(
-                            "[MANDATORY SANDBOX->LEAN GATE (Turn 2/2 REACHED)]: Further exact_circuit_sandbox calls are LOCKED. "
+                            "[MANDATORY SANDBOX->LEAN GATE (Turn 2/2 REACHED)]: Further mcsp_circuit_sandbox calls are LOCKED. "
                             "Transition immediately to `lean4_verify(lean_code='theorem ...')` with a concrete sorry-free theorem/lemma skeleton."
                         )
                     else:
@@ -1503,7 +1503,7 @@ class AutonomousResearchOrchestrator:
                     f"[PRIOR UNGROUNDED DRAFT (REJECTED — ZERO TOOLS EXECUTED)]:\n{clean_step[-900:]}\n\n"
                     "[MANDATORY TOOL EXECUTION GATE]: Do NOT write 'Standing by for execution' or stop at an action plan. "
                     f"Emit at least ONE concrete tool call right now ({', '.join(sorted(allowed_tools))}) — e.g. "
-                    "`exact_circuit_sandbox(expr='majority', n=4, mask_expr='bent')`, `arxiv_eccc_fetch(query='...')`, "
+                    "`mcsp_circuit_sandbox(expr='majority', n=4, mask_expr='bent')`, `arxiv_eccc_fetch(query='...')`, "
                     "or `lean4_verify(lean_code='...')` — and ground your analysis in its real output."
                 )
                 continue
@@ -1518,7 +1518,7 @@ class AutonomousResearchOrchestrator:
                     cur_prompt = (
                         f"{truncate_tool_output(prompt, self.budget.tool_output_token_cap)}\n\n"
                         f"[PRIOR DRAFT REJECTED — 2-TURN SANDBOX->LEAN GATE]:\n{clean_step[-700:]}\n\n"
-                        "[MANDATORY LEAN 4 FORMALIZATION GATE]: You already used `exact_circuit_sandbox` as a counterexample filter. "
+                        "[MANDATORY LEAN 4 FORMALIZATION GATE]: You already used `mcsp_circuit_sandbox` as a counterexample filter. "
                         "Emit a concrete sorry-free `lean4_verify(lean_code='theorem ...')` theorem/lemma skeleton right now."
                     )
                     continue
@@ -1782,7 +1782,7 @@ class AutonomousResearchOrchestrator:
                 elif aud_missing_gate == "lean4_verify_within_2_turns":
                     barrier_passed = False
                     adv_report = (
-                        "KILL: [SANDBOX->LEAN 2-TURN GATE] Simmer failed to move from `exact_circuit_sandbox` to a concrete "
+                        "KILL: [SANDBOX->LEAN 2-TURN GATE] Simmer failed to move from `mcsp_circuit_sandbox` to a concrete "
                         "`lean4_verify` theorem skeleton within 2 turns."
                     )
                     gate_msg = f"[RESEARCH C{cycle_num} | SANDBOX->LEAN GATE KILL] Simmer stayed in sandbox >2 turns without lean4_verify."
@@ -1793,7 +1793,7 @@ class AutonomousResearchOrchestrator:
                     barrier_passed = False
                     adv_report = (
                         "KILL: [TOOL GATE] Simmer emitted prose without executing any concrete tool "
-                        "(arxiv_eccc_fetch, exact_circuit_sandbox, lean4_verify, or research_knowledge_search). "
+                        "(arxiv_eccc_fetch, mcsp_circuit_sandbox, lean4_verify, or research_knowledge_search). "
                         "Bypassing Slow Cooker prose critique."
                     )
                     gate_msg = f"[RESEARCH C{cycle_num} | TOOL GATE KILL] Simmer executed 0 concrete tools; bypassing Slow Cooker."
@@ -1970,7 +1970,7 @@ class AutonomousResearchOrchestrator:
                             "Emit a clean 5-bucket digest starting strictly with `HARD_RESET:`. "
                             "Wipe Active Lean State to a clean slate, discard all prior unverified/drifted premises, "
                             "preserve the Tool & Syntax Ledger constraints above, and set Next Concrete Sub-Lemma to an "
-                            "immediate `arxiv_eccc_fetch(...)` Turn-1 refresh followed by `exact_circuit_sandbox(...)` -> `lean4_verify(...)`."
+                            "immediate `arxiv_eccc_fetch(...)` Turn-1 refresh followed by `mcsp_circuit_sandbox(...)` -> `lean4_verify(...)`."
                         )
                         hard_reset_sys = (
                             "Start strictly with `HARD_RESET:`. Discard prior drifted premises completely while preserving "

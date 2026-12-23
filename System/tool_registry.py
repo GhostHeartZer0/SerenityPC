@@ -8,6 +8,7 @@ import sys
 import time
 import re
 import ast
+import inspect
 import itertools
 import json
 import shutil
@@ -21,7 +22,7 @@ try:
     import psutil
 except ImportError:
     psutil = None
-from typing import List, Dict, Any, Optional, Tuple
+from typing import List, Dict, Any, Optional, Tuple, Sequence, Set
 try:
     from System.modular_registry import ModularRegistry
 except ImportError:
@@ -114,6 +115,119 @@ def _kill_proc_tree(proc: subprocess.Popen) -> None:
         pass
 
 
+def _adapt_ps51_command(cmd_str: str) -> str:
+    """Adapt bash-style inline env vars (KEY=VAL cmd) and top-level &&/|| for Windows PowerShell 5.1."""
+    if not cmd_str or has_heredoc_or_herestring(cmd_str):
+        return cmd_str
+
+    def _rewrite_posix_env_prefix(seg: str) -> str:
+        s = seg.lstrip()
+        lead = seg[: len(seg) - len(s)]
+        env_stmts: List[str] = []
+        while True:
+            m = re.match(r'^([A-Za-z_][A-Za-z0-9_]*)=("(?:[^"\\]|\\.)*"|\'[^\']*\'|[^\s;&|]+)\s+(\S.*)$', s, re.DOTALL)
+            if not m:
+                break
+            k, raw_v, rest = m.group(1), m.group(2), m.group(3)
+            if (len(raw_v) >= 2 and raw_v[0] == raw_v[-1] and raw_v[0] in ("'", '"')):
+                val_inner = raw_v[1:-1]
+            else:
+                val_inner = raw_v
+            escaped_v = val_inner.replace("'", "''")
+            env_stmts.append(f"$env:{k}='{escaped_v}'")
+            s = rest.lstrip()
+        if not env_stmts:
+            return seg
+        return lead + "; ".join(env_stmts) + "; " + s
+
+    parts: List[Tuple[Optional[str], str]] = []
+    buf: List[str] = []
+    quote: Optional[str] = None
+    paren_depth = 0
+    brace_depth = 0
+    pending_op: Optional[str] = None
+    has_chain_op = False
+    i = 0
+    n = len(cmd_str)
+    while i < n:
+        ch = cmd_str[i]
+        if quote is not None:
+            buf.append(ch)
+            if quote == "'":
+                if ch == "'":
+                    if i + 1 < n and cmd_str[i + 1] == "'":
+                        i += 1
+                        buf.append(cmd_str[i])
+                    else:
+                        quote = None
+            else:
+                if ch == "`" and i + 1 < n:
+                    i += 1
+                    buf.append(cmd_str[i])
+                elif ch == '"':
+                    if i + 1 < n and cmd_str[i + 1] == '"':
+                        i += 1
+                        buf.append(cmd_str[i])
+                    else:
+                        quote = None
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "(":
+            paren_depth += 1
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == ")" and paren_depth > 0:
+            paren_depth -= 1
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "{":
+            brace_depth += 1
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "}" and brace_depth > 0:
+            brace_depth -= 1
+            buf.append(ch)
+            i += 1
+            continue
+        if paren_depth == 0 and brace_depth == 0 and i + 1 < n:
+            two = cmd_str[i : i + 2]
+            if two in ("&&", "||"):
+                has_chain_op = True
+                parts.append((pending_op, _rewrite_posix_env_prefix("".join(buf).strip())))
+                buf = []
+                pending_op = two
+                i += 2
+                continue
+        buf.append(ch)
+        i += 1
+    parts.append((pending_op, _rewrite_posix_env_prefix("".join(buf).strip())))
+
+    if not has_chain_op:
+        return parts[0][1] if len(parts) == 1 and parts[0][1] != cmd_str.strip() else cmd_str
+
+    lines: List[str] = []
+    ok_check = "$__sc_ok = ($? -and ($null -eq $LASTEXITCODE -or $LASTEXITCODE -eq 0))"
+    for op, seg in parts:
+        if not seg:
+            continue
+        stmt = f"$global:LASTEXITCODE = 0; {seg}; {ok_check}"
+        if op is None:
+            lines.append(stmt)
+        elif op == "&&":
+            lines.append(f"if ($__sc_ok) {{ {stmt} }}")
+        elif op == "||":
+            lines.append(f"if (-not $__sc_ok) {{ {stmt} }}")
+    return "\n".join(lines) if lines else cmd_str
+
+
 def run_shell_command(
     cmd_str: str,
     cwd: Optional[str] = None,
@@ -126,7 +240,8 @@ def run_shell_command(
     exe = resolve_powershell_executable()
     exe_base = os.path.basename(exe).lower()
     if os.name == "nt" or "pwsh" in exe_base or "powershell" in exe_base:
-        wrapped = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8\n" + cmd_str
+        effective_cmd = _adapt_ps51_command(cmd_str) if ("pwsh" not in exe_base and "powershell" in exe_base) else cmd_str
+        wrapped = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8\n" + effective_cmd
         cmd_args = [exe, "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", wrapped]
         cflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
     else:
@@ -204,6 +319,7 @@ def run_shell_command(
 
 TRUE_AUTONOMY_ALLOWED_COMMANDS = frozenset({
     "python", "python3", "py", "pytest", "mypy", "ruff", "flake8", "black", "isort", "pylint",
+    "pip", "pip3",
     "git", "gh", "lean", "lake", "node", "npm", "npx", "pnpm", "yarn",
     "cargo", "rustc", "go", "cmake", "ninja", "msbuild", "make", "gcc", "g++", "clang", "clang++",
     "dotnet", "java", "javac", "mvn", "gradle", "sqlite3",
@@ -217,11 +333,35 @@ TRUE_AUTONOMY_ALLOWED_COMMANDS = frozenset({
     "new-item", "ni", "mkdir", "md", "copy-item", "cp", "copy", "move-item", "mv", "move",
     "rename-item", "rni", "ren", "set-content", "sc", "add-content", "ac", "out-file",
     "remove-item", "ri", "rm", "del", "set-location", "sl", "cd", "push-location", "pop-location",
-    "get-location", "gl", "pwd", "write-output", "write-host", "echo",
+    "get-location", "gl", "pwd", "write-output", "write-host", "echo", "printf",
     "head", "tail", "wc", "diff", "fc", "tree", "certutil", "get-filehash",
+    "sed", "awk", "find", "uniq", "cut", "tr", "tee", "which", "stat",
+    "basename", "dirname", "realpath", "touch",
     "get-date", "get-process", "nvidia-smi", "whoami", "hostname", "ver",
     "where.exe", "get-command", "gcm", "get-netfirewallrule",
 })
+
+_TIER1_READONLY_VERBS = frozenset({
+    "get-childitem", "gci", "ls", "dir",
+    "get-content", "gc", "cat", "type", "head", "tail", "more",
+    "select-string", "sls", "findstr", "rg", "grep",
+    "select-object", "select", "where-object", "where", "?",
+    "sort-object", "sort", "measure-object", "measure",
+    "format-table", "ft", "format-list", "fl", "out-string", "group-object",
+    "uniq", "cut", "tr", "wc", "diff", "fc", "tree", "stat",
+    "basename", "dirname", "realpath",
+    "test-path", "resolve-path", "split-path", "join-path",
+    "get-item", "gi", "get-itemproperty",
+    "get-location", "gl", "pwd", "get-filehash", "certutil",
+    "get-date", "get-process", "nvidia-smi", "whoami", "hostname", "ver",
+    "where.exe", "get-command", "gcm", "which", "get-netfirewallrule",
+    "sed", "awk", "find",
+})
+
+_TA_OBFUSCATED_EXEC_RE = re.compile(
+    r'(?i)(?:^|\s)-(?:enc|encodedcommand|ec)\b'
+    r'|\b(?:invoke-expression|iex|start-process|saps|get-variable|gv)\b'
+)
 
 _TA_BLOCKED_CONSTRUCTS_RE = re.compile(
     r'(?i)(?:^|\s)-(?:enc|encodedcommand|ec)\b'
@@ -291,7 +431,7 @@ _TA_FILE_READ_VERBS = frozenset({
     "get-content", "gc", "cat", "type", "head", "tail", "more",
     "get-childitem", "gci", "ls", "dir", "get-item", "gi", "get-itemproperty",
     "test-path", "resolve-path", "select-string", "sls", "findstr", "rg", "grep",
-    "certutil", "get-filehash", "fc", "diff", "wc",
+    "certutil", "get-filehash", "fc", "diff", "wc", "sed", "awk", "find", "stat",
 })
 _TA_FILE_WRITE_VERBS = frozenset({
     "set-content", "sc", "add-content", "ac", "out-file",
@@ -360,11 +500,570 @@ def _strip_quoted_literals(text: str) -> str:
     return "".join(out)
 
 
+INLINE_PYTHON_DENIED_MESSAGE = (
+    "python -c is denied for this call. Do not abort—write the snippet to a temporary .py file "
+    "and run it, or use the file tools instead."
+)
+
+_BENIGN_PS_ENV_ASSIGN_RE = re.compile(
+    r'(?i)^\$env:(?!SERENITY_)([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:"[^"$`]*"|\'[^\']*\'|[^\s;&|$()`]+)$'
+)
+_POSIX_ENV_PREFIX_RE = re.compile(
+    r'^(?!SERENITY_)([A-Za-z_][A-Za-z0-9_]*)=(?:"[^"$`]*"|\'[^\']*\'|[^\s;&|$()`]*)\s+(.*)$',
+    re.DOTALL,
+)
+
+
+def _normalize_shell_path(raw_p: str, running_cwd: str, base_root: Optional[str] = None) -> str:
+    """Normalize /cwd/..., ~, forward slashes, and /drive/... paths before sandbox checks."""
+    p = str(raw_p or "").strip().strip("\"'")
+    root = os.path.abspath(base_root or running_cwd)
+    p_norm = p.replace("\\", "/")
+    if p_norm == "/cwd":
+        return root
+    if p_norm.startswith("/cwd/"):
+        return os.path.abspath(os.path.join(root, p_norm[5:]))
+    if os.name == "nt":
+        m_drv = re.match(r'^/([A-Za-z])(?:/(.*))?$', p_norm)
+        if m_drv and os.path.exists(f"{m_drv.group(1).upper()}:\\"):
+            rest = m_drv.group(2) or ""
+            return os.path.abspath(os.path.join(f"{m_drv.group(1).upper()}:\\", rest))
+    expanded = os.path.expanduser(p) if p.startswith("~") else p
+    return os.path.abspath(os.path.join(running_cwd, expanded))
+
+
+def _strip_benign_env_prefix(seg: str) -> Tuple[str, bool]:
+    """Strip benign non-secret env var assignments ($env:PYTHONPATH=..., PYTHONUTF8=1 ...) and PowerShell $x = prefixes.
+    Returns (remaining_command, was_standalone_benign_env_assignment)."""
+    s = seg.strip()
+    if not s:
+        return "", False
+    if _BENIGN_PS_ENV_ASSIGN_RE.match(s):
+        return "", True
+    while True:
+        m = _POSIX_ENV_PREFIX_RE.match(s)
+        if not m:
+            break
+        s = m.group(2).strip()
+    s = re.sub(r'^\$[A-Za-z_][A-Za-z0-9_]*\s*=\s*', '', s).strip()
+    if s.startswith("&"):
+        s = s[1:].strip()
+    return s, False
+
+
+def _extract_verb(head: str) -> str:
+    verb = os.path.basename(head).lower()
+    for ext in (".exe", ".cmd", ".bat", ".ps1"):
+        if verb.endswith(ext):
+            verb = verb[:-len(ext)]
+            break
+    return verb
+
+
+def _extract_file_redirections(seg: str) -> List[Tuple[str, str]]:
+    """Return non-null, non-stream-merge redirections (op, target) from unquoted portions of seg."""
+    unquoted_s = _strip_quoted_literals(seg)
+    out: List[Tuple[str, str]] = []
+    for rm in _TA_REDIR_RE.finditer(unquoted_s):
+        redir_op = rm.group(0).lstrip()
+        redir_tgt = rm.group(1).strip("\"'")
+        if not redir_tgt or redir_tgt.startswith("&") or redir_tgt.lower() in ("$null", "nul", "/dev/null"):
+            continue
+        out.append((redir_op, redir_tgt))
+    return out
+
+
+def has_heredoc_or_herestring(cmd_text: str) -> bool:
+    """Return True when cmd_text contains a PowerShell here-string (@'...'@ / @\"...\"@) or bash heredoc (<< EOF)."""
+    raw = str(cmd_text or "")
+    if not raw:
+        return False
+    if "\n" in raw and re.search(r'(?m)@[\'"]\s*\r?$', raw):
+        return True
+    unquoted = _strip_quoted_literals(raw)
+    return bool(
+        re.search(r'(?:^|\s)<<-?(?:\s|[A-Za-z_\\]|$)', unquoted)
+        and re.search(r'(?:^|\s)<<-?\s*(?:[\'"]|\\)?[A-Za-z_][A-Za-z0-9_]*[\'"]?', raw)
+    )
+
+
+def _segment_is_inline_python(seg: str) -> bool:
+    s, is_env = _strip_benign_env_prefix(seg)
+    if is_env or not s:
+        return False
+    tokens = _split_shell_args(s)
+    if not tokens:
+        return False
+    verb = _extract_verb(tokens[0])
+    if verb not in ("python", "python3", "py"):
+        return False
+    lower_toks = [t.lower() for t in tokens[1:]]
+    return any(t in ("-c", "--command") or t.startswith(("-c", "--command=")) for t in lower_toks)
+
+
+def has_inline_python_command(cmd_text: str) -> bool:
+    """Return True when any shell segment invokes python/python3/py with -c or --command."""
+    raw = str(cmd_text or "").strip()
+    return bool(raw) and any(_segment_is_inline_python(seg) for seg in split_shell_segments(raw))
+
+
+_GIT_READONLY_SUBCMDS = frozenset({
+    "status", "diff", "log", "show", "grep", "ls-files", "ls-tree",
+    "rev-parse", "rev-list", "describe", "blame", "shortlog", "cat-file",
+    "merge-base", "name-rev", "version", "--version", "-v", "help",
+    "diff-tree", "diff-files", "diff-index", "check-ignore",
+    "for-each-ref", "show-ref", "count-objects",
+})
+_GIT_EXEC_FLAGS = ("-c", "--exec-path", "--upload-pack", "--receive-pack")
+_PIP_READONLY_SUBCMDS = frozenset({"list", "show", "check", "freeze", "--version", "-v", "help"})
+_PY_SAFE_MODULES = frozenset({
+    "pytest", "unittest", "py_compile", "compileall",
+    "mypy", "flake8", "pylint", "json.tool", "dis", "ast",
+})
+
+
+def _is_readonly_git_segment(
+    tokens: List[str],
+    running_cwd: str = "",
+    is_sandboxed_fn: Optional[Any] = None,
+    base_root: Optional[str] = None,
+) -> bool:
+    args = tokens[1:]
+    if not args:
+        return True
+    lower_toks = [t.lower() for t in args]
+    if any(
+        t in _GIT_EXEC_FLAGS or any(t.startswith(f + "=") for f in _GIT_EXEC_FLAGS)
+        for t in lower_toks
+    ):
+        return False
+    idx = 0
+    while idx < len(args):
+        tok = args[idx]
+        tl = tok.lower()
+        if tl in ("-c",):
+            return False
+        if tok == "-C":
+            if idx + 1 >= len(args):
+                return False
+            if callable(is_sandboxed_fn):
+                cand = _normalize_shell_path(args[idx + 1], running_cwd or os.getcwd(), base_root)
+                if not is_sandboxed_fn(cand, intent="cwd"):
+                    return False
+            idx += 2
+            continue
+        if tl in ("--git-dir", "--work-tree", "--namespace"):
+            idx += 2
+            continue
+        if tl.startswith(("--git-dir=", "--work-tree=", "--namespace=")) or tl in (
+            "--no-pager", "-p", "--paginate", "--bare", "--no-optional-locks",
+        ):
+            idx += 1
+            continue
+        break
+    if idx >= len(args):
+        return True
+    sub = args[idx].lower()
+    rest = [t.lower() for t in args[idx + 1 :]]
+    if sub in _GIT_READONLY_SUBCMDS:
+        return True
+    if sub == "stash":
+        return bool(rest) and rest[0] in ("list", "show")
+    if sub == "branch":
+        mut_flags = {"-d", "-m", "-c", "-f", "--delete", "--move", "--copy", "--force", "--set-upstream-to", "--unset-upstream", "--edit-description"}
+        if any(t.lower() in mut_flags or t in ("-D", "-M", "-C") for t in args[idx + 1 :]):
+            return False
+        pos = [t for t in args[idx + 1 :] if not t.startswith("-")]
+        list_flags = {"-a", "--all", "-r", "--remotes", "-l", "--list", "--show-current", "--contains", "--merged", "--no-merged"}
+        return (not pos) or any(t.lower() in list_flags for t in args[idx + 1 :])
+    if sub == "tag":
+        if any(t in ("-d", "-f", "-a", "-s", "-m", "--delete", "--force", "--annotate", "--sign") for t in rest):
+            return False
+        pos = [t for t in rest if not t.startswith("-")]
+        return (not pos) or any(t in ("-l", "--list") for t in rest)
+    if sub == "remote":
+        if not rest or all(t in ("-v", "--verbose") for t in rest):
+            return True
+        return rest[0] in ("show", "get-url")
+    if sub == "config":
+        if any(t in ("--unset", "--unset-all", "--replace-all", "--add", "--edit", "-e") for t in rest):
+            return False
+        return any(t in ("--get", "--get-all", "--list", "-l") for t in rest)
+    return False
+
+
+def _is_readonly_pip_segment(tokens: List[str]) -> bool:
+    for tok in tokens[1:]:
+        tl = tok.lower()
+        if tl in ("--version", "-v") and tok in ("--version", "-V"):
+            return True
+        if tl.startswith("-"):
+            continue
+        return tl in _PIP_READONLY_SUBCMDS
+    return False
+
+
+def _strip_heredoc_bodies(cmd_text: str) -> str:
+    """Strip PowerShell here-string and bash heredoc payload lines for verb classification (never used by Tier 3 floor)."""
+    lines = cmd_text.splitlines()
+    out: List[str] = []
+    delim: Optional[str] = None
+    is_ps_hs = False
+    for ln in lines:
+        if delim is not None:
+            if (is_ps_hs and ln.strip() == delim) or (not is_ps_hs and ln.strip() == delim):
+                delim = None
+                is_ps_hs = False
+            continue
+        out.append(ln)
+        m_ps = re.search(r'@([\'"])\s*$', ln)
+        if m_ps:
+            delim = m_ps.group(1) + "@"
+            is_ps_hs = True
+            continue
+        if re.search(r'(?:^|\s)<<-?(?:\s|[A-Za-z_\\]|$)', _strip_quoted_literals(ln)):
+            m_hd = re.search(r'(?:^|\s)<<-?\s*(?:[\'"]|\\)?([A-Za-z_][A-Za-z0-9_]*)[\'"]?', ln)
+            if m_hd:
+                delim = m_hd.group(1)
+                is_ps_hs = False
+    return "\n".join(out)
+
+
+def _is_readonly_sed_awk_find(verb: str, tokens: List[str]) -> bool:
+    args = tokens[1:]
+    if verb == "sed":
+        for tok in args:
+            tl = tok.lower()
+            if tl in ("-i", "--in-place") or tl.startswith(("-i", "--in-place=")):
+                return False
+            if tok.startswith("-"):
+                continue
+            if re.search(r'(?i)(?:^|[;\s])w\s+\S|(?<![A-Za-z0-9_])e(?:\s|;|$)', tok):
+                return False
+        return True
+    if verb == "awk":
+        for tok in args:
+            if tok.startswith("-"):
+                continue
+            tl = tok.lower()
+            if re.search(r'(?i)\b(?:system\s*\(|getline\b)|(?<!\|)\|(?!\|)|>>|(?:print|printf)\b[^>]*>', tl):
+                return False
+        return True
+    if verb == "find":
+        bad = {"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprintf", "-fls"}
+        return not any(t.lower() in bad for t in args)
+    return True
+
+
+def _is_auto_allowed_python_segment(tokens: List[str]) -> bool:
+    verb = _extract_verb(tokens[0])
+    args = tokens[1:]
+    lower_toks = [t.lower() for t in args]
+    if verb in ("pytest", "mypy", "flake8", "pylint"):
+        return True
+    if verb == "ruff":
+        if not lower_toks:
+            return True
+        if lower_toks[0] in ("--version", "-v", "version", "rule", "linter"):
+            return True
+        if lower_toks[0] == "check":
+            return not any(t in ("--fix", "--unsafe-fixes") or t.startswith("--fix=") for t in lower_toks[1:])
+        return False
+    if verb not in ("python", "python3", "py"):
+        return False
+    if any(t in ("-c", "--command") or t.startswith(("-c", "--command=")) for t in lower_toks):
+        return False
+    idx = 0
+    while idx < len(args):
+        t = args[idx]
+        tl = t.lower()
+        if t in ("-V", "--version"):
+            return True
+        if tl in ("-u", "-b", "-e", "-i", "-s", "-o", "-oo", "-q", "-v") or t in ("-B", "-E", "-I", "-S", "-O", "-OO"):
+            idx += 1
+            continue
+        if tl in ("-w", "-x"):
+            idx += 2
+            continue
+        if tl.startswith(("-w", "-x")):
+            idx += 1
+            continue
+        if tl == "-m" and idx + 1 < len(args):
+            mod = args[idx + 1].lower()
+            if mod in _PY_SAFE_MODULES:
+                return True
+            if mod == "pip":
+                return _is_readonly_pip_segment(["pip"] + args[idx + 2 :])
+            if mod == "ruff":
+                return _is_auto_allowed_python_segment(["ruff"] + args[idx + 2 :])
+            return False
+        return False
+    return False
+
+
+def _collect_segment_path_candidates(verb: str, tokens: List[str], is_script: bool = False) -> List[str]:
+    path_candidates: List[str] = []
+    skip_next = False
+    take_next_as_path = False
+    pattern_verbs = ("select-string", "sls", "findstr", "rg", "grep", "sed", "awk")
+    need_pattern_skip = verb in pattern_verbs
+    for tok in tokens[1:]:
+        if skip_next:
+            skip_next = False
+            continue
+        if take_next_as_path:
+            take_next_as_path = False
+            path_candidates.append(tok)
+            continue
+        if tok in (">", ">>", "1>", "2>", "*>", "<"):
+            skip_next = True
+            continue
+        if tok.startswith((">", "<", "1>", "2>", "*>")):
+            continue
+        t_low = tok.lower()
+        if t_low in _TA_PATH_FLAGS:
+            take_next_as_path = True
+            continue
+        if any(t_low.startswith(pf + ":") or t_low.startswith(pf + "=") for pf in _TA_PATH_FLAGS):
+            val_part = tok.split(":", 1)[1] if ":" in tok else tok.split("=", 1)[1]
+            if val_part:
+                path_candidates.append(val_part)
+            continue
+        if t_low in ("-e", "-f", "-pattern", "--regexp") and need_pattern_skip:
+            need_pattern_skip = False
+            skip_next = True
+            continue
+        if t_low in _TA_VALUE_FLAGS:
+            skip_next = True
+            continue
+        if is_script and t_low == "-m":
+            skip_next = True
+            continue
+        if tok.startswith("-") or (os.name == "nt" and tok.startswith("/") and len(tok) <= 4 and ":" not in tok and "\\" not in tok):
+            continue
+        if need_pattern_skip:
+            need_pattern_skip = False
+            continue
+        if verb == "certutil" and t_low in ("sha256", "sha1", "sha512", "md5"):
+            continue
+        path_candidates.append(tok)
+    return path_candidates
+
+
+def is_auto_allowed_terminal_command(
+    cmd_text: str,
+    is_sandboxed_fn: Optional[Any] = None,
+    base_cwd: Optional[str] = None,
+    is_trusted_fn: Optional[Any] = None,
+) -> bool:
+    """Tier 1 universal auto-allow: strictly read-only workspace inspection, 2>&1 / 2>$null,
+    read-only pipes/filters, read-only git, pip list/show, and python -m pytest/unittest/py_compile."""
+    raw = str(cmd_text or "").strip()
+    if not raw:
+        return False
+    if _TA_BLOCKED_CONSTRUCTS_RE.search(raw) or has_heredoc_or_herestring(raw):
+        return False
+
+    base_root = os.path.abspath(base_cwd) if base_cwd else os.getcwd()
+    running_cwd = base_root
+    saw_real_cmd = False
+
+    for seg in split_shell_segments(raw):
+        s_orig = seg.strip()
+        if not s_orig:
+            continue
+        if _extract_file_redirections(s_orig):
+            return False
+        s, is_env_only = _strip_benign_env_prefix(s_orig)
+        if is_env_only:
+            continue
+        if not s:
+            return False
+        cd_dest = extract_cd_target(s)
+        if cd_dest is not None:
+            if cd_dest.startswith("$") and cd_dest.lower() != "$psscriptroot":
+                return False
+            if cd_dest and cd_dest.lower() != "$psscriptroot":
+                cand_cd = _normalize_shell_path(cd_dest, running_cwd, base_root)
+                if callable(is_sandboxed_fn) and not is_sandboxed_fn(cand_cd, intent="cwd"):
+                    return False
+                if callable(is_trusted_fn) and not is_trusted_fn(cand_cd):
+                    return False
+                running_cwd = cand_cd
+            saw_real_cmd = True
+            continue
+        tokens = _split_shell_args(s)
+        if not tokens or "`" in tokens[0]:
+            return False
+        verb = _extract_verb(tokens[0])
+        saw_real_cmd = True
+
+        if verb == "git":
+            if not _is_readonly_git_segment(tokens, running_cwd, is_sandboxed_fn, base_root):
+                return False
+            continue
+        if verb in ("pip", "pip3"):
+            if not _is_readonly_pip_segment(tokens):
+                return False
+            continue
+        if verb in ("python", "python3", "py", "pytest", "mypy", "ruff", "flake8", "pylint"):
+            if not _is_auto_allowed_python_segment(tokens):
+                return False
+            continue
+        if verb not in _TIER1_READONLY_VERBS:
+            return False
+        if verb == "certutil" and not re.search(r'(?i)\s-hashfile\b', s):
+            return False
+        if verb == "rg" and any(t.lower() == "--pre" or t.lower().startswith("--pre=") for t in tokens[1:]):
+            return False
+        if verb in ("sed", "awk", "find") and not _is_readonly_sed_awk_find(verb, tokens):
+            return False
+
+        if verb in _TA_FILE_READ_VERBS and (callable(is_sandboxed_fn) or callable(is_trusted_fn)):
+            for pc in _collect_segment_path_candidates(verb, tokens):
+                clean_pc = pc.strip("\"'")
+                if not clean_pc or clean_pc.lower() in ("$null", "nul", "/dev/null") or clean_pc.startswith("$"):
+                    continue
+                cand_p = _normalize_shell_path(clean_pc, running_cwd, base_root)
+                if callable(is_sandboxed_fn) and not is_sandboxed_fn(cand_p, intent="read"):
+                    return False
+                if callable(is_trusted_fn) and not is_trusted_fn(cand_p):
+                    return False
+    return saw_real_cmd
+
+
+_CATEGORY_HINTS: Dict[str, str] = {
+    "inline_python": INLINE_PYTHON_DENIED_MESSAGE,
+    "heredoc": "Use write_file or patch_file instead of shell heredocs/here-strings.",
+    "subshell_interp": "Run commands in separate steps or use read_file / search tools instead of $() subshells.",
+    "obfuscated_or_exec": "Run plain, unencoded commands directly or use file tools instead of iex/Start-Process/-EncodedCommand.",
+    "file_redirect": "Use write_file or patch_file for file writes, or read_file/read_file_range for reads.",
+    "dynamic_cd": "Pass an explicit literal path in 'cwd' instead of a dynamic variable target.",
+    "git_mutating": "Use read-only git (status, diff, log, show, grep) or ask the user before mutating git state.",
+    "pip_mutating": "Use 'pip list' or 'pip show' to inspect packages, or ask the user before installing/uninstalling.",
+    "workspace_delete": "Avoid deleting files; edit in place with patch_file or ask the user before removing files.",
+    "inline_exec": "Avoid inline eval/exec flags (-e, -cmd, --pre); run a script file or read-only inspection tool instead.",
+    "external_read": "Ask the user to add the folder to Extra Allowed Roots or use workspace files.",
+}
+
+
+def classify_terminal_approval(
+    cmd_text: str,
+    flag_reason: str = "",
+    base_cwd: Optional[str] = None,
+    is_sandboxed_fn: Optional[Any] = None,
+    is_trusted_fn: Optional[Any] = None,
+) -> Tuple[Tuple[str, ...], str, str]:
+    """Classify a Tier 2 terminal command into (categories, popup_reason, non_fatal_hint)."""
+    raw = str(cmd_text or "").strip()
+    cats: List[str] = []
+    reasons: List[str] = []
+
+    def _add(cat: str, why: str) -> None:
+        if cat not in cats:
+            cats.append(cat)
+        if why and why not in reasons:
+            reasons.append(why)
+
+    if _TA_OBFUSCATED_EXEC_RE.search(raw):
+        _add("obfuscated_or_exec", "Encoded or dynamic execution construct (iex / Start-Process / -EncodedCommand)")
+    if "$(" in raw or re.search(r'(?:^|\s)[&.]\s*\(', raw):
+        _add("subshell_interp", "PowerShell subexpression / interpolation $()")
+    if has_heredoc_or_herestring(raw):
+        _add("heredoc", "Heredoc / PowerShell here-string")
+
+    base_root = os.path.abspath(base_cwd) if base_cwd else os.getcwd()
+    running_cwd = base_root
+    scan_src = _strip_heredoc_bodies(raw) if has_heredoc_or_herestring(raw) else raw
+    for seg in split_shell_segments(scan_src):
+        s_orig = seg.strip()
+        if not s_orig:
+            continue
+        if _extract_file_redirections(s_orig):
+            _add("file_redirect", "Shell file redirection (>, >>, <)")
+        s, is_env_only = _strip_benign_env_prefix(s_orig)
+        if is_env_only or not s:
+            continue
+        cd_dest = extract_cd_target(s)
+        if cd_dest is not None:
+            if cd_dest.startswith("$") and cd_dest.lower() != "$psscriptroot":
+                _add("dynamic_cd", f"Dynamic directory change ({cd_dest})")
+            elif cd_dest and cd_dest.lower() != "$psscriptroot":
+                cand_cd = _normalize_shell_path(cd_dest, running_cwd, base_root)
+                if callable(is_trusted_fn) and not is_trusted_fn(cand_cd):
+                    _add("external_read", f"External directory access ({cd_dest})")
+                running_cwd = cand_cd
+            continue
+        tokens = _split_shell_args(s)
+        if not tokens:
+            continue
+        verb = _extract_verb(tokens[0])
+        lower_toks = [t.lower() for t in tokens[1:]]
+
+        if _segment_is_inline_python(s_orig):
+            _add("inline_python", "Inline Python (-c / --command)")
+            continue
+        if verb == "git":
+            if not _is_readonly_git_segment(tokens, running_cwd, is_sandboxed_fn, base_root):
+                _add("git_mutating", "Mutating or config-override git command")
+            continue
+        if verb in ("pip", "pip3"):
+            if not _is_readonly_pip_segment(tokens):
+                _add("pip_mutating", "Package modification (pip install/uninstall)")
+            continue
+        if verb in ("python", "python3", "py", "pytest", "mypy", "ruff", "flake8", "pylint"):
+            if not _is_auto_allowed_python_segment(tokens):
+                if verb in ("python", "python3", "py") and "-m" in lower_toks:
+                    m_idx = lower_toks.index("-m")
+                    if m_idx + 1 < len(lower_toks) and lower_toks[m_idx + 1] == "pip":
+                        _add("pip_mutating", "Package modification (python -m pip)")
+                        continue
+                _add(f"cmd:{verb}", f"Script / module execution ({verb})")
+            continue
+        if verb in ("remove-item", "ri", "rm", "del", "erase", "rmdir", "rd"):
+            _add("workspace_delete", f"File/directory deletion ({verb})")
+            continue
+        if verb == "node" and any(t in ("-e", "--eval", "-p", "--print") or t.startswith(("--eval=", "--print=")) for t in lower_toks):
+            _add("inline_exec", "Inline Node execution (-e / --eval)")
+            continue
+        if verb == "sqlite3" and any(t == "-cmd" or t.startswith((".shell", ".system", ".read", ".output", ".once")) for t in lower_toks):
+            _add("inline_exec", "sqlite3 shell/file directive")
+            continue
+        if verb == "rg" and any(t == "--pre" or t.startswith("--pre=") for t in lower_toks):
+            _add("inline_exec", "rg --pre preprocessor execution")
+            continue
+        if verb in _TIER1_READONLY_VERBS:
+            if verb in ("sed", "awk", "find") and not _is_readonly_sed_awk_find(verb, tokens):
+                _add(f"cmd:{verb}", f"Mutating or exec flag on {verb}")
+            elif verb == "certutil" and not re.search(r'(?i)\s-hashfile\b', s):
+                _add("cmd:certutil", "Non-hashfile certutil command")
+            elif callable(is_trusted_fn) and verb in _TA_FILE_READ_VERBS:
+                for pc in _collect_segment_path_candidates(verb, tokens):
+                    clean_pc = pc.strip("\"'")
+                    if clean_pc and not clean_pc.startswith("$") and clean_pc.lower() not in ("$null", "nul", "/dev/null"):
+                        if not is_trusted_fn(_normalize_shell_path(clean_pc, running_cwd, base_root)):
+                            _add("external_read", f"Read outside trusted roots ({clean_pc})")
+                            break
+            continue
+        _add(f"cmd:{verb}", f"Command '{verb}' requires approval")
+
+    if not cats:
+        cats.append("cmd:terminal")
+    reason_str = "; ".join(reasons) if reasons else (flag_reason.replace("[SECURITY RESTRICTION] ", "").strip() or "Command requires approval")
+    primary = cats[0]
+    hint = _CATEGORY_HINTS.get(
+        primary,
+        "Try read_file / read_file_range / list_directory / patch_file or a read-only PowerShell command (Select-String, Get-ChildItem, Select-Object).",
+    )
+    return tuple(cats), reason_str, hint
+
+
 def evaluate_true_autonomy_allowlist(
     cmd_text: str,
     extra_allowed: Optional[Sequence[str]] = None,
     is_sandboxed_fn: Optional[Any] = None,
     base_cwd: Optional[str] = None,
+    allow_inline_python: bool = False,
 ) -> Optional[str]:
     """Strict allowlist + inline-exec + sandbox check for unattended True Autonomy terminal execution."""
     raw = str(cmd_text or "").strip()
@@ -375,6 +1074,8 @@ def evaluate_true_autonomy_allowlist(
             "[SECURITY RESTRICTION] Obfuscated, encoded, subexpression, or env-dump "
             "PowerShell constructs are blocked in True Autonomy mode."
         )
+    if has_heredoc_or_herestring(raw):
+        return "[SECURITY RESTRICTION] Heredoc or here-string requires interactive approval in True Autonomy mode."
     allowed = set(TRUE_AUTONOMY_ALLOWED_COMMANDS)
     if extra_allowed:
         for item in extra_allowed:
@@ -382,15 +1083,14 @@ def evaluate_true_autonomy_allowlist(
             if clean:
                 allowed.add(clean)
 
-    running_cwd = os.path.abspath(base_cwd) if base_cwd else os.getcwd()
+    base_root = os.path.abspath(base_cwd) if base_cwd else os.getcwd()
+    running_cwd = base_root
     for seg in split_shell_segments(raw):
-        s = seg.strip()
-        if not s:
+        s_orig = seg.strip()
+        if not s_orig:
             continue
-        s = re.sub(r'^\$[A-Za-z_][A-Za-z0-9_]*\s*=\s*', '', s).strip()
-        if s.startswith("&"):
-            s = s[1:].strip()
-        if not s:
+        s, is_env_only = _strip_benign_env_prefix(s_orig)
+        if is_env_only or not s:
             continue
         tokens = _split_shell_args(s)
         if not tokens:
@@ -398,22 +1098,26 @@ def evaluate_true_autonomy_allowlist(
         head = tokens[0]
         if "`" in head:
             return "[SECURITY RESTRICTION] Backtick-escaped command verb blocked in True Autonomy mode."
-        verb = os.path.basename(head).lower()
-        for ext in (".exe", ".cmd", ".bat", ".ps1"):
-            if verb.endswith(ext):
-                verb = verb[:-len(ext)]
-                break
+        verb = _extract_verb(head)
         if verb == "certutil" and not re.search(r'(?i)\s-hashfile\b', s):
             return "[SECURITY RESTRICTION] certutil is only permitted with -hashfile in True Autonomy mode."
         if verb not in allowed:
             return (
                 f"[SECURITY RESTRICTION] Command '{verb}' is not in the True Autonomy allowlist. "
-                "Add it to 'true_autonomy_command_allowlist' or disable True Autonomy for interactive approval."
+                "Add it to 'true_autonomy_command_allowlist' or approve interactively."
             )
 
         lower_toks = [t.lower() for t in tokens[1:]]
-        if verb in ("python", "python3", "py") and any(t in ("-c", "--command") or t.startswith(("-c", "--command=")) for t in lower_toks):
+        if not allow_inline_python and verb in ("python", "python3", "py") and any(t in ("-c", "--command") or t.startswith(("-c", "--command=")) for t in lower_toks):
             return "[SECURITY RESTRICTION] Inline Python execution (-c/--command) is blocked in True Autonomy mode."
+        if verb in ("pip", "pip3") and not _is_readonly_pip_segment(tokens):
+            return "[SECURITY RESTRICTION] Mutating pip commands (install/uninstall) require interactive approval in True Autonomy mode."
+        if verb in ("python", "python3", "py") and "-m" in lower_toks:
+            m_idx = lower_toks.index("-m")
+            if m_idx + 1 < len(lower_toks) and lower_toks[m_idx + 1] == "pip" and not _is_readonly_pip_segment(["pip"] + tokens[m_idx + 3 :]):
+                return "[SECURITY RESTRICTION] Mutating python -m pip commands require interactive approval in True Autonomy mode."
+        if verb in ("sed", "awk", "find") and not _is_readonly_sed_awk_find(verb, tokens):
+            return f"[SECURITY RESTRICTION] Mutating or exec flags on '{verb}' require interactive approval in True Autonomy mode."
         if verb == "node" and any(t in ("-e", "--eval", "-p", "--print") or t.startswith(("--eval=", "--print=")) for t in lower_toks):
             return "[SECURITY RESTRICTION] Inline Node execution (-e/--eval/-p) is blocked in True Autonomy mode."
         if verb == "git" and any(t in ("-c", "--exec-path", "--upload-pack", "--receive-pack") or t.startswith(("-c=", "--exec-path=", "--upload-pack=", "--receive-pack=")) for t in lower_toks):
@@ -425,25 +1129,21 @@ def evaluate_true_autonomy_allowlist(
 
         cd_dest = extract_cd_target(s)
         if cd_dest is not None:
-            if cd_dest and cd_dest.lower() != "$psscriptroot" and not cd_dest.startswith("$"):
-                expanded_cd = os.path.expanduser(cd_dest) if cd_dest.startswith("~") else cd_dest
-                cand_cd = os.path.abspath(os.path.join(running_cwd, expanded_cd))
+            if cd_dest.startswith("$") and cd_dest.lower() != "$psscriptroot":
+                return f"[SECURITY RESTRICTION] Dynamic cd target '{cd_dest}' requires interactive approval in True Autonomy mode."
+            if cd_dest and cd_dest.lower() != "$psscriptroot":
+                cand_cd = _normalize_shell_path(cd_dest, running_cwd, base_root)
                 if callable(is_sandboxed_fn) and not is_sandboxed_fn(cand_cd, intent="cwd"):
                     return f"[SECURITY RESTRICTION] True Autonomy cd blocked outside permitted roots: '{cd_dest}'."
                 running_cwd = cand_cd
             continue
 
         if callable(is_sandboxed_fn):
-            unquoted_s = _strip_quoted_literals(s)
-            for rm in _TA_REDIR_RE.finditer(unquoted_s):
-                redir_op = rm.group(0).lstrip()
-                redir_tgt = rm.group(1).strip("\"'")
-                if not redir_tgt or redir_tgt.startswith("&") or redir_tgt.lower() in ("$null", "nul", "/dev/null"):
-                    continue
+            for redir_op, redir_tgt in _extract_file_redirections(s):
                 if redir_tgt.startswith("$"):
                     return f"[SECURITY RESTRICTION] Dynamic redirection target '{redir_tgt}' blocked in True Autonomy mode."
                 redir_intent = "read" if redir_op.startswith("<") else "write"
-                cand_r = os.path.abspath(os.path.join(running_cwd, os.path.expanduser(redir_tgt) if redir_tgt.startswith("~") else redir_tgt))
+                cand_r = _normalize_shell_path(redir_tgt, running_cwd, base_root)
                 if not is_sandboxed_fn(cand_r, intent=redir_intent):
                     return f"[SECURITY RESTRICTION] Redirection target blocked outside permitted roots in True Autonomy mode: '{redir_tgt}'."
 
@@ -451,48 +1151,9 @@ def evaluate_true_autonomy_allowlist(
             is_read = verb in _TA_FILE_READ_VERBS
             is_script = verb in ("python", "python3", "py", "node", "sqlite3")
             if is_write or is_read or is_script:
-                path_candidates: List[str] = []
-                skip_next = False
-                take_next_as_path = False
-                for idx_t, tok in enumerate(tokens[1:]):
-                    if skip_next:
-                        skip_next = False
-                        continue
-                    if take_next_as_path:
-                        take_next_as_path = False
-                        path_candidates.append(tok)
-                        continue
-                    if tok in (">", ">>", "1>", "2>", "*>", "<"):
-                        skip_next = True
-                        continue
-                    if tok.startswith((">", "<", "1>", "2>", "*>")):
-                        continue
-                    t_low = tok.lower()
-                    if t_low in _TA_PATH_FLAGS:
-                        take_next_as_path = True
-                        continue
-                    if any(t_low.startswith(pf + ":") or t_low.startswith(pf + "=") for pf in _TA_PATH_FLAGS):
-                        val_part = tok.split(":", 1)[1] if ":" in tok else tok.split("=", 1)[1]
-                        if val_part:
-                            path_candidates.append(val_part)
-                        continue
-                    if t_low in _TA_VALUE_FLAGS:
-                        skip_next = True
-                        continue
-                    if is_script and t_low == "-m":
-                        skip_next = True
-                        continue
-                    if tok.startswith("-") or (os.name == "nt" and tok.startswith("/") and len(tok) <= 4 and ":" not in tok and "\\" not in tok):
-                        continue
-                    if verb in ("select-string", "sls", "findstr", "rg", "grep") and not path_candidates and idx_t == 0:
-                        continue
-                    if verb == "certutil" and t_low in ("sha256", "sha1", "sha512", "md5"):
-                        continue
-                    path_candidates.append(tok)
-
-                for pc in path_candidates:
+                for pc in _collect_segment_path_candidates(verb, tokens, is_script=is_script):
                     clean_pc = pc.strip("\"'")
-                    if not clean_pc or clean_pc.lower() in ("$null", "nul"):
+                    if not clean_pc or clean_pc.lower() in ("$null", "nul", "/dev/null"):
                         continue
                     if clean_pc.startswith("$"):
                         if is_write:
@@ -500,7 +1161,7 @@ def evaluate_true_autonomy_allowlist(
                         continue
                     if is_script and not any(sep in clean_pc for sep in ("/", "\\")) and not clean_pc.lower().endswith((".py", ".js", ".mjs", ".cjs", ".db", ".sqlite", ".sqlite3")):
                         continue
-                    cand_p = os.path.abspath(os.path.join(running_cwd, os.path.expanduser(clean_pc) if clean_pc.startswith("~") else clean_pc))
+                    cand_p = _normalize_shell_path(clean_pc, running_cwd, base_root)
                     if not is_sandboxed_fn(cand_p, intent="write" if is_write else "read"):
                         return f"[SECURITY RESTRICTION] True Autonomy path blocked outside permitted roots: '{clean_pc}'."
     return None
@@ -557,6 +1218,10 @@ def split_shell_segments(cmd: str) -> List[str]:
                     segments.append(seg)
                 buf = []
                 i += 2
+                continue
+            if buf and buf[-1] == ">":
+                buf.append(ch)
+                i += 1
                 continue
             if "".join(buf).strip():
                 segments.append("".join(buf).strip())
@@ -631,9 +1296,9 @@ class GemmaToolRegistry:
         "create_gif": "generate_video",
         "create_video": "generate_video",
         "make_gif": "generate_video",
-        "circuit_sandbox": "exact_circuit_sandbox",
-        "mcsp_sandbox": "exact_circuit_sandbox",
-        "python_circuit_sandbox": "exact_circuit_sandbox",
+        "circuit_sandbox": "mcsp_circuit_sandbox",
+        "mcsp_sandbox": "mcsp_circuit_sandbox",
+        "python_circuit_sandbox": "mcsp_circuit_sandbox",
     }
 
     DEFAULT_TOOLS = [
@@ -649,12 +1314,14 @@ class GemmaToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "read_file",
-                    "description": "Reads up to 400 lines of a local text file (capped to fit tool output budget). When calling this tool, read only n lines via optional max_lines (1-400, default 400) or use read_file_range(path, start, end).",
+                    "description": "Reads up to 400 lines of a local text file (capped to fit tool output budget). Supports optional start_line/end_line or max_lines (1-400, default 400), or use read_file_range(path, start, end).",
                     "parameters": {
                         "type": "object",
                         "properties": {
                             "path": {"type": "string", "description": "Absolute or workspace-relative path to the file. Always pass the exact full path; never abbreviate with '...'."},
-                            "max_lines": {"type": "integer", "description": "Optional max lines to read (1-400, default 400; further capped to fit context budget)."}
+                            "max_lines": {"type": "integer", "description": "Optional max lines to read (1-400, default 400; further capped to fit context budget)."},
+                            "start_line": {"type": "integer", "description": "Optional 1-based inclusive start line (delegates to range read)."},
+                            "end_line": {"type": "integer", "description": "Optional 1-based inclusive end line (delegates to range read)."}
                         },
                         "required": ["path"]
                     }
@@ -983,7 +1650,7 @@ class GemmaToolRegistry:
             {
                 "type": "function",
                 "function": {
-                    "name": "exact_circuit_sandbox",
+                    "name": "mcsp_circuit_sandbox",
                     "description": "Computes exact small-n (1 <= n <= 5) Boolean circuit & truth-table invariants in milliseconds (strictly a counterexample filter, never an asymptotic proof engine; transition to lean4_verify within 2 turns): exact minimum circuit size (MCSP gate count + witness), GF(2) algebraic degree/ANF, sensitivity, Walsh-Hadamard spectrum, and exact communication matrix monochromatic rectangle bounds, with optional XOR mask comparison (requires Tier 2+). Sandbox variables are 0-indexed (x0..x{n-1}). Use ONLY bitwise operators &, |, ^, ~. Never use *, +, or placeholder text.",
                     "parameters": {
                         "type": "object",
@@ -1049,6 +1716,8 @@ class GemmaToolRegistry:
         self.registry = ModularRegistry(name="ToolRegistry")
         self.courier = Level2CourierAgent(app=chatbot_app)
         self._last_listed_dirs: List[str] = []
+        self._allow_inline_python_session: bool = False
+        self._session_approved_cmd_categories: Set[str] = set()
         if chatbot_app is not None:
             try:
                 setattr(chatbot_app, "tool_registry", self)
@@ -1320,8 +1989,8 @@ class GemmaToolRegistry:
                 return f"[SUBAGENT LVL {subagent_lvl} DISPATCH]\n{res.get('output', '')}"
             return f"[SUBAGENT LVL {subagent_lvl} DISPATCH]: Task '{task_desc}' received and queued for handoff."
 
-        @self.registry.register("exact_circuit_sandbox")
-        def handle_exact_circuit_sandbox(args: Any) -> str:
+        @self.registry.register("mcsp_circuit_sandbox")
+        def handle_mcsp_circuit_sandbox(args: Any) -> str:
             if not isinstance(args, dict):
                 args = {"expr": args}
             raw_expr = args.get("expr", Ellipsis if not args else "")
@@ -1335,7 +2004,7 @@ class GemmaToolRegistry:
                 return guard_err
             expr = str(raw_expr or "").strip()
             if not expr:
-                return "Notice: 'expr' is required for exact_circuit_sandbox."
+                return "Notice: 'expr' is required for mcsp_circuit_sandbox."
             if len(expr) > 512:
                 return "ERROR: 'expr' exceeds maximum allowed length (512 characters)."
             from System.autonomy_core import (
@@ -1689,26 +2358,99 @@ class GemmaToolRegistry:
 
         _file_access_prompt_lock = threading.RLock()
 
+        def _get_sec_level(cfg_d: Dict[str, Any]) -> int:
+            try:
+                return int(cfg_d.get("max_subagent_access_tier", 2) or 2)
+            except (TypeError, ValueError):
+                return 2
+
+        def _is_l5_unrestricted(cfg_d: Dict[str, Any]) -> bool:
+            return bool(cfg_d.get("operation_security_unrestriction", False)) or _get_sec_level(cfg_d) >= 5
+
+        def _file_matches_rule(pat: str, norm_disp: str, norm_real: str, base_name: str) -> bool:
+            p = pat.strip().lower()
+            if not p:
+                return False
+            p_slash = p.replace("\\", "/")
+            d_slash = norm_disp.replace("\\", "/")
+            r_slash = norm_real.replace("\\", "/")
+            if p_slash in (d_slash, r_slash, base_name):
+                return True
+            if "/" in p_slash:
+                return p_slash in d_slash or p_slash in r_slash
+            if "*" in p_slash or "?" in p_slash:
+                import fnmatch
+                return fnmatch.fnmatch(base_name, p_slash) or fnmatch.fnmatch(d_slash, p_slash) or fnmatch.fnmatch(r_slash, p_slash)
+            return False
+
         def _check_file_access(target_p: str, intent: str, display_path: str) -> Optional[str]:
+            cfg = getattr(self.app, "config", None) if self.app else None
+            if not isinstance(cfg, dict):
+                cfg = {}
+            sec_level = _get_sec_level(cfg)
+            # LES009 Level 5: Unrestricted Autonomy — bypass all path guards, lists, and popups.
+            if _is_l5_unrestricted(cfg):
+                print(f"[LEVEL 5][UNRESTRICTED] Auto-allowed file '{intent}': {display_path}")
+                return None
             if not _is_sandboxed_path(target_p, intent=intent):
                 return f"[SECURITY RESTRICTION] Access to protected file or OS system path is blocked: '{display_path}'."
-            cfg = getattr(self.app, "config", None) if self.app else None
-            if not isinstance(cfg, dict) or not bool(cfg.get("confirm_external_file_ops", False)):
+            norm_disp = str(display_path or "").strip().lower()
+            norm_real = os.path.realpath(target_p).lower()
+            base_name = os.path.basename(norm_real)
+            denylist = [str(x).strip() for x in (cfg.get("tool_command_denylist") or []) if str(x).strip()]
+            allowlist = [str(x).strip() for x in (cfg.get("tool_command_allowlist") or []) if str(x).strip()]
+            if any(_file_matches_rule(pat, norm_disp, norm_real, base_name) for pat in denylist):
+                return f"[DENYLIST] File access ({intent}) matched denylist for '{display_path}'."
+            if any(_file_matches_rule(pat, norm_disp, norm_real, base_name) for pat in allowlist):
                 return None
-            if _is_in_trusted_roots(target_p):
+            if sec_level >= 4 and intent in ("read", "list"):
+                return None
+            if not bool(cfg.get("confirm_external_file_ops", False)) and sec_level >= 2:
+                return None
+            if _is_in_trusted_roots(target_p) and sec_level >= 2:
                 return None
             confirm_fn = getattr(self.app, "_confirm_file_access", None) if self.app else None
             if not callable(confirm_fn):
                 return f"[USER DENIED] External file access ({intent}) requires approval for '{display_path}'."
             with _file_access_prompt_lock:
-                if _is_in_trusted_roots(target_p):
+                if _is_in_trusted_roots(target_p) and sec_level >= 2:
                     return None
                 decision = confirm_fn(intent, os.path.realpath(target_p))
                 if decision == "allow_folder":
                     _add_allowed_root(target_p)
                     return None
+                if decision == "allow_and_allowlist":
+                    _add_allowed_root(target_p)
+                    al = list(cfg.get("tool_command_allowlist") or [])
+                    if display_path not in al:
+                        al.append(display_path)
+                        cfg["tool_command_allowlist"] = al
+                        save_fn = getattr(self.app, "save_config", None)
+                        if callable(save_fn):
+                            try:
+                                save_fn()
+                            except Exception:
+                                pass
+                    return None
+                if decision == "deny_and_denylist":
+                    dl = list(cfg.get("tool_command_denylist") or [])
+                    if display_path not in dl:
+                        dl.append(display_path)
+                        cfg["tool_command_denylist"] = dl
+                        save_fn = getattr(self.app, "save_config", None)
+                        if callable(save_fn):
+                            try:
+                                save_fn()
+                            except Exception:
+                                pass
+                    return f"[DENYLIST] File access ({intent}) denied and added to denylist: '{display_path}'."
                 if decision == "allow_once" or decision is True:
                     return None
+                if decision in ("approval_timeout", "timeout"):
+                    return (
+                        f"[APPROVAL TIMEOUT] File access approval dialog went unanswered for '{display_path}' "
+                        "(NOT user-declined). Retry or switch to Level 4/5."
+                    )
                 return f"[USER DENIED] File access ({intent}) denied by user for '{display_path}'."
 
         self._get_extra_allowed_roots = _get_extra_allowed_roots
@@ -1725,6 +2467,12 @@ class GemmaToolRegistry:
                 return root
             if p_norm.startswith("/cwd/"):
                 return os.path.join(root, p_norm[5:])
+            if os.name == "nt":
+                m_drv = re.match(r'^/([A-Za-z])(?:/(.*))?$', p_norm)
+                if m_drv and os.path.exists(f"{m_drv.group(1).upper()}:\\"):
+                    return os.path.join(f"{m_drv.group(1).upper()}:\\", m_drv.group(2) or "")
+            if p.startswith("~"):
+                return os.path.expanduser(p)
             if not os.path.isabs(p):
                 return os.path.join(root, p)
             return p
@@ -1765,13 +2513,21 @@ class GemmaToolRegistry:
             path = args.get("path")
             if not path:
                 return "Notice: No file path provided."
-            if args.get("start") is not None or args.get("start_line") is not None or args.get("end") is not None:
-                rng_args = {
-                    "path": path,
-                    "start": args.get("start", args.get("start_line", 1)),
-                    "end": args.get("end", args.get("end_line")),
-                }
-                return handle_read_file_range(rng_args)
+            if any(args.get(k) is not None for k in ("start", "start_line", "end", "end_line")):
+                start_v = args.get("start") if args.get("start") is not None else args.get("start_line")
+                end_v = args.get("end") if args.get("end") is not None else args.get("end_line")
+                if start_v is None:
+                    start_v = 1
+                if end_v is None:
+                    try:
+                        ml = max(1, min(400, int(args.get("max_lines") or 400)))
+                    except (TypeError, ValueError):
+                        ml = 400
+                    try:
+                        end_v = int(start_v) + ml - 1
+                    except (TypeError, ValueError):
+                        end_v = None
+                return handle_read_file_range({"path": path, "start": start_v, "end": end_v})
 
             target_path, resolve_err = _resolve_file_path(path)
             if resolve_err:
@@ -2195,14 +2951,14 @@ class GemmaToolRegistry:
             except Exception as e:
                 return f"Notice: SerenityDev request '{action}' failed ({e})."
 
-        def _evaluate_shell_security(cmd_text: str, base_cwd: str, offline_on: bool) -> Optional[str]:
-            """Intent-aware shell guard: permits benign read/search/formatting and scoped workspace cleanup
-            while strictly blocking secret reads/exfil, destructive OS/disk/registry ops, out-of-sandbox cd, and external net offline."""
-            if not _is_sandboxed_path(base_cwd, intent="cwd"):
+        def _evaluate_shell_security(cmd_text: str, base_cwd: str, offline_on: bool, unrestricted: bool = False) -> Optional[str]:
+            """Tier 3 hard flat-reject floor: strictly blocks credential/key exfiltration, OS/disk/drive-root disasters,
+            OS system-dir escapes, and external network egress in Offline Mode. All other flagged patterns route to Tier 2 popup."""
+            if not unrestricted and not _is_sandboxed_path(base_cwd, intent="cwd"):
                 return f"[SECURITY RESTRICTION] Terminal cwd blocked outside permitted roots: '{base_cwd}'."
 
             code_search_pat = re.compile(
-                r'(?i)^\s*(?:git\s+(?:grep|ls-files|status|diff|log)\b|rg\b|Select-String\b|findstr\b|Get-NetFirewallRule\b|powershell\b[^\n]*\bGet-NetFirewallRule\b)'
+                r'(?i)^\s*(?:git\s+(?:grep|ls-files|status|diff|log|show|blame|branch|rev-parse)\b|rg\b|grep\b|Select-String\b|findstr\b|Get-NetFirewallRule\b|powershell\b[^\n]*\bGet-NetFirewallRule\b)'
             )
             secret_file_pat = re.compile(
                 r'(?i)(?:^|[\s"\'/\\=<])(?:\.env(?!\.(?:example|sample|template)\b)(?:\.[A-Za-z0-9_]+)?|'
@@ -2243,50 +2999,68 @@ class GemmaToolRegistry:
                 if not seg_s:
                     continue
 
-                # 1. Secret file / env dump intent
+                if unrestricted:
+                    # Operation Security Unrestriction: Tier 5 catastrophic floor only.
+                    # Destructive OS/disk/drive-root wipes remain blocked; everything else permitted.
+                    if destructive_os_pat.search(seg_s):
+                        return "[SECURITY RESTRICTION] Catastrophic OS/disk command blocked (Operation Security Unrestriction floor)."
+                    if ps_del_verb_pat.search(seg_s) and ps_recurse_pat.search(seg_s) and ps_danger_target_pat.search(seg_s):
+                        return "[SECURITY RESTRICTION] Catastrophic recursive delete of root/system target blocked (Operation Security Unrestriction floor)."
+                    continue
+
                 if secret_env_pat.search(seg_s) and not code_search_pat.search(seg_s):
                     return "[SECURITY RESTRICTION] Terminal commands referencing protected credentials or secret env vars are blocked."
                 if secret_file_pat.search(seg_s):
-                    # Allow pure git/code-search unless targeting an actual secret file directly as an argument or redirection
                     if not code_search_pat.search(seg_s) or file_access_verb_pat.search(seg_s) or "<" in seg_s or ">" in seg_s:
                         return "[SECURITY RESTRICTION] Terminal commands referencing protected credentials, keys, or vault files are blocked."
 
-                # 2. Offline network intent (allow loopback, certutil -hashfile, and code search)
+                for redir_op, redir_tgt in _extract_file_redirections(seg_s):
+                    if redir_tgt.startswith("$"):
+                        continue
+                    redir_intent = "read" if redir_op.startswith("<") else "write"
+                    cand_r = _normalize_shell_path(redir_tgt, running_cwd, base_cwd)
+                    if not _is_sandboxed_path(cand_r, intent=redir_intent):
+                        return f"[SECURITY RESTRICTION] Redirection target blocked in protected system or secret path: '{redir_tgt}'."
+
                 if offline_on and net_cli_pat.search(seg_s) and not code_search_pat.search(seg_s):
                     is_certutil_hash = bool(re.search(r'(?i)\bcertutil\b[^\n]*\s-hashfile\b', seg_s))
                     if not is_certutil_hash and not loopback_url_pat.search(seg_s):
                         return "[OFFLINE MODE] External network utility commands are blocked while Offline Mode is enabled."
 
-                # 3. cd / Set-Location sandbox check
                 cd_dest = extract_cd_target(seg_s)
                 if cd_dest is not None:
-                    if not cd_dest:
+                    if not cd_dest or cd_dest.lower() == "$psscriptroot" or cd_dest.startswith("$"):
                         continue
-                    if cd_dest.lower() == "$psscriptroot":
-                        continue
-                    if cd_dest.startswith("$"):
-                        return f"[SECURITY RESTRICTION] Terminal cd blocked for dynamic variable target: '{cd_dest}'."
-                    expanded_dest = os.path.expanduser(cd_dest) if cd_dest.startswith("~") else cd_dest
-                    cand_dir = os.path.abspath(os.path.join(running_cwd, expanded_dest))
+                    cand_dir = _normalize_shell_path(cd_dest, running_cwd, base_cwd)
                     if not _is_sandboxed_path(cand_dir, intent="cwd"):
                         return f"[SECURITY RESTRICTION] Terminal cd blocked outside permitted roots: '{cd_dest}'."
                     running_cwd = cand_dir
 
-                # 4. Destructive OS/disk/registry or unscoped recursive delete intent
                 if destructive_os_pat.search(seg_s):
                     return "[SECURITY RESTRICTION] Destructive OS/disk command blocked by safety policy."
                 if ps_del_verb_pat.search(seg_s) and ps_recurse_pat.search(seg_s):
                     if ps_danger_target_pat.search(seg_s):
                         return "[SECURITY RESTRICTION] Destructive recursive delete target blocked by safety policy."
-                    # Check explicit path tokens to ensure target stays inside sandboxed write scope
                     tokens = [t.strip("\"'") for t in seg_s.split()[1:] if not t.startswith(("-", "/"))]
                     if not tokens:
                         return "[SECURITY RESTRICTION] Unscoped recursive delete blocked by safety policy."
                     for tok in tokens:
-                        cand_del = os.path.abspath(os.path.join(running_cwd, tok))
+                        if tok.startswith("$"):
+                            continue
+                        cand_del = _normalize_shell_path(tok, running_cwd, base_cwd)
                         if not _is_sandboxed_path(cand_del, intent="write"):
                             return f"[SECURITY RESTRICTION] Recursive delete outside permitted workspace blocked: '{tok}'."
             return None
+
+        def _invoke_confirm_terminal(confirm_fn, cmd_s: str, cwd_s: str, reason_s: str, cat_s: str):
+            try:
+                sig = inspect.signature(confirm_fn)
+                names = set(sig.parameters.keys())
+                if "reason" in names and "category" in names:
+                    return confirm_fn(cmd_s, cwd_s, reason=reason_s, category=cat_s)
+            except (TypeError, ValueError):
+                pass
+            return confirm_fn(cmd_s, cwd_s)
 
         @self.registry.register("run_terminal_command")
         def handle_run_terminal_command(args: Dict[str, Any]) -> str:
@@ -2299,37 +3073,211 @@ class GemmaToolRegistry:
             cfg = getattr(self.app, "config", {}) if self.app else {}
             if not isinstance(cfg, dict):
                 cfg = {}
+            sec_level = _get_sec_level(cfg)
+            # LES009 - Level 5: Unrestricted Autonomy. Bypass all popups, allowlists, and guards.
+            _l5_unrestricted = _is_l5_unrestricted(cfg)
+            if _l5_unrestricted:
+                print(f"[LEVEL 5][UNRESTRICTED] Auto-executing terminal command in '{target_cwd}': {cmd}")
+            _segs = [s.strip() for s in split_shell_segments(cmd) if s.strip()]
+            _seg_verbs = [(s.split()[0].lower() if s.split() else "") for s in _segs]
+            verb = _seg_verbs[0] if _seg_verbs else ""
+            cmd_low = cmd.strip().lower()
+            _al_raw = list(cfg.get("tool_command_allowlist") or []) + list(cfg.get("true_autonomy_command_allowlist") or [])
+            _allowlist = {str(x).strip().lower() for x in _al_raw if str(x).strip()}
+            _denylist = {str(x).strip().lower() for x in (cfg.get("tool_command_denylist") or []) if str(x).strip()}
             from System.network_guard import is_offline_mode
             offline_on = is_offline_mode() or bool(cfg.get("offline_mode", False))
-            sec_err = _evaluate_shell_security(cmd, target_cwd, offline_on)
-            if sec_err:
-                return sec_err
 
-            true_auto_active = (
-                bool(cfg.get("true_autonomy_enabled", False))
-                and is_offline_mode()
-                and bool(cfg.get("offline_mode", False))
+            # TIER 3 — Hard flat-reject floor (OS/disk disasters, secrets/keys, offline egress)
+            sec_err: Optional[str] = None if _l5_unrestricted else _evaluate_shell_security(cmd, target_cwd, offline_on)
+            # LES009: high-risk commands block at Levels 0-3; Level 4 prompts instead of flat-rejecting.
+            if sec_err and sec_level < 4:
+                return sec_err
+            # LES009 precedence: user denylist blocks before allowlist / auto-approve (Level 5 bypasses both).
+            if (not _l5_unrestricted) and sec_err is None and (cmd_low in _denylist or any(v in _denylist for v in _seg_verbs if v)):
+                blocked_v = next((v for v in _seg_verbs if v in _denylist), verb)
+                return f"[DENYLIST] Command '{blocked_v}' is blocked by user denylist."
+
+            # TIER 1 — Universal auto-allow (never bypasses high-risk sec_err at Level 4)
+            trusted_fn = _is_in_trusted_roots if bool(cfg.get("confirm_external_file_ops", False)) else None
+            auto_tier1 = False if sec_err else is_auto_allowed_terminal_command(
+                cmd,
+                is_sandboxed_fn=_is_sandboxed_path,
+                base_cwd=target_cwd,
+                is_trusted_fn=trusted_fn,
             )
-            if true_auto_active:
-                allow_err = evaluate_true_autonomy_allowlist(
-                    cmd,
-                    cfg.get("true_autonomy_command_allowlist"),
-                    is_sandboxed_fn=_is_sandboxed_path,
-                    base_cwd=target_cwd,
-                )
-                if allow_err:
-                    return allow_err
-                print(f"[TRUE AUTONOMY][OFFLINE] Auto-approved terminal command in '{target_cwd}': {cmd}")
-            else:
-                confirm_fn = getattr(self.app, "_confirm_terminal_command", None) if self.app else None
-                if not (callable(confirm_fn) and confirm_fn(cmd, target_cwd) is True):
-                    return (
-                        f"[USER DENIED] User declined executing terminal command '{cmd}'. "
-                        "Do not retry this command without asking the user; answer using permitted tools or knowledge."
+
+            # LES009: user allowlist auto-approves non-high-risk commands; Level 4 auto-approves all non-high-risk.
+            _allowlist_ok = bool(_seg_verbs) and (cmd_low in _allowlist or all(v in _allowlist for v in _seg_verbs))
+            _l4_auto = (
+                (not _l5_unrestricted)
+                and sec_err is None
+                and (_allowlist_ok or sec_level >= 4)
+            )
+            if _l4_auto and not auto_tier1:
+                print(f"[LEVEL {sec_level}][AUTO] Auto-approved terminal command in '{target_cwd}': {cmd}")
+
+            if not auto_tier1 and not _l4_auto and not _l5_unrestricted:
+                is_inline_py = has_inline_python_command(cmd)
+                inline_py_allowed = bool(cfg.get("allow_inline_python", False)) or bool(self._allow_inline_python_session)
+
+                def _request_inline_python_approval() -> Optional[str]:
+                    confirm_inline_fn = getattr(self.app, "_confirm_inline_python", None) if self.app else None
+                    decision = "deny"
+                    if callable(confirm_inline_fn):
+                        try:
+                            decision = str(confirm_inline_fn(cmd, target_cwd) or "deny").strip().lower()
+                        except Exception:
+                            decision = "deny"
+                    if decision in ("approval_timeout", "timeout"):
+                        print(f"[APPROVAL TIMEOUT] Inline Python '{cmd[:60]}' not approved — dialog unanswered (NOT a user denial).")
+                        return (
+                            f"[APPROVAL TIMEOUT] Inline Python command '{cmd[:60]}' was not approved. "
+                            "The approval dialog went unanswered for 120s. This is NOT a user denial — retry, or switch to Level 4/5."
+                        )
+                    if decision == "allow_session":
+                        self._allow_inline_python_session = True
+                        return None
+                    if decision == "allow_once":
+                        return None
+                    return json.dumps(
+                        {
+                            "status": "denied",
+                            "non_fatal": True,
+                            "error": INLINE_PYTHON_DENIED_MESSAGE,
+                        },
+                        ensure_ascii=False,
                     )
 
+                true_auto_active = (
+                    (sec_err is None)
+                    and bool(cfg.get("true_autonomy_enabled", False))
+                    and is_offline_mode()
+                    and bool(cfg.get("offline_mode", False))
+                )
+                allow_err: Optional[str] = None
+                if true_auto_active:
+                    ta_path_fn = (
+                        (lambda p, intent="read": _is_sandboxed_path(p, intent=intent) and trusted_fn(p))
+                        if callable(trusted_fn)
+                        else _is_sandboxed_path
+                    )
+                    allow_err = evaluate_true_autonomy_allowlist(
+                        cmd,
+                        cfg.get("true_autonomy_command_allowlist"),
+                        is_sandboxed_fn=ta_path_fn,
+                        base_cwd=target_cwd,
+                        allow_inline_python=is_inline_py,
+                    )
+
+                if true_auto_active and allow_err is None:
+                    if is_inline_py and not inline_py_allowed:
+                        inline_err = _request_inline_python_approval()
+                        if inline_err:
+                            return inline_err
+                    print(f"[TRUE AUTONOMY][OFFLINE] Auto-approved terminal command in '{target_cwd}': {cmd}")
+                else:
+                    # TIER 2 — Interactive popup (also handles Level 4 high-risk confirmation)
+                    if sec_err is not None:
+                        categories = ("high_risk",)
+                        flag_reason = f"HIGH-RISK (Level 4 confirmation required): {sec_err}"
+                        hint = "This command triggered a high-risk safety check. Confirm only if intended, or adjust the command."
+                        pending_cats = ["high_risk"]
+                    else:
+                        categories, flag_reason, hint = classify_terminal_approval(
+                            cmd,
+                            allow_err or "",
+                            base_cwd=target_cwd,
+                            is_sandboxed_fn=_is_sandboxed_path,
+                            is_trusted_fn=trusted_fn,
+                        )
+                        pending_cats = [
+                            c for c in categories
+                            if not (c == "inline_python" and inline_py_allowed)
+                            and c not in self._session_approved_cmd_categories
+                        ]
+                    if sec_err is None and categories == ("inline_python",):
+                        if not inline_py_allowed:
+                            inline_err = _request_inline_python_approval()
+                            if inline_err:
+                                return inline_err
+                    elif pending_cats:
+                        confirm_fn = getattr(self.app, "_confirm_terminal_command", None) if self.app else None
+                        if not callable(confirm_fn):
+                            if sec_err is not None:
+                                return sec_err
+                            if true_auto_active and allow_err:
+                                return allow_err
+                            return (
+                                f"[USER DENIED] Terminal command '{cmd}' requires interactive approval (non-fatal; no UI available). "
+                                f"Do not abort — {hint}"
+                            )
+                        decision = _invoke_confirm_terminal(
+                            confirm_fn,
+                            cmd,
+                            target_cwd,
+                            reason_s=flag_reason,
+                            cat_s=", ".join(pending_cats),
+                        )
+                        if decision in ("approval_timeout", "timeout"):
+                            print(f"[APPROVAL TIMEOUT] Command '{cmd[:60]}' not approved — dialog unanswered (NOT a user denial).")
+                            return (
+                                f"[APPROVAL TIMEOUT] Command '{cmd[:60]}' was not approved. The approval dialog went unanswered for 120s. "
+                                "This is NOT a user denial — retry, or ask the user to approve the prompt."
+                            )
+                        elif decision == "allow_and_allowlist":
+                            al = list(cfg.get("tool_command_allowlist") or [])
+                            if verb and verb not in al:
+                                al.append(verb)
+                                cfg["tool_command_allowlist"] = al
+                                save_fn = getattr(self.app, "save_config", None)
+                                if callable(save_fn):
+                                    try:
+                                        save_fn()
+                                    except Exception:
+                                        pass
+                        elif decision == "deny_and_denylist":
+                            dl = list(cfg.get("tool_command_denylist") or [])
+                            if verb and verb not in dl:
+                                dl.append(verb)
+                                cfg["tool_command_denylist"] = dl
+                                save_fn = getattr(self.app, "save_config", None)
+                                if callable(save_fn):
+                                    try:
+                                        save_fn()
+                                    except Exception:
+                                        pass
+                            return f"[DENYLIST] Command '{verb}' denied and added to denylist."
+                        elif decision == "allow_session":
+                            if sec_err is None:
+                                for c in pending_cats:
+                                    if c == "inline_python":
+                                        self._allow_inline_python_session = True
+                                    else:
+                                        self._session_approved_cmd_categories.add(c)
+                        elif decision == "allow_once" or decision is True:
+                            pass
+                        else:
+                            if sec_err is not None:
+                                return f"[USER DENIED] User declined high-risk terminal command '{cmd}' ({sec_err})."
+                            if true_auto_active and allow_err and getattr(self.app, "root", object()) is None:
+                                return allow_err
+                            return (
+                                f"[USER DENIED] User declined executing terminal command '{cmd}' (non-fatal). "
+                                f"Do not abort — {hint}"
+                            )
+
+            def _append_ps_hint(raw_out: str) -> str:
+                if not raw_out:
+                    return raw_out
+                if "is not recognized as the name of a cmdlet" in raw_out:
+                    return raw_out + "\n[HINT: Command not found on Windows PATH. Use grep / Select-String, Get-ChildItem, Select-Object, or read_file/list_directory instead.]"
+                if "The '<' operator is reserved for future use" in raw_out:
+                    return raw_out + "\n[HINT: PowerShell does not support bash '<<' heredocs; use write_file/patch_file or PowerShell here-strings (@' ... '@ | Set-Content path).]"
+                return raw_out
+
             if self.app and hasattr(self.app, "run_terminal_drawer_command"):
-                return str(self.app.run_terminal_drawer_command(cmd, cwd=target_cwd))
+                return _append_ps_hint(str(self.app.run_terminal_drawer_command(cmd, cwd=target_cwd)))
             try:
                 _cancel_ev = getattr(self.app, "tool_cancel_event", None) if self.app else None
                 _proc_reg = (
@@ -2338,7 +3286,7 @@ class GemmaToolRegistry:
                 ) if self.app else None
                 proc = run_shell_command(cmd, cwd=target_cwd, timeout=30, cancel_event=_cancel_ev, proc_registry=_proc_reg)
                 out = (proc.stdout or "") + (f"\n[STDERR]\n{proc.stderr}" if proc.stderr else "")
-                return out.strip() or f"(Command exited with code {proc.returncode})"
+                return _append_ps_hint(out.strip() or f"(Command exited with code {proc.returncode})")
             except Exception as e:
                 return f"Notice: Terminal command failed: {e}"
 
@@ -3509,10 +4457,16 @@ class GemmaToolRegistry:
         observations to config['tool_output_token_cap'] via budget_limits.
         """
         print(f"[TOOL] Executing: {call_name} with args: {args}")
-        if allowed_tools is not None and call_name not in allowed_tools:
-            return f"[SECURITY RESTRICTION] Tool '{call_name}' is not permitted for the active persona level."
         cfg = getattr(self.app, "config", None) if self.app is not None else {}
         cfg_dict = cfg if isinstance(cfg, dict) else {}
+        _l5_unres = bool(cfg_dict.get("operation_security_unrestriction", False))
+        if not _l5_unres:
+            try:
+                _l5_unres = int(cfg_dict.get("max_subagent_access_tier", 2) or 2) >= 5
+            except (TypeError, ValueError):
+                _l5_unres = False
+        if allowed_tools is not None and call_name not in allowed_tools and not _l5_unres:
+            return f"[SECURITY RESTRICTION] Tool '{call_name}' is not permitted for the active persona level."
         try:
             from System.budget_limits import tool_is_disabled, enforce_tool_cap, apply_tool_output_guard
         except Exception:
@@ -3582,7 +4536,7 @@ class GemmaToolRegistry:
                 "list_directory",
                 "organize_files",
                 "run_terminal_command",
-                "exact_circuit_sandbox",
+                "mcsp_circuit_sandbox",
             }
             if re.search(r'(?i)\b(?:peer|mail|inbox|outbox|quarantine|friend|invite|share chat|p2p)\b', uq):
                 allowed_names.update({
@@ -3598,7 +4552,7 @@ class GemmaToolRegistry:
             if re.search(r'(?i)\b(?:cpu|gpu|vram|ram|utilization|system stats|hardware|temp)\b', uq):
                 allowed_names.add("get_system_stats")
             if re.search(r'(?i)\b(?:lean4?|theorem|proof|barrier|arxiv|eccc|complexity|mcsp|circuit|truth.?table)\b', uq):
-                allowed_names.update({"research_knowledge_search", "lean4_verify", "exact_circuit_sandbox"})
+                allowed_names.update({"research_knowledge_search", "lean4_verify", "mcsp_circuit_sandbox"})
                 if not is_offline:
                     allowed_names.add("arxiv_eccc_fetch")
         else:
@@ -3615,7 +4569,7 @@ class GemmaToolRegistry:
                 "organize_files",
                 "control_serenitydev",
                 "run_terminal_command",
-                "exact_circuit_sandbox",
+                "mcsp_circuit_sandbox",
                 "send_peer_message",
                 "send_peer_mail",
                 "check_serenity_mailbox",

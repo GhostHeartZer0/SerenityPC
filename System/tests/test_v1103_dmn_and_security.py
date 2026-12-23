@@ -509,5 +509,207 @@ class TestV1103SecurityHardening(unittest.TestCase):
         self.assertTrue(any("read_file_range" in str(m) for m in seen_prompts[0]))
 
 
+    def test_inline_python_three_way_approval_and_config_gate(self):
+        from System.tool_registry import INLINE_PYTHON_DENIED_MESSAGE, has_inline_python_command
+
+        for cmd in ('python -c "print(1)"', 'python3 -c "print(1)"', 'py -c "print(1)"'):
+            self.assertTrue(has_inline_python_command(cmd))
+        self.assertFalse(has_inline_python_command("python -m pytest -q"))
+
+        def _make_reg(cfg, confirm_fn=None):
+            app = MagicMock()
+            app.script_dir = REPO_ROOT
+            app.config = dict(cfg)
+            app.vault_manager = None
+            app._confirm_inline_python = confirm_fn
+            app._confirm_terminal_command = MagicMock(return_value=False)
+            app.run_terminal_drawer_command = MagicMock(side_effect=lambda c, cwd=None: f"RAN:{c}")
+            return app, GemmaToolRegistry(app)
+
+        # 1. Headless / no callback + allow_inline_python=False -> structured non-fatal error
+        _, reg = _make_reg({"offline_mode": True, "true_autonomy_enabled": True}, confirm_fn=None)
+        res = reg.execute("run_terminal_command", {"command": 'python -c "print(1)"'})
+        payload = json.loads(res)
+        self.assertEqual(payload["status"], "denied")
+        self.assertTrue(payload["non_fatal"])
+        self.assertEqual(payload["error"], INLINE_PYTHON_DENIED_MESSAGE)
+        self.assertFalse(res.startswith("[SECURITY RESTRICTION]"))
+        self.assertFalse(res.startswith("[USER DENIED]"))
+
+        # 2. Deny callback -> structured non-fatal error
+        cb_deny = MagicMock(return_value="deny")
+        _, reg = _make_reg({"offline_mode": False}, confirm_fn=cb_deny)
+        res_d = reg.execute("run_terminal_command", {"command": 'py -c "print(1)"'})
+        self.assertEqual(json.loads(res_d)["error"], INLINE_PYTHON_DENIED_MESSAGE)
+        self.assertEqual(cb_deny.call_count, 1)
+
+        # 3. Allow once -> runs once, prompts again next call
+        cb_once = MagicMock(side_effect=["allow_once", "deny"])
+        app_once, reg_once = _make_reg({"offline_mode": False}, confirm_fn=cb_once)
+        self.assertEqual(reg_once.execute("run_terminal_command", {"command": 'python3 -c "print(1)"'}), 'RAN:python3 -c "print(1)"')
+        self.assertEqual(json.loads(reg_once.execute("run_terminal_command", {"command": 'python3 -c "print(2)"'}))["status"], "denied")
+        self.assertEqual(cb_once.call_count, 2)
+        self.assertFalse(app_once.config.get("allow_inline_python", False))
+
+        # 4. Allow for this session -> caches in memory only, no second prompt
+        cb_sess = MagicMock(return_value="allow_session")
+        app_sess, reg_sess = _make_reg({"offline_mode": True, "true_autonomy_enabled": True}, confirm_fn=cb_sess)
+        self.assertEqual(reg_sess.execute("run_terminal_command", {"command": 'python -c "print(1)"'}), 'RAN:python -c "print(1)"')
+        self.assertEqual(reg_sess.execute("run_terminal_command", {"command": 'py -c "print(2)"'}), 'RAN:py -c "print(2)"')
+        self.assertEqual(cb_sess.call_count, 1)
+        self.assertFalse(app_sess.config.get("allow_inline_python", False))
+
+        # 5. Config flag allow_inline_python=True -> runs without prompting
+        cb_unused = MagicMock(return_value="deny")
+        _, reg_cfg = _make_reg({"offline_mode": False, "allow_inline_python": True}, confirm_fn=cb_unused)
+        self.assertEqual(reg_cfg.execute("run_terminal_command", {"command": 'python -c "print(1)"'}), 'RAN:python -c "print(1)"')
+        self.assertEqual(cb_unused.call_count, 0)
+
+        # 6. Existing safety/key/sandbox checks remain strictly enforced even when allow_inline_python=True
+        from unittest.mock import patch
+        with patch("System.network_guard.is_offline_mode", return_value=True):
+            app_sec, reg_sec = _make_reg({"offline_mode": True, "true_autonomy_enabled": True, "allow_inline_python": True}, confirm_fn=cb_unused)
+            self.assertIn("[SECURITY RESTRICTION]", reg_sec.execute("run_terminal_command", {"command": 'python -c "open(\'.env\').read()"'}))
+            self.assertIn("[SECURITY RESTRICTION]", reg_sec.execute("run_terminal_command", {"command": 'python -c "print(1)" > C:\\Windows\\evil.txt'}))
+            res_pop_deny = reg_sec.execute("run_terminal_command", {"command": 'python -c "print(1)"; rundll32 evil.dll'})
+            self.assertIn("[USER DENIED]", res_pop_deny)
+            self.assertEqual(app_sec._confirm_terminal_command.call_count, 1)
+            self.assertEqual(app_sec.run_terminal_drawer_command.call_count, 0)
+            app_sec._confirm_terminal_command = None
+            res_headless = reg_sec.execute("run_terminal_command", {"command": 'python -c "print(1)"; rundll32 evil.dll'})
+            self.assertIn("[SECURITY RESTRICTION]", res_headless)
+            self.assertEqual(app_sec.run_terminal_drawer_command.call_count, 0)
+
+    def test_three_tier_popup_first_terminal_guard(self):
+        from unittest.mock import patch
+        from System.tool_registry import (
+            classify_terminal_approval,
+            is_auto_allowed_terminal_command,
+            run_shell_command,
+            split_shell_segments,
+        )
+
+        self.assertEqual(split_shell_segments("pytest -q 2>&1"), ["pytest -q 2>&1"])
+        self.assertEqual(
+            split_shell_segments("python -m pytest -q 2>&1 | Select-Object -First 20"),
+            ["python -m pytest -q 2>&1", "Select-Object -First 20"],
+        )
+
+        def _make_reg(cfg, confirm_fn=None, inline_fn=None):
+            app = MagicMock()
+            app.script_dir = REPO_ROOT
+            app.config = dict(cfg)
+            app.vault_manager = None
+            app._confirm_terminal_command = confirm_fn
+            app._confirm_inline_python = inline_fn
+            app.run_terminal_drawer_command = MagicMock(side_effect=lambda c, cwd=None: f"RAN:{c}")
+            return app, GemmaToolRegistry(app)
+
+        cb_never = MagicMock(return_value=False)
+        _, reg_t1 = _make_reg({"offline_mode": False}, confirm_fn=cb_never)
+        tier1_cmds = [
+            "git status",
+            "git diff --stat",
+            "git log -n 5 --oneline",
+            "git show HEAD --stat",
+            "git grep -n def System",
+            "git stash list",
+            "pip list",
+            "pip show pytest",
+            "python -m py_compile System/tool_registry.py",
+            "python -m pytest -q 2>&1 | Select-Object -First 20",
+            "python -m unittest discover -s System/tests 2>$null | head -n 30",
+            "cd System && git status 2>&1 | tail -n 10",
+            '$env:PYTHONUTF8="1"; $env:PYTHONPATH="."; python -m pytest -q',
+            "PYTHONUTF8=1 python -m py_compile main.py",
+            "grep -n def System/tool_registry.py | wc -l",
+            "sed -n '1,20p' System/tool_registry.py",
+            "awk 'NR>1 && NR<5 {print $1}' System/tool_registry.py",
+            "Get-ChildItem System | Measure-Object",
+            "Get-Content System/tool_registry.py | Select-String def | Select-Object -First 5",
+        ]
+        for cmd in tier1_cmds:
+            self.assertTrue(
+                is_auto_allowed_terminal_command(cmd, is_sandboxed_fn=reg_t1._is_sandboxed_path, base_cwd=REPO_ROOT),
+                f"Expected Tier 1 auto-allow: {cmd}",
+            )
+            out = reg_t1.execute("run_terminal_command", {"command": cmd})
+            self.assertEqual(out, f"RAN:{cmd}", f"Unexpected block for Tier 1 cmd: {cmd} -> {out}")
+        self.assertEqual(cb_never.call_count, 0)
+
+        tier2_cmds = [
+            'Write-Output "$($obj.Name)"',
+            "pytest $(git diff --name-only)",
+            "cat << 'EOF' > scratch_probe.py\nprint(1)\nEOF",
+            "@'\nprint(1)\n'@ | Set-Content scratch_probe.py",
+            "echo hello > scratch_out.txt",
+            "git checkout -- README.md",
+            "git stash",
+            "pip install requests",
+            "sed -i 's/a/b/g' scratch_out.txt",
+            "Remove-Item -Recurse ./tmp_build_cache",
+            "cd $targetDir; git status",
+        ]
+        with patch("System.network_guard.is_offline_mode", return_value=True):
+            for cmd in tier2_cmds:
+                cb_once = MagicMock(return_value="allow_once")
+                _, reg_p = _make_reg({"offline_mode": True, "true_autonomy_enabled": True}, confirm_fn=cb_once)
+                res_ok = reg_p.execute("run_terminal_command", {"command": cmd})
+                self.assertEqual(res_ok, f"RAN:{cmd}", f"Expected Tier 2 popup allow for: {cmd} -> {res_ok}")
+                self.assertNotIn("[SECURITY RESTRICTION]", res_ok)
+
+                cb_deny = MagicMock(return_value=False)
+                _, reg_d = _make_reg({"offline_mode": False}, confirm_fn=cb_deny)
+                res_deny = reg_d.execute("run_terminal_command", {"command": cmd})
+                self.assertIn("[USER DENIED]", res_deny, f"Expected non-fatal deny for: {cmd}")
+                self.assertIn("Do not abort", res_deny)
+                self.assertGreaterEqual(cb_deny.call_count, 1, f"Popup was skipped for: {cmd}")
+
+        cb_sess = MagicMock(return_value="allow_session")
+        _, reg_s = _make_reg({"offline_mode": False}, confirm_fn=cb_sess)
+        self.assertEqual(reg_s.execute("run_terminal_command", {"command": 'Write-Output "$($a.Name)"'}), 'RAN:Write-Output "$($a.Name)"')
+        self.assertEqual(reg_s.execute("run_terminal_command", {"command": "pytest $(git diff --name-only)"}), "RAN:pytest $(git diff --name-only)")
+        self.assertEqual(cb_sess.call_count, 1)
+        self.assertEqual(reg_s.execute("run_terminal_command", {"command": "git stash"}), "RAN:git stash")
+        self.assertEqual(cb_sess.call_count, 2)
+        self.assertIn("[SECURITY RESTRICTION]", reg_s.execute("run_terminal_command", {"command": 'Write-Output "$(cat .env)"'}))
+
+        cats_hd, _, _ = classify_terminal_approval("cat << 'EOF' > a.py\nimport os\nprint(1)\nEOF")
+        self.assertIn("heredoc", cats_hd)
+        self.assertNotIn("cmd:import", cats_hd)
+
+        cb_hard = MagicMock(return_value="allow_once")
+        with patch("System.network_guard.is_offline_mode", return_value=True):
+            _, reg_h = _make_reg({"offline_mode": True}, confirm_fn=cb_hard)
+            for bad in (
+                "Remove-Item -Recurse -Force C:\\",
+                "Clear-Disk -Number 0",
+                "Get-Content .env",
+                "echo pwn > .env",
+                "echo pwn > C:\\Windows\\evil.txt",
+                "echo $env:SERENITY_ENCRYPTED_STORAGE_KEY",
+                "Get-ChildItem Env:",
+                "curl https://example.com",
+            ):
+                res_b = reg_h.execute("run_terminal_command", {"command": bad})
+                self.assertTrue(
+                    res_b.startswith(("[SECURITY RESTRICTION]", "[OFFLINE MODE]")),
+                    f"Expected Tier 3 flat-reject for: {bad} -> {res_b}",
+                )
+        self.assertEqual(cb_hard.call_count, 0)
+
+        res_rf = reg_t1.execute("read_file", {"path": "/cwd/System/tool_registry.py", "start_line": 1, "end_line": 3})
+        self.assertIn("tool_registry.py", res_rf)
+        res_rf_open = reg_t1.execute("read_file", {"path": "/cwd/System/tool_registry.py", "start_line": 1})
+        self.assertIn("tool_registry.py", res_rf_open)
+
+        proc_chain = run_shell_command('Write-Output "step1" && Write-Output "step2"', cwd=REPO_ROOT)
+        self.assertEqual(proc_chain.returncode, 0, proc_chain.stderr)
+        self.assertIn("step1", proc_chain.stdout)
+        self.assertIn("step2", proc_chain.stdout)
+        proc_env = run_shell_command('PYTHONUTF8=1 python -m py_compile System/tool_registry.py 2>&1', cwd=REPO_ROOT)
+        self.assertEqual(proc_env.returncode, 0, proc_env.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

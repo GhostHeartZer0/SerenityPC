@@ -106,9 +106,9 @@ class TestV1100SecurityAndPromptEditor(unittest.TestCase):
         res_bad_type = reg.registry.execute("delegate_subtask", {"subagent_level": "nope", "task_description": "test"})
         self.assertIn("ERROR:", res_bad_type)
 
-        res_long = reg.registry.execute("exact_circuit_sandbox", {"expr": "x0 & " * 150 + "x1", "n": 4})
+        res_long = reg.registry.execute("mcsp_circuit_sandbox", {"expr": "x0 & " * 150 + "x1", "n": 4})
         self.assertIn("ERROR:", res_long)
-        res_ok = reg.registry.execute("exact_circuit_sandbox", {"expr": "x0 ^ x1", "n": 2})
+        res_ok = reg.registry.execute("mcsp_circuit_sandbox", {"expr": "x0 ^ x1", "n": 2})
         self.assertIn("MCSP", res_ok)
 
     def test_magicmock_username_rejected(self):

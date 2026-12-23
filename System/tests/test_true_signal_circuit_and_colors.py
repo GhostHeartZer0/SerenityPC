@@ -1,6 +1,6 @@
 """
 Unit Tests for:
-1. exact_circuit_sandbox Boolean evaluator + Ellipsis ('...') parser-boundary guard.
+1. mcsp_circuit_sandbox Boolean evaluator + Ellipsis ('...') parser-boundary guard.
 2. 3-Mode Cecilia (shadow_wizard, divine_judgement, true_signal) tool visibility & delegation bypass.
 3. _ChatStreamDemux whitespace preservation, thought isolation, and tool-tag suppression.
 4. Custom Border & Text Color Overrides (serenity_resources.apply_theme_to_global + Settings UI).
@@ -37,7 +37,7 @@ class _MockApp:
 class TestTrueSignalCircuitAndColors(unittest.TestCase):
     def test_exact_circuit_sandbox_majority_and_mismatch(self):
         tr = GemmaToolRegistry(None)
-        out = tr.execute("exact_circuit_sandbox", {"expr": "(x0 & x1) | (x1 & x2) | (x0 & x2)", "n": 3})
+        out = tr.execute("mcsp_circuit_sandbox", {"expr": "(x0 & x1) | (x1 & x2) | (x0 & x2)", "n": 3})
         self.assertIn("MCSP", out)
         self.assertIn("Walsh:", out)
 
@@ -45,12 +45,12 @@ class TestTrueSignalCircuitAndColors(unittest.TestCase):
         tr = GemmaToolRegistry(None)
         expected_prefix = "ERROR: Placeholder '...' detected."
         for bad_expr in ("...", "…", "x0 & ... & x1", Ellipsis):
-            out = tr.execute("exact_circuit_sandbox", {"expr": bad_expr, "n": 4})
+            out = tr.execute("mcsp_circuit_sandbox", {"expr": bad_expr, "n": 4})
             self.assertTrue(out.startswith(expected_prefix), f"Got: {out}")
 
-        parsed = tr.parse_ptc_calls("<|tool_call>call:exact_circuit_sandbox{...}<tool_call|>")
+        parsed = tr.parse_ptc_calls("<|tool_call>call:mcsp_circuit_sandbox{...}<tool_call|>")
         self.assertEqual(len(parsed), 1)
-        self.assertEqual(parsed[0][0], "exact_circuit_sandbox")
+        self.assertEqual(parsed[0][0], "mcsp_circuit_sandbox")
         out2 = tr.execute(parsed[0][0], parsed[0][1])
         self.assertTrue(out2.startswith(expected_prefix), f"Got: {out2}")
 
@@ -64,7 +64,7 @@ class TestTrueSignalCircuitAndColors(unittest.TestCase):
         tr_sw = GemmaToolRegistry(_MockApp("shadow_wizard"))
         names_sw = {t["function"]["name"] for t in tr_sw.get_definitions(7)}
         self.assertIn("delegate_subtask", names_sw)
-        self.assertIn("exact_circuit_sandbox", names_sw)
+        self.assertIn("mcsp_circuit_sandbox", names_sw)
 
         # Divine Judgement hides delegate_subtask
         tr_dj = GemmaToolRegistry(_MockApp("divine_judgement"))
@@ -79,7 +79,7 @@ class TestTrueSignalCircuitAndColors(unittest.TestCase):
         self.assertNotIn("send_peer_mail", names_ts_plain)
         self.assertIn("read_file", names_ts_plain)
         names_ts_circuit = {d["function"]["name"] for d in tr_ts.get_definitions(7, user_query="Verify this boolean circuit truth table.")}
-        self.assertIn("exact_circuit_sandbox", names_ts_circuit)
+        self.assertIn("mcsp_circuit_sandbox", names_ts_circuit)
 
         names_ts_rgb = {t["function"]["name"] for t in tr_ts.get_definitions(7, user_query="Set RGB lighting to emerald.")}
         self.assertIn("control_rgb", names_ts_rgb)

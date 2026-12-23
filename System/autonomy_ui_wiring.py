@@ -105,7 +105,7 @@ def save_autonomy_settings_vars(app: Any, vars_dict: Dict[str, Any]) -> None:
     if "allow_cecilia_override_var" in vars_dict:
         cfg["allow_cecilia_prompt_override"] = bool(vars_dict["allow_cecilia_override_var"].get())
 
-    cfg["max_subagent_access_tier"] = _safe_int("max_access_tier_var", 2, 0, 4)
+    cfg["max_subagent_access_tier"] = _safe_int("max_access_tier_var", 2, 0, 5)
     cfg["max_tokens_per_step"] = _safe_int("max_step_tok_var", 4096, 256, 32768)
     cfg["max_tokens_per_cycle"] = _safe_int("max_cycle_tok_var", 32000, 1024, 256000)
     cfg["max_session_tokens"] = _safe_int("max_session_tok_var", 250000, 4096, 5000000)
@@ -381,7 +381,7 @@ def inject_agents_tab_autonomy_controls(
     if bind_radio_contrast_fn:
         bind_radio_contrast_fn(vars_dict["autonomy_mode_var"], mode_rbs)
 
-    # Max Subagent Access Tier push-radios (0..4)
+    # Max Subagent Access Tier push-radios (0..5)
     tk.Label(auto_lf, text="Max Subagent Access Tier:", bg=bg, fg=accent, font=app.fonts["ui_label"]).pack(anchor="w")
     tier_row = tk.Frame(auto_lf, bg=bg)
     tier_row.pack(anchor="w", pady=(2, 4))
@@ -391,12 +391,13 @@ def inject_agents_tab_autonomy_controls(
         ("1", "T1 Research Net", "T0 + live arXiv/ECCC/web lookups (when not offline)."),
         ("2", "T2 Lean Compute", "T1 + sandboxed Lean 4 CLI verifier + SQLite ledger writes."),
         ("3", "T3 MCP / DAG", "T2 + SemanticVault compaction + SerenityDev MCP (72h Vault gate)."),
-        ("4", "T4 Sys / Shell", "T3 + terminal commands (requires Approve/Deny popup)."),
+        ("4", "T4 Auto (Ask High-Risk)", "Level 4: auto-approves non-high-risk calls; prompts for actual high-risk commands."),
+        ("5", "T5 Unrestricted", "LES009 Level 5 Unrestricted Autonomy: no popups, no stalls, no guards."),
     ]:
         rb = tk.Radiobutton(
             tier_row, text=txt, variable=vars_dict["max_access_tier_var"], value=val,
-            indicatoron=False, bg=w_bg, fg="#ff6666" if val == "4" else fg,
-            selectcolor="#cc2222" if val == "4" else accent,
+            indicatoron=False, bg=w_bg, fg="#ff6666" if val in ("4", "5") else fg,
+            selectcolor="#cc2222" if val in ("4", "5") else accent,
             activebackground=accent, activeforeground="#000000", font=app.fonts["ui_small"], padx=5,
         )
         rb.pack(side=tk.LEFT, padx=2)
@@ -410,8 +411,10 @@ def inject_agents_tab_autonomy_controls(
 
     def _sync_tier_warning(*_args):
         t = str(vars_dict["max_access_tier_var"].get())
-        if t == "4":
-            tier_warn_lbl.config(text="WARNING: Tier 4 permits shell/PC automation. Keep Approve/Deny popups active.", fg="#ff5555")
+        if t == "5":
+            tier_warn_lbl.config(text="WARNING: Level 5 = Unrestricted Autonomy. NO pop-ups, NO guards - full uninterrupted execution.", fg="#ff5555")
+        elif t == "4":
+            tier_warn_lbl.config(text="Level 4: Auto-approves non-high-risk commands; prompts for actual high-risk calls.", fg="#ff8844")
         elif t == "3":
             vm = getattr(app, "vault_manager", None)
             vet = bool(vm and hasattr(vm, "has_full_repo_read_access") and vm.has_full_repo_read_access(72.0))
@@ -582,6 +585,10 @@ def build_quick_settings_autonomy_col(
         if orch is not None:
             orch.autonomy_mode = q_mode_var.get()
             orch.preset = q_preset_var.get()
+            try:
+                orch.max_access_tier = type(orch.max_access_tier)(int(q_tier_var.get() or 2))
+            except Exception:
+                pass
 
     def _on_depth_pick(*_e):
         if isinstance(getattr(app, "config", None), dict):
@@ -619,9 +626,9 @@ def build_quick_settings_autonomy_col(
     mode_cb = ttk.Combobox(r_top, textvariable=q_mode_var, values=["manual", "semi_auto", "full_auto"], state="readonly", width=10)
     mode_cb.pack(side=tk.LEFT, padx=(0, 3))
     ToolTip(mode_cb, "Research autonomy mode: manual (1 step), semi_auto (pause on verified lemma), full_auto.", app=app)
-    tier_cb = ttk.Combobox(r_top, textvariable=q_tier_var, values=["0", "1", "2", "3", "4"], state="readonly", width=3)
+    tier_cb = ttk.Combobox(r_top, textvariable=q_tier_var, values=["0", "1", "2", "3", "4", "5"], state="readonly", width=3)
     tier_cb.pack(side=tk.LEFT, padx=(0, 3))
-    ToolTip(tier_cb, "Max subagent access tier (T0 Read-Only .. T4 Sys/Shell).", app=app)
+    ToolTip(tier_cb, "Max subagent access tier (T0 Read-Only .. T5 Unrestricted).", app=app)
     preset_cb = ttk.Combobox(r_top, textvariable=q_preset_var, values=list(get_all_research_presets(app).keys()), state="readonly", width=13)
     preset_cb.pack(side=tk.LEFT)
     ToolTip(preset_cb, "Active research campaign preset.", app=app)

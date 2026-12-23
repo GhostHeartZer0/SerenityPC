@@ -78,7 +78,7 @@ def test_load_limits_defaults_match_chris_boxes():
     assert L["max_tokens_per_cycle"] == 32000
     assert L["max_session_tokens"] == 5000000
     assert L["tool_output_token_cap"] == 4096
-    assert L["compact_trigger_pct"] == 80
+    assert L["compact_trigger_pct"] == 97
 
 
 def test_generous_headroom_allows_tokenmaxxing():
@@ -416,7 +416,7 @@ def test_spill_aged_tool_outputs_preserves_recent_and_spills_old(tmp_path):
 
 def test_part_e_escalation_helpers_present():
     from System.budget_limits import DEFAULT_MAX_SESSION_ESCALATIONS, BudgetTracker, estimate_escalation_cost
-    assert DEFAULT_MAX_SESSION_ESCALATIONS == 10
+    assert DEFAULT_MAX_SESSION_ESCALATIONS == 20
     bt = BudgetTracker()
     ok, cnt, cap = bt.can_escalate({"max_session_escalations": 2})
     assert ok is True and cnt == 0 and cap == 2

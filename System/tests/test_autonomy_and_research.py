@@ -467,7 +467,7 @@ def test_exact_circuit_sandbox_small_n_and_cap(tmp_path):
     app.config = {"max_subagent_access_tier": int(AccessTier.VERIFIED_COMPUTE), "offline_mode": True}
     app.dirs = {"Users": str(tmp_path / "Users"), "History": str(tmp_path / "History"), "System": str(tmp_path / "System")}
     reg = GemmaToolRegistry(app)
-    out = reg.execute("exact_circuit_sandbox", {"expr": "parity", "n": 4, "mask_expr": "x0 & x1", "basis": "full"})
+    out = reg.execute("mcsp_circuit_sandbox", {"expr": "parity", "n": 4, "mask_expr": "x0 & x1", "basis": "full"})
     assert "EXACT CIRCUIT SANDBOX (n=4, 2^n=16, basis=full)" in out
     assert "[DELTAS (Signal -> Signal^Mask)]" in out
 
@@ -483,9 +483,9 @@ def test_prose_search_parenthetical_not_false_positive_tool_call(tmp_path):
     assert reg.parse_tool_calls("My state uses heuristic search (FTS5) and Lean 4.") == []
     calls = reg.parse_tool_calls(
         'research_knowledge_search(query="hardness magnification")\n'
-        'exact_circuit_sandbox(expr="majority", n=4)'
+        'mcsp_circuit_sandbox(expr="majority", n=4)'
     )
-    assert [c[0] for c in calls] == ["research_knowledge_search", "exact_circuit_sandbox"]
+    assert [c[0] for c in calls] == ["research_knowledge_search", "mcsp_circuit_sandbox"]
 
 
 def test_mandatory_tool_gate_blocks_ungrounded_simmer_prose(tmp_path):
@@ -528,7 +528,7 @@ def test_mandatory_tool_gate_blocks_ungrounded_simmer_prose(tmp_path):
     assert res["status"] == "completed_batch"
     assert adv_calls == []
 
-    # Case 2: Simmer first stalls, gate nudges, Simmer calls exact_circuit_sandbox -> Slow Cooker runs
+    # Case 2: Simmer first stalls, gate nudges, Simmer calls mcsp_circuit_sandbox -> Slow Cooker runs
     aud_turns = [0]
     adv_calls2 = []
 
@@ -539,7 +539,7 @@ def test_mandatory_tool_gate_blocks_ungrounded_simmer_prose(tmp_path):
             if aud_turns[0] == 1:
                 return "Status: Standing by for execution of Step 1.", 40
             if aud_turns[0] == 2:
-                return 'exact_circuit_sandbox(expr="bent", n=4)', 40
+                return 'mcsp_circuit_sandbox(expr="bent", n=4)', 40
             assert "EXACT CIRCUIT SANDBOX" in user_p
             return "Verified bent function MCSP_gates=3, gf2_deg=2.", 60
         if r == "adversary":
@@ -595,7 +595,7 @@ def test_bake_hard_reset_after_three_consecutive_kills(tmp_path):
             return "KILL: Algebrization / statistical proxy.", 50
         synth_prompts.append(user_p)
         if "HARD_RESET TRIGGERED" in user_p:
-            return "HARD_RESET:\nDirectives: Fresh MCSP start.\nNext Concrete Sub-Lemma: exact_circuit_sandbox(expr='bent', n=4).", 70
+            return "HARD_RESET:\nDirectives: Fresh MCSP start.\nNext Concrete Sub-Lemma: mcsp_circuit_sandbox(expr='bent', n=4).", 70
         return "POISONED_NOISY_TIMESERIES_PREMISE: keep trying noise.", 60
 
     orch = AutonomousResearchOrchestrator(
@@ -646,11 +646,11 @@ def test_sandbox_grammar_constraint_in_prompt_schema_and_parser(tmp_path):
 
     reg = GemmaToolRegistry(app)
     app.tool_registry = reg
-    sbx_def = next(t["function"] for t in reg.get_definitions(6) if t["function"]["name"] == "exact_circuit_sandbox")
+    sbx_def = next(t["function"] for t in reg.get_definitions(6) if t["function"]["name"] == "mcsp_circuit_sandbox")
     assert expected in sbx_def["description"]
     assert expected in sbx_def["parameters"]["properties"]["expr"]["description"]
     assert expected in sbx_def["parameters"]["properties"]["mask_expr"]["description"]
-    assert expected in reg.get_python_stubs(6, allowed_names={"exact_circuit_sandbox"})
+    assert expected in reg.get_python_stubs(6, allowed_names={"mcsp_circuit_sandbox"})
 
     seen_sys = []
 
@@ -706,9 +706,9 @@ def test_bake_kill_and_hard_reset_preserve_tool_and_syntax_ledger(tmp_path):
             seen_aud_prompts.append(user_p)
             aud_turns[0] += 1
             if aud_turns[0] == 1:
-                return 'exact_circuit_sandbox(expr="x0 * x1", n=4)', 30
+                return 'mcsp_circuit_sandbox(expr="x0 * x1", n=4)', 30
             if aud_turns[0] == 2:
-                return 'exact_circuit_sandbox(expr="(x0 & x1) ^ (x2 & x3)", n=4)', 30
+                return 'mcsp_circuit_sandbox(expr="(x0 & x1) ^ (x2 & x3)", n=4)', 30
             return "Verified bent circuit MCSP_gates=3 [arXiv:1810.03817].", 40
         if r == "adversary":
             return "KILL: Needs asymptotic separation.", 30
@@ -743,7 +743,7 @@ def test_bake_kill_and_hard_reset_preserve_tool_and_syntax_ledger(tmp_path):
     assert "(x0 & x1) ^ (x2 & x3)" in seen_synth_prompts[2]
 
     cache = orch.ledger.load_session_tool_cache("s_ledger")
-    assert any(k[0] == "exact_circuit_sandbox" for k in cache)
+    assert any(k[0] == "mcsp_circuit_sandbox" for k in cache)
 
     with sqlite3.connect(str(tmp_path / "ledger.db")) as conn:
         row = conn.execute("SELECT compacted_digest FROM sessions WHERE session_id='s_ledger'").fetchone()
@@ -794,7 +794,7 @@ def test_post_reset_arxiv_first_turn_gate_and_two_turn_sandbox_lean_gate(tmp_pat
             c1_turns[0] += 1
             c1_prompts.append(user_p)
             if c1_turns[0] == 1:
-                return 'exact_circuit_sandbox(expr="bent", n=4)', 20
+                return 'mcsp_circuit_sandbox(expr="bent", n=4)', 20
             if c1_turns[0] == 2:
                 return 'arxiv_eccc_fetch(query="hardness magnification circuit lower bounds")', 20
             return "Grounded proposal [arXiv:2401.00001].", 30
@@ -809,7 +809,7 @@ def test_post_reset_arxiv_first_turn_gate_and_two_turn_sandbox_lean_gate(tmp_pat
     assert any("POST-RESET MANDATORY ARXIV GATE" in p for p in c1_prompts)
     assert orch.ledger.get_gate_state("s_gates")["awaiting_post_reset_arxiv"] == 0
 
-    # 2. 2-turn exact_circuit_sandbox -> lean4_verify gate:
+    # 2. 2-turn mcsp_circuit_sandbox -> lean4_verify gate:
     # Blocks 3rd consecutive sandbox call and forces concrete theorem skeleton via lean4_verify
     s_turns = [0]
     s_prompts = []
@@ -820,11 +820,11 @@ def test_post_reset_arxiv_first_turn_gate_and_two_turn_sandbox_lean_gate(tmp_pat
             s_turns[0] += 1
             s_prompts.append(user_p)
             if s_turns[0] == 1:
-                return 'exact_circuit_sandbox(expr="bent", n=4)', 20
+                return 'mcsp_circuit_sandbox(expr="bent", n=4)', 20
             if s_turns[0] == 2:
-                return 'exact_circuit_sandbox(expr="parity", n=4)', 20
+                return 'mcsp_circuit_sandbox(expr="parity", n=4)', 20
             if s_turns[0] == 3:
-                return 'exact_circuit_sandbox(expr="majority", n=4)', 20
+                return 'mcsp_circuit_sandbox(expr="majority", n=4)', 20
             if s_turns[0] == 4:
                 return 'lean4_verify(lean_code="theorem xor_self_zero (a : Bool) : xor a a = false := by cases a <;> rfl")', 30
             return "Verified finite counterexample filter + Lean 4 theorem [arXiv:2401.00001].", 40
