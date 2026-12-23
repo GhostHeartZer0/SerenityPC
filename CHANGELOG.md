@@ -4,7 +4,24 @@
 
 ---
 
-## Current Version: [v1.10.4] (Ported to Local Legacy)
+## Current Version: [v1.10.5]
+
+- **Operation Security Unrestriction — LES009 (`main.py`, `System/autonomy_core.py`, `System/autonomy_ui_wiring.py`, `System/budget_limits.py`, `System/tool_registry.py`, `System/settings_tabs.py`, `System/tests/test_les009_security_unrestriction.py`)**:
+  - Byte-identical `System/tool_registry.py` parity with `SerenityPC` (SHA-256 `a2fac8d4f1314c9c...`).
+  - Upgraded `AccessTier` to 6 tiers (0–5) with aliases, `SECURITY_LEVEL_DESCRIPTIONS`, unified `is_security_unrestricted()` (`max_subagent_access_tier >= 5` or `operation_security_unrestriction`), Level 5 full bypass across `check_access_tier`, `BudgetTracker`, `GemmaToolRegistry`, and `main.py`; Tab 3 T0–T5 radios + `(0, 5)` clamp + Quick Settings sync; Tab 5 two-column Allowlist / Denylist Governance UI; `Allow & Allowlist` / `Deny & Denylist` popup buttons; and 120s `'approval_timeout'` → `[APPROVAL TIMEOUT]` (never `[USER DENIED]`) across terminal, file, and inline-Python modals.
+- **Tool-Trace Persistence, Context Replay, Runtime Grounding & Inline UI Togglebox (`System/tool_trace.py`, `main.py`, `SerenityPC.spec`, `System/tests/test_tool_trace.py`)**:
+  - Ported `System/tool_trace.py` + `SerenityPC.spec` `'System.tool_trace'` hiddenimport, per-turn receipt capture/commit, context replay across all 4 non-empty `_get_contextual_history_messages` return paths (incl. `history_usage="window"`), runtime grounding line, `▶`/`▼` inline pills via `_dropdown_button_label`, and `_render_messages_to_active_chat` `state='normal'` fix.
+- **Verified**: `py_compile` clean; `SerenityPC.spec` AST-valid; 10 targeted suites **131 passed, 0 failed**; full suite **563 passed, 3 skipped, 4 failed** (only pre-existing: 3× older CPU-only wheel `vocab_only=True` in `test_gemma_thinking_and_isolation.py` + 1× v1.10.4 `test_mail_and_courier.py::test_4_quarantine_sandbox_and_72h_probationary_gate`).
+
+### Version: [v1.10.4] (Ported to Local Legacy)
+
+- **3-Tier Popup-First Terminal Guard, Shell Parsing & PS 5.1 Chaining (`System/tool_registry.py`, `main.py`, `System/tests/test_v1103_dmn_and_security.py`, `System/tests/test_stop_token_and_prompt_safety.py`)**:
+  - Collapsed `run_terminal_command` into Tier 1 Auto-Allow (`2>&1`/`2>$null`, read-only pipes/POSIX utils, read-only `git`, `pip list`/`show`, `python -m pytest`/`unittest`/`py_compile`, benign `$env:`/`KEY=VAL` chains), Tier 2 Interactive 3-Way Popup (upgraded `_confirm_terminal_command` to `Allow Once` / `Allow for This Session` / `Deny` with per-category session cache & non-fatal hints for `$(...)`, heredocs, redirections, mutating `git`/`pip`, workspace deletes, dynamic `cd`, and UI-present flagged True Autonomy commands), and Tier 3 Hard Floor (OS/drive-root disasters, secret/key exfil, offline egress, headless fallback).
+  - Fixed `split_shell_segments` on `2>&1`, added Windows PowerShell 5.1 `&&`/`||` & `KEY=VAL` adaptation, `/cwd/` + `/drive/` + `~` path normalization, `read_file` optional `start_line`/`end_line`, and 1-line PowerShell missing-command / heredoc hints.
+
+- **Inline Python 3-Way Approval Prompt & Non-Fatal Denial (`System/tool_registry.py`, `main.py`, `System/tests/test_v1103_dmn_and_security.py`)**:
+  - Replaced flat inline-Python (`python -c` / `python3 -c` / `py -c`) rejection with a thread-safe 3-way approval modal (`_confirm_inline_python`: `Allow Once`, `Allow for This Session` in-memory only, `Deny`) and optional config-only `allow_inline_python: bool = False` gate.
+  - On deny or headless mode, `run_terminal_command` now returns a structured non-fatal JSON error (`status="denied"`, `non_fatal=True`) guiding the agent to write a temp `.py` file or use file tools, while keeping all secret/key/path-sandbox/allowlist checks intact.
 
 - **Extra Allowed Roots UI, 3-Way External File Access Popup & `/cwd/` Mapping (`main.py`, `System/tool_registry.py`, `System/settings_tabs.py`, `System/settings_ui.py`, `System/tests/test_security_hardening.py`, `System/tests/test_todo_fixes.py`, `System/tests/test_v1103_dmn_and_security.py`, `System/tests/test_security_audit_v190.py`, `System/tests/test_native_tools_and_powershell.py`, `System/tests/test_patch_file_tool.py`)**:
   - Removed workspace/expanded-root/72h directory confinement from `_is_sandboxed_path` while preserving secret-file (`.env`, vault DBs, `*.encz`/`*.dpapi`/keys, `config.json[.bak]`), `.git/hooks` / `.git/config`, and OS system-root blocks; mapped virtual `/cwd/` (and `\cwd\`) prefixes to workspace root in `_resolve_target_path` and added extra-root fallback in `_resolve_file_path`.

@@ -40,13 +40,29 @@ DEFAULT_KV_SNAPSHOTS_DIR = os.path.join(EXTENDED_STORAGE_ROOT, "kv_snapshots")
 
 
 class AccessTier(IntEnum):
-    """Five-tier subagent permission matrix."""
+    """Six-tier permission matrix (0 legacy read-only; 1-5 active LES009 security levels)."""
 
-    READ_ONLY = 0          # Local inference + Kiwix ZIM + local FTS5 KB only
-    RESEARCH_NET = 1       # Tier 0 + live arXiv/ECCC/web lookups (when not offline) + RO repo
-    VERIFIED_COMPUTE = 2   # Tier 1 + sandboxed Lean 4 verifier + SQLite research ledger writes
-    ORCHESTRATOR_MCP = 3   # Tier 2 + dynamic DAG re-invocation + SemanticVault + MCP (72h Vault gate)
-    AUTONOMOUS_SYS = 4     # Tier 3 + terminal/system automation (requires v1.9.0 Approve/Deny popup)
+    READ_ONLY = 0              # Legacy read-only: local inference + Kiwix ZIM + FTS5 KB
+    SANDBOXED_STRICT = 1       # Level 1: Sandboxed strict; allow harmless only, verify paths, ask non-allowlisted
+    SANDBOXED_LOW_RISK = 2     # Level 2: Sandboxed capable; allow harmless & low-risk calls
+    GUARDED_MEDIUM_ASK = 3     # Level 3: Allow harmless/low-risk; ask permission for medium/high-risk calls
+    AUTO_ASK_HIGH_RISK = 4     # Level 4: Auto-approve all except ACTUAL high-risk calls (ask first)
+    UNRESTRICTED_AUTONOMY = 5  # Level 5: True uninterrupted autonomy; no pop-ups, no stalls, no timeouts
+
+    # Backward-compatible aliases (existing configs, presets, and tests keep working)
+    RESEARCH_NET = 1
+    VERIFIED_COMPUTE = 2
+    ORCHESTRATOR_MCP = 3
+    AUTONOMOUS_SYS = 4
+
+
+SECURITY_LEVEL_DESCRIPTIONS: Dict[int, str] = {
+    1: "Level 1 - Sandboxed Strict: allows obviously harmless ops, verifies paths, asks for non-allowlisted/workspace reads.",
+    2: "Level 2 - Sandboxed Capable: allows harmless & low-risk ops inside permitted roots; asks for medium/high-risk.",
+    3: "Level 3 - Guarded: auto-allows harmless & low-risk; prompts for medium-risk and high-risk tool calls.",
+    4: "Level 4 - Auto (Ask High-Risk): auto-allows all except ACTUAL high-risk tool calls/commands.",
+    5: "Level 5 - Unrestricted Autonomy: NO pop-ups, NO stalls, NO timeout auto-denials. Full uninterrupted execution.",
+}
 
 
 class AutonomyMode:
@@ -324,6 +340,21 @@ def get_long_horizon_llama_server_args(
     return args
 
 
+def is_security_unrestricted(app: Any = None, cfg: Optional[Dict[str, Any]] = None) -> bool:
+    """True when Level 5 Unrestricted Autonomy (max_subagent_access_tier >= 5)
+    or legacy operation_security_unrestriction flag is enabled."""
+    if cfg is None and app is not None:
+        cfg = getattr(app, "config", None)
+    if not isinstance(cfg, dict):
+        return False
+    if bool(cfg.get("operation_security_unrestriction", False)):
+        return True
+    try:
+        return int(cfg.get("max_subagent_access_tier", 2) or 2) >= int(AccessTier.UNRESTRICTED_AUTONOMY)
+    except (TypeError, ValueError):
+        return False
+
+
 def check_access_tier(
     required: AccessTier,
     max_tier: AccessTier,
@@ -331,6 +362,8 @@ def check_access_tier(
     require_network: bool = False,
 ) -> Tuple[bool, str]:
     """Enforces AccessTier bounds, Offline Mode, and 72h Vault gate for Tier 3+."""
+    if int(max_tier) >= int(AccessTier.UNRESTRICTED_AUTONOMY) or is_security_unrestricted(app):
+        return True, "ok"
     if int(required) > int(max_tier):
         return False, f"Blocked: requires Tier {int(required)} ({required.name}), max configured is Tier {int(max_tier)}."
     if require_network:

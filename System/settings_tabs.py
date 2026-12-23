@@ -2457,6 +2457,85 @@ def build_users_tab(parent, app, win, vars_dict):
                         bg=THEME["widget_bg_color"], fg=THEME["fg_color"], font=app.fonts["ui_small"], padx=3, pady=0)
         btn.pack(side=tk.LEFT, padx=2)
 
+    # 6. Terminal Command Governance Lists (LES009 Step 5)
+    gov_lf = tk.LabelFrame(frame, text="🛡️ Terminal Command Governance (Allowlist / Denylist)", bg=THEME["bg_color"],
+                           fg=THEME["electric_blue"], font=app.fonts["bold"], padx=8, pady=6)
+    gov_lf.pack(fill=tk.X, pady=(12, 6))
+
+    tk.Label(gov_lf, text="Patterns are matched against terminal commands. Denylist blocks first; allowlist auto-approves (unless high-risk). Level 5 bypasses both.",
+             bg=THEME["bg_color"], fg=THEME["fg_color"], font=app.fonts["ui_small"], justify="left", wraplength=640).pack(anchor="w", pady=(0, 6))
+
+    lists_row = tk.Frame(gov_lf, bg=THEME["bg_color"])
+    lists_row.pack(fill=tk.X, pady=2)
+
+    def _make_gov_panel(parent, title, color):
+        lf = tk.LabelFrame(parent, text=title, bg=THEME["bg_color"], fg=color, font=app.fonts["ui_label"], padx=4, pady=4)
+        box = tk.Listbox(lf, height=6, width=40, bg=THEME["widget_bg_color"], fg=color,
+                         selectbackground=THEME.get("electric_blue", "#00bfff"), selectforeground=THEME["bg_color"],
+                         relief="flat", font=app.fonts["ui_small"], exportselection=False)
+        box.pack(fill=tk.BOTH, expand=True)
+        ent_row = tk.Frame(lf, bg=THEME["bg_color"])
+        ent_row.pack(fill=tk.X, pady=(4, 0))
+        ent = tk.Entry(ent_row, bg=THEME["widget_bg_color"], fg=THEME["fg_color"],
+                       insertbackground=THEME.get("electric_blue", THEME["fg_color"]), font=app.fonts["ui_small"])
+        ent.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 4))
+        return lf, box, ent
+
+    allow_lf, allow_box, allow_ent = _make_gov_panel(lists_row, "✅ Allowlist (Auto-approve)", "#00ff88")
+    allow_lf.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 6))
+    deny_lf, deny_box, deny_ent = _make_gov_panel(lists_row, "⛔ Denylist (Hard Block)", "#ff5555")
+    deny_lf.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+    def _refresh_gov():
+        cfg = app.config if isinstance(getattr(app, "config", None), dict) else {}
+        allow_box.delete(0, "end")
+        for s in (cfg.get("tool_command_allowlist") or []):
+            allow_box.insert("end", str(s))
+        deny_box.delete(0, "end")
+        for s in (cfg.get("tool_command_denylist") or []):
+            deny_box.insert("end", str(s))
+
+    def _make_gov_add_del(box, ent, cfg_key, add_color, del_color):
+        def _add(_e=None):
+            val = ent.get().strip()
+            if not val:
+                return
+            if not isinstance(getattr(app, "config", None), dict):
+                app.config = {}
+            cur = [str(s) for s in (app.config.get(cfg_key) or [])]
+            if val not in cur:
+                cur.append(val)
+                app.config[cfg_key] = cur
+                if hasattr(app, "save_config"):
+                    app.save_config()
+            ent.delete(0, "end")
+            _refresh_gov()
+
+        def _del():
+            sel = box.curselection()
+            if not sel:
+                return
+            if not isinstance(getattr(app, "config", None), dict):
+                app.config = {}
+            cur = [str(s) for s in (app.config.get(cfg_key) or [])]
+            idx = sel[0]
+            if 0 <= idx < len(cur):
+                cur.pop(idx)
+                app.config[cfg_key] = cur
+                if hasattr(app, "save_config"):
+                    app.save_config()
+            _refresh_gov()
+
+        ent.bind("<Return>", _add)
+        tk.Button(ent.master, text="Add", command=_add, bg=THEME["widget_bg_color"], fg=add_color,
+                  font=app.fonts["ui_small"], padx=6).pack(side=tk.LEFT, padx=(0, 4))
+        tk.Button(ent.master, text="Del", command=_del, bg=THEME["widget_bg_color"], fg=del_color,
+                  font=app.fonts["ui_small"], padx=6).pack(side=tk.LEFT)
+
+    _make_gov_add_del(allow_box, allow_ent, "tool_command_allowlist", "#00ff88", "#888888")
+    _make_gov_add_del(deny_box, deny_ent, "tool_command_denylist", "#ff5555", "#888888")
+    _refresh_gov()
+
     try:
         from System.serenity_p2p_ui_wiring import inject_users_tab_p2p_controls
         inject_users_tab_p2p_controls(frame, app, win, vars_dict, vault_lf=vault_lf, bind_radio_contrast_fn=bind_radio_contrast)

@@ -111,6 +111,7 @@ a = Analysis(
         'System.affect_engine',
         'System.semantic_vault',
         'System.thought_isolation',
+        'System.tool_trace',
         'System.agentic_monitor',
         'System.gamerenity_router',
         'System.kiwix_search',
