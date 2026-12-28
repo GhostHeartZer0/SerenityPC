@@ -224,7 +224,7 @@ class TokenBudgetConfig:
     overfill_mode: str = "autocont"  # off | respond | wrapup | autocont
     max_continuations: int = 3
     compact_trigger_ratio: float = 0.80
-    tool_output_token_cap: int = 3072
+    tool_output_token_cap: int = 32768
 
     @property
     def tool_output_char_cap(self) -> int:
@@ -242,43 +242,28 @@ class TokenBudgetConfig:
             max_session_tokens=max(4096, int(cfg.get("max_session_tokens", 250000) or 250000)),
             overfill_mode=str(cfg.get("overfill_behavior_mode", "autocont") or "autocont"),
             compact_trigger_ratio=pct / 100.0,
-            tool_output_token_cap=max(256, int(cfg.get("tool_output_token_cap", 3072) or 3072)),
+            tool_output_token_cap=max(256, int(cfg.get("tool_output_token_cap", 32768) or 32768)),
         )
 
 
-def truncate_tool_output(text: str, token_cap: int = 3072) -> str:
-    """Hard ceiling on injected ZIM/arXiv/Lean logs to block prompt mass-dumps."""
+def truncate_tool_output(text: str, token_cap: int = 32768, max_lines: Optional[int] = None) -> str:
+    """Line-boundary ceiling on injected tool/log outputs (never truncates mid-line by characters)."""
     raw = str(text or "")
-    char_cap = max(512, int(token_cap) * 4)
-    if len(raw) <= char_cap:
-        return raw
+    eff_lines = max(1, int(max_lines)) if max_lines is not None else max(200, int(token_cap) // 8)
     lines = raw.splitlines(keepends=True)
     total_lines = len(lines)
-    half = char_cap // 2
-    head, head_len = [], 0
-    for ln in lines:
-        if head_len + len(ln) > half:
-            break
-        head.append(ln)
-        head_len += len(ln)
-    tail, tail_len = [], 0
-    for ln in reversed(lines[len(head):]):
-        if tail_len + len(ln) > half:
-            break
-        tail.append(ln)
-        tail_len += len(ln)
-    tail.reverse()
-    if not head and not tail:
-        return (
-            raw[:half].rstrip()
-            + f"\n\n... [TRUNCATED: showing 0/{total_lines} full lines (oversized line clipped to budget)] ...\n\n"
-            + raw[-half:].lstrip()
-        )
-    omitted = max(0, total_lines - len(head) - len(tail))
+    if total_lines <= eff_lines:
+        return raw
+    head_n = max(1, int(round(eff_lines * 0.6)))
+    if head_n >= eff_lines and eff_lines > 1:
+        head_n = eff_lines - 1
+    tail_n = max(0, eff_lines - head_n)
+    head = "".join(lines[:head_n]).rstrip("\r\n")
+    tail = "".join(lines[-tail_n:]).lstrip("\r\n") if tail_n > 0 else ""
+    omitted = max(0, total_lines - head_n - tail_n)
     return (
-        "".join(head).rstrip()
-        + f"\n\n... [TRUNCATED: omitted {omitted} of {total_lines} lines (showing first {len(head)} + last {len(tail)} lines) to protect context budget] ...\n\n"
-        + "".join(tail).lstrip()
+        f"{head}\n\n... [TRUNCATED: omitted {omitted} of {total_lines} lines "
+        f"(showing first {head_n} + last {tail_n} lines; limit {eff_lines} lines)] ...\n\n{tail}"
     )
 
 

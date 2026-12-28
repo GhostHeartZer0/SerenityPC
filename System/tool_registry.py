@@ -1287,6 +1287,9 @@ class GemmaToolRegistry:
         "read_file_content": "read_file",
         "list_dir": "list_directory",
         "ls": "list_directory",
+        "codebase_map": "map_codebase",
+        "index_codebase": "map_codebase",
+        "find_symbol": "map_codebase",
         "mkdir": "organize_files",
         "move_file": "organize_files",
         "serenitydev": "control_serenitydev",
@@ -1299,6 +1302,9 @@ class GemmaToolRegistry:
         "circuit_sandbox": "mcsp_circuit_sandbox",
         "mcsp_sandbox": "mcsp_circuit_sandbox",
         "python_circuit_sandbox": "mcsp_circuit_sandbox",
+        "wait": "wait_timer",
+        "sleep": "wait_timer",
+        "timer": "wait_timer",
     }
 
     DEFAULT_TOOLS = [
@@ -1314,12 +1320,12 @@ class GemmaToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "read_file",
-                    "description": "Reads up to 400 lines of a local text file (capped to fit tool output budget). Supports optional start_line/end_line or max_lines (1-400, default 400), or use read_file_range(path, start, end).",
+                    "description": "Reads up to 2000 lines of a local text file (line-capped, never truncated by characters). Supports optional start_line/end_line or max_lines (1-4000, default 2000), or use read_file_range(path, start, end).",
                     "parameters": {
                         "type": "object",
                         "properties": {
                             "path": {"type": "string", "description": "Absolute or workspace-relative path to the file. Always pass the exact full path; never abbreviate with '...'."},
-                            "max_lines": {"type": "integer", "description": "Optional max lines to read (1-400, default 400; further capped to fit context budget)."},
+                            "max_lines": {"type": "integer", "description": "Optional max lines to read (1-4000, default 2000)."},
                             "start_line": {"type": "integer", "description": "Optional 1-based inclusive start line (delegates to range read)."},
                             "end_line": {"type": "integer", "description": "Optional 1-based inclusive end line (delegates to range read)."}
                         },
@@ -1581,6 +1587,24 @@ class GemmaToolRegistry:
             {
                 "type": "function",
                 "function": {
+                    "name": "map_codebase",
+                    "description": "Fast low-memory codebase map & symbol search backed by an incremental SQLite index (excludes .venv, Models, Logs, binaries). Returns a compact directory tree with top Python/Markdown/PowerShell/JSON symbols and line numbers, or filters files/symbols by 'query'.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string", "description": "Directory path to map (defaults to workspace root)."},
+                            "depth": {"type": "integer", "description": "Directory tree depth (1-6, default 2)."},
+                            "query": {"type": "string", "description": "Optional filename or symbol substring filter."},
+                            "include_symbols": {"type": "boolean", "description": "Include top symbols and line numbers (default true)."},
+                            "max_entries": {"type": "integer", "description": "Max output entries (10-300, default 80)."}
+                        },
+                        "required": []
+                    }
+                }
+            },
+            {
+                "type": "function",
+                "function": {
                     "name": "organize_files",
                     "description": "Creates directories or moves/renames/copies files and folders within permitted sandbox or expanded access roots.",
                     "parameters": {
@@ -1614,12 +1638,14 @@ class GemmaToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "run_terminal_command",
-                    "description": "Runs a PowerShell command (PowerShell 7 if installed, else Windows PowerShell 5.1) in SerenityPC's integrated terminal drawer and returns UTF-8 stdout/stderr. Chain sequential statements with ';' (PS 5.1 does not support '&&').",
+                    "description": "Runs a PowerShell command (PowerShell 7 if installed, else Windows PowerShell 5.1) in SerenityPC's integrated terminal drawer and returns UTF-8 stdout/stderr. Chain sequential statements with ';' (PS 5.1 does not support '&&'). Set otl_offload=true for heavy GPU/RAM workloads (Wringer benchmarks, Unsloth/QLoRA training) so the Orchestrator unloads itself first and auto-reloads afterward.",
                     "parameters": {
                         "type": "object",
                         "properties": {
                             "command": {"type": "string", "description": "PowerShell command to execute (e.g., 'Get-ChildItem -Recurse -Name' or 'git status; git log -n 5 --oneline'). Pass target folder in 'cwd' instead of embedding paths here."},
-                            "cwd": {"type": "string", "description": "Optional absolute or workspace-relative working directory path."}
+                            "cwd": {"type": "string", "description": "Optional absolute or workspace-relative working directory path."},
+                            "otl_offload": {"type": "boolean", "description": "Optional Offload-Then-Load (OTL): unload active model to free VRAM/RAM before running heavy Wringer/training commands, then reload automatically."},
+                            "timeout_sec": {"type": "integer", "description": "Optional command timeout in seconds (default 30; default 3600 when otl_offload=true; max 14400)."}
                         },
                         "required": ["command"]
                     }
@@ -1641,7 +1667,9 @@ class GemmaToolRegistry:
                             "subagent_level": {"type": "integer", "description": "Target subagent level (1-5 for Lvl 6; 1-6 for Lvl 7)."},
                             "task_description": {"type": "string", "description": "Concrete objective for the subagent."},
                             "search_query": {"type": "string", "description": "Optional clean, entity-rich search query when calling Lvl 2."},
-                            "context_slice": {"type": "string", "description": "Optional focused excerpt of relevant context (keep concise)."}
+                            "context_slice": {"type": "string", "description": "Optional focused excerpt of relevant context (keep concise)."},
+                            "instance_id": {"type": "string", "description": "Optional persistent instance ID (e.g. 'Lvl 1_1', 'Lvl 1_2', or 'new') for task-specific disk context with separate ownership."},
+                            "context_action": {"type": "string", "enum": ["resume", "new", "reset"], "description": "Instance context action: 'resume' (default), 'new' (allocate fresh slot), or 'reset' (clear existing instance context)."}
                         },
                         "required": ["subagent_level", "task_description"]
                     }
@@ -1706,6 +1734,22 @@ class GemmaToolRegistry:
                             "lean_code": {"type": "string", "description": "Complete Lean 4 code snippet to verify."}
                         },
                         "required": ["lean_code"]
+                    }
+                }
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "wait_timer",
+                    "description": "Cancellable sleep timer (1-3600s) that bypasses the 30s terminal timeout. Use instead of Start-Sleep loops when waiting on background jobs (e.g. Wringer or training). Optionally pass check_pid to return early once that PID exits.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "seconds": {"type": "number", "description": "Duration to wait in seconds (1-3600)."},
+                            "reason": {"type": "string", "description": "Optional note describing what you are waiting for."},
+                            "check_pid": {"type": "integer", "description": "Optional PID; returns early if that process exits before timeout."}
+                        },
+                        "required": ["seconds"]
                     }
                 }
             }
@@ -1912,6 +1956,8 @@ class GemmaToolRegistry:
             task_desc = str(args.get("task_description", "")).strip()
             search_q = str(args.get("search_query", "")).strip()
             ctx_slice = str(args.get("context_slice", "")).strip()
+            inst_id = str(args.get("instance_id", "") or "").strip()
+            ctx_action = str(args.get("context_action", "resume") or "resume").strip().lower()
             orch = getattr(self.app, "orchestration_manager", None) if self.app else None
             # Part A (F2 fix): resolve the ORCHESTRATOR anchor, never the (possibly
             # subagent-swapped) active persona level.
@@ -1985,6 +2031,8 @@ class GemmaToolRegistry:
                     params=active_params,
                     restore_orchestrator=restore_orch,
                     escalation_grant=_esc_grant,
+                    instance_id=inst_id,
+                    context_action=ctx_action,
                 )
                 return f"[SUBAGENT LVL {subagent_lvl} DISPATCH]\n{res.get('output', '')}"
             return f"[SUBAGENT LVL {subagent_lvl} DISPATCH]: Task '{task_desc}' received and queued for handoff."
@@ -2246,6 +2294,56 @@ class GemmaToolRegistry:
                 except Exception:
                     pass
             return json.dumps(stats)
+
+        @self.registry.register("wait_timer")
+        def handle_wait_timer(args: Dict[str, Any]) -> str:
+            try:
+                raw_sec = float(args.get("seconds", 30))
+            except (TypeError, ValueError):
+                return "Notice: 'seconds' must be a number (1-3600)."
+            duration = max(1.0, min(3600.0, raw_sec))
+            reason = str(args.get("reason") or "").strip()
+            check_pid: Optional[int] = None
+            if args.get("check_pid") is not None and str(args.get("check_pid")).strip() != "":
+                try:
+                    check_pid = int(args["check_pid"])
+                except (TypeError, ValueError):
+                    return "Notice: 'check_pid' must be an integer PID."
+
+            start = time.monotonic()
+            deadline = start + duration
+            c_ev = getattr(self.app, "tool_cancel_event", None) if self.app else None
+            s_ev = getattr(self.app, "stop_process", None) if self.app else None
+            sh_ev = getattr(self.app, "soft_halt_event", None) if self.app else None
+            status = "elapsed"
+            while True:
+                now = time.monotonic()
+                if now >= deadline:
+                    break
+                if (
+                    (c_ev is not None and c_ev.is_set() is True)
+                    or (s_ev is not None and s_ev.is_set() is True)
+                    or (sh_ev is not None and sh_ev.is_set() is True)
+                ):
+                    status = "cancelled"
+                    break
+                if check_pid is not None and not psutil.pid_exists(check_pid):
+                    status = "pid_exited"
+                    break
+                time.sleep(min(0.25, max(0.01, deadline - now)))
+
+            elapsed = round(time.monotonic() - start, 2)
+            out: Dict[str, Any] = {
+                "status": status,
+                "elapsed_sec": elapsed,
+                "requested_sec": round(duration, 2),
+            }
+            if reason:
+                out["reason"] = reason
+            if check_pid is not None:
+                out["check_pid"] = check_pid
+                out["pid_alive"] = psutil.pid_exists(check_pid)
+            return json.dumps(out)
 
         _BENIGN_ENV_TEMPLATES = {".env.example", ".env.sample", ".env.template"}
 
@@ -2540,47 +2638,34 @@ class GemmaToolRegistry:
             if not os.path.exists(target_path):
                 return f"Notice: File '{path}' was not found. Please proceed to answer based on available context and inform user that the path was not found."
 
-            max_lines_cap = 400
+            default_lines_cap = 2000
+            max_lines_cap = 4000
             max_lines_val = args.get("max_lines")
             if max_lines_val is None:
-                limit = max_lines_cap
+                limit = default_lines_cap
             else:
                 try:
                     limit = int(max_lines_val)
                 except (TypeError, ValueError):
-                    return "Notice: 'max_lines' must be an integer between 1 and 400."
+                    return "Notice: 'max_lines' must be an integer between 1 and 4000."
                 if limit < 1:
                     return "Notice: 'max_lines' must be at least 1."
                 limit = min(limit, max_lines_cap)
 
             try:
-                cfg = getattr(self.app, "config", None) or {}
-                token_cap = int(cfg.get("tool_output_token_cap", 3072) or 3072)
-                char_cap = max(512, token_cap * 4)
                 kept = []
-                used_chars = 0
                 total_lines = 0
-                budget_hit = False
                 with open(target_path, 'r', encoding='utf-8', errors='ignore') as f:
                     for line in f:
                         total_lines += 1
-                        if not budget_hit and len(kept) < limit:
-                            if used_chars + len(line) <= char_cap or not kept:
-                                if len(line) > char_cap:
-                                    kept.append(line[:char_cap])
-                                    used_chars = char_cap
-                                    budget_hit = True
-                                else:
-                                    kept.append(line)
-                                    used_chars += len(line)
-                            else:
-                                budget_hit = True
+                        if len(kept) < limit:
+                            kept.append(line)
                 chunk = "".join(kept)
                 shown = len(kept)
-                if shown < total_lines or budget_hit:
+                if shown < total_lines:
                     return (
                         f"{chunk}\n\n[TRUNCATED: showing lines 1-{shown} of {total_lines} total lines "
-                        f"(max {limit} lines / budget cap). Use read_file_range(path, start, end) to inspect specific line ranges.]"
+                        f"(max {limit} lines). Use read_file_range(path, start, end) to inspect specific line ranges.]"
                     )
                 return chunk
             except Exception as e:
@@ -2618,39 +2703,20 @@ class GemmaToolRegistry:
             try:
                 with open(target_path, "r", encoding="utf-8", errors="ignore") as f:
                     selected_lines = list(itertools.islice(f, start - 1, end))
-                out = "".join(selected_lines)
                 cfg = getattr(self.app, "config", None) or {}
-                token_cap = int(cfg.get("tool_output_token_cap", 3072) or 3072)
-                char_cap = max(512, token_cap * 4)
-                if len(out) <= char_cap:
-                    return out
-                lines = out.splitlines(keepends=True)
-                total_lines = len(lines)
-                half = char_cap // 2
-                head, head_len = [], 0
-                for ln in lines:
-                    if head_len + len(ln) > half:
-                        break
-                    head.append(ln)
-                    head_len += len(ln)
-                tail, tail_len = [], 0
-                for ln in reversed(lines[len(head):]):
-                    if tail_len + len(ln) > half:
-                        break
-                    tail.append(ln)
-                    tail_len += len(ln)
-                tail.reverse()
-                if not head and not tail:
-                    return (
-                        out[:half].rstrip()
-                        + f"\n\n... [TRUNCATED: showing 0/{total_lines} full lines (oversized line clipped to budget)] ...\n\n"
-                        + out[-half:].lstrip()
-                    )
-                omitted = max(0, total_lines - len(head) - len(tail))
+                token_cap = int(cfg.get("tool_output_token_cap", 32768) or 32768)
+                max_lines = max(2000, token_cap // 8)
+                total_lines = len(selected_lines)
+                if total_lines <= max_lines:
+                    return "".join(selected_lines)
+                head_n = max(1, int(round(max_lines * 0.6)))
+                tail_n = max(0, max_lines - head_n)
+                head = "".join(selected_lines[:head_n]).rstrip("\r\n")
+                tail = "".join(selected_lines[-tail_n:]).lstrip("\r\n") if tail_n > 0 else ""
+                omitted = max(0, total_lines - head_n - tail_n)
                 return (
-                    "".join(head).rstrip()
-                    + f"\n\n... [TRUNCATED: omitted {omitted} of {total_lines} lines (showing first {len(head)} + last {len(tail)} lines) to protect context budget] ...\n\n"
-                    + "".join(tail).lstrip()
+                    f"{head}\n\n... [TRUNCATED: omitted {omitted} of {total_lines} lines "
+                    f"(showing first {head_n} + last {tail_n} lines; limit {max_lines} lines)] ...\n\n{tail}"
                 )
             except Exception as e:
                 return f"Notice: Error reading file '{path}': {str(e)}"
@@ -2795,19 +2861,66 @@ class GemmaToolRegistry:
                 self._last_listed_dirs = [real_dir] + [d for d in self._last_listed_dirs if d != real_dir][:9]
                 items = sorted(os.listdir(target_path))
                 lines = []
-                for name in items[:200]:
+                for name in items[:1000]:
                     full = os.path.join(target_path, name)
                     if os.path.isdir(full):
                         lines.append(f"[DIR]  {name}/")
                     else:
                         sz = os.path.getsize(full)
                         lines.append(f"[FILE] {name} ({sz} bytes)")
-                if len(items) > 200:
-                    lines.append(f"... ({len(items) - 200} more items)")
+                if len(items) > 1000:
+                    lines.append(f"... ({len(items) - 1000} more items)")
                 listing = "\n".join(lines) if lines else "(empty directory)"
                 return f"Directory: {target_path}\n{listing}"
             except Exception as e:
                 return f"Notice: Error listing directory '{path}': {str(e)}"
+
+        @self.registry.register("map_codebase")
+        def handle_map_codebase(args: Dict[str, Any]) -> str:
+            path = str(args.get("path") or ".").strip()
+            if path in ("", "."):
+                target_path = _resolve_target_path(path)
+            else:
+                target_path, resolve_err = _resolve_file_path(path)
+                if resolve_err:
+                    return resolve_err
+            access_err = _check_file_access(target_path, "list", path)
+            if access_err:
+                return access_err
+            if not os.path.exists(target_path) or not os.path.isdir(target_path):
+                return f"Notice: Directory '{path}' not found."
+            try:
+                from System.codebase_indexer import map_codebase_view
+                ws_root = os.path.realpath(SerenityEnvResolver.get_writable_root(self.app))
+                real_target = os.path.realpath(target_path)
+                try:
+                    common = os.path.commonpath([ws_root, real_target])
+                except ValueError:
+                    common = ""
+                if common == ws_root:
+                    idx_root = ws_root
+                    subpath = "" if real_target == ws_root else os.path.relpath(real_target, ws_root)
+                    db_path = None
+                else:
+                    idx_root = real_target
+                    subpath = ""
+                    db_path = os.path.join(ws_root, ".cache", "codebase_index_ext.db")
+                depth = int(args.get("depth") if args.get("depth") is not None else 2)
+                query = str(args.get("query") or "")
+                inc_raw = args.get("include_symbols")
+                include_symbols = True if inc_raw is None else bool(inc_raw)
+                max_entries = int(args.get("max_entries") if args.get("max_entries") is not None else 80)
+                return map_codebase_view(
+                    idx_root,
+                    subpath=subpath,
+                    depth=depth,
+                    query=query,
+                    include_symbols=include_symbols,
+                    max_entries=max_entries,
+                    db_path=db_path,
+                )
+            except Exception as e:
+                return f"Notice: Error mapping codebase '{path}': {str(e)}"
 
         @self.registry.register("organize_files")
         def handle_organize_files(args: Dict[str, Any]) -> str:
@@ -3276,19 +3389,37 @@ class GemmaToolRegistry:
                     return raw_out + "\n[HINT: PowerShell does not support bash '<<' heredocs; use write_file/patch_file or PowerShell here-strings (@' ... '@ | Set-Content path).]"
                 return raw_out
 
-            if self.app and hasattr(self.app, "run_terminal_drawer_command"):
-                return _append_ps_hint(str(self.app.run_terminal_drawer_command(cmd, cwd=target_cwd)))
+            otl_offload = bool(args.get("otl_offload", False))
+            raw_timeout = args.get("timeout_sec")
             try:
-                _cancel_ev = getattr(self.app, "tool_cancel_event", None) if self.app else None
-                _proc_reg = (
-                    getattr(self.app, "_active_tool_procs", None),
-                    getattr(self.app, "_active_tool_procs_lock", None),
-                ) if self.app else None
-                proc = run_shell_command(cmd, cwd=target_cwd, timeout=30, cancel_event=_cancel_ev, proc_registry=_proc_reg)
-                out = (proc.stdout or "") + (f"\n[STDERR]\n{proc.stderr}" if proc.stderr else "")
-                return _append_ps_hint(out.strip() or f"(Command exited with code {proc.returncode})")
-            except Exception as e:
-                return f"Notice: Terminal command failed: {e}"
+                eff_timeout = max(5, min(14400, int(raw_timeout))) if raw_timeout is not None and str(raw_timeout).strip() != "" else (3600 if otl_offload else 30)
+            except (TypeError, ValueError):
+                eff_timeout = 3600 if otl_offload else 30
+
+            def _exec_terminal() -> str:
+                if self.app and hasattr(self.app, "run_terminal_drawer_command"):
+                    try:
+                        return _append_ps_hint(str(self.app.run_terminal_drawer_command(cmd, cwd=target_cwd, timeout=eff_timeout)))
+                    except TypeError:
+                        return _append_ps_hint(str(self.app.run_terminal_drawer_command(cmd, cwd=target_cwd)))
+                try:
+                    _cancel_ev = getattr(self.app, "tool_cancel_event", None) if self.app else None
+                    _proc_reg = (
+                        getattr(self.app, "_active_tool_procs", None),
+                        getattr(self.app, "_active_tool_procs_lock", None),
+                    ) if self.app else None
+                    proc = run_shell_command(cmd, cwd=target_cwd, timeout=eff_timeout, cancel_event=_cancel_ev, proc_registry=_proc_reg)
+                    out = (proc.stdout or "") + (f"\n[STDERR]\n{proc.stderr}" if proc.stderr else "")
+                    return _append_ps_hint(out.strip() or f"(Command exited with code {proc.returncode})")
+                except Exception as e:
+                    return f"Notice: Terminal command failed: {e}"
+
+            if otl_offload and self.app and callable(getattr(self.app, "run_with_otl_offload", None)):
+                try:
+                    return str(self.app.run_with_otl_offload(_exec_terminal, reason=f"terminal: {cmd[:60]}"))
+                except Exception as e:
+                    return f"Notice: OTL terminal command failed: {e}"
+            return _exec_terminal()
 
         @self.registry.register("control_rgb")
         def handle_control_rgb(args: Dict[str, Any]) -> str:
@@ -3521,14 +3652,21 @@ class GemmaToolRegistry:
             include_thoughts = bool(args.get("include_thoughts", False))
             note = str(args.get("note") or "Shared conversation context from Serenity.").strip()
 
+            try:
+                from System.thought_isolation import strip_reasoning as _strip_share_reasoning
+            except ImportError:
+                from thought_isolation import strip_reasoning as _strip_share_reasoning
             turns_data = []
             if self.app and hasattr(self.app, "messages") and isinstance(self.app.messages, list):
                 raw_msgs = self.app.messages[-turn_count * 2 :]
                 for m in raw_msgs:
                     content = str(m.get("content", ""))
                     if not include_thoughts:
-                        content = re.sub(r"<(?:thought|think|reasoning)>.*?</(?:thought|think|reasoning)>", "", content, flags=re.DOTALL).strip()
-                    turns_data.append({"role": m.get("role", "user"), "content": content[:1500]})
+                        content = _strip_share_reasoning(content)
+                    c_lines = content.splitlines()
+                    if len(c_lines) > 200:
+                        content = "\n".join(c_lines[:200]) + f"\n... [showing 200 of {len(c_lines)} lines]"
+                    turns_data.append({"role": m.get("role", "user"), "content": content})
 
             target_lvl = _optional_target_level(args.get("target_level"))
             dispatch_fn = getattr(self.courier, "dispatch_s2s_packet", None)
@@ -4485,16 +4623,17 @@ class GemmaToolRegistry:
                 return f"Notice: Tool '{call_name}' is not recognized in the registry. Please answer directly using your baseline knowledge."
         except Exception as e:
             return f"Notice: Tool '{call_name}' execution encountered an issue ({str(e)}). Please answer using available knowledge."
-        if apply_tool_output_guard is not None:
-            try:
-                result = apply_tool_output_guard(result, call_name, cfg_dict)
-            except Exception:
-                pass
-        if enforce_tool_cap is not None:
-            try:
-                return enforce_tool_cap(result, cfg_dict)
-            except Exception:
-                return result
+        if call_name != "delegate_subtask":
+            if apply_tool_output_guard is not None:
+                try:
+                    result = apply_tool_output_guard(result, call_name, cfg_dict)
+                except Exception:
+                    pass
+            if enforce_tool_cap is not None:
+                try:
+                    return enforce_tool_cap(result, cfg_dict)
+                except Exception:
+                    return result
         return result
 
     def get_definitions(self, level: int = 1, user_query: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -4534,6 +4673,7 @@ class GemmaToolRegistry:
                 "write_file",
                 "patch_file",
                 "list_directory",
+                "map_codebase",
                 "organize_files",
                 "run_terminal_command",
                 "mcsp_circuit_sandbox",
@@ -4551,6 +4691,7 @@ class GemmaToolRegistry:
                 allowed_names.update({"generate_image", "generate_video"})
             if re.search(r'(?i)\b(?:cpu|gpu|vram|ram|utilization|system stats|hardware|temp)\b', uq):
                 allowed_names.add("get_system_stats")
+            allowed_names.add("wait_timer")
             if re.search(r'(?i)\b(?:lean4?|theorem|proof|barrier|arxiv|eccc|complexity|mcsp|circuit|truth.?table)\b', uq):
                 allowed_names.update({"research_knowledge_search", "lean4_verify", "mcsp_circuit_sandbox"})
                 if not is_offline:
@@ -4558,6 +4699,7 @@ class GemmaToolRegistry:
         else:
             allowed_names = {
                 "get_system_stats",
+                "wait_timer",
                 "control_rgb",
                 "generate_image",
                 "generate_video",
@@ -4566,6 +4708,7 @@ class GemmaToolRegistry:
                 "write_file",
                 "patch_file",
                 "list_directory",
+                "map_codebase",
                 "organize_files",
                 "control_serenitydev",
                 "run_terminal_command",

@@ -315,9 +315,18 @@ def run_retrain_recipe(
             verify_p.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in v_weights) + "\n", encoding="utf-8")
         _log(f"[Cycle {c}/{max_cycles}] QA Router: weights={routed['weights_count']} | fts5={routed['fts_count']} | carryover={len(double_down_carryover)}")
         rollouts: List[Dict[str, Any]] = []
-        for idx, row in enumerate(train_rows):
-            rec = solver.format_rollout_record(row["prompt"], f"<thought>Verify {domain} facts.</thought>\n{row['response']}")
-            rec["zpd_score"] = round(2.0 + ((idx * 1.3) % 6.0), 2)
+        for row in train_rows:
+            rec = solver.format_rollout_record(row["prompt"], str(row.get("response") or ""))
+            if row.get("thought"):
+                rec["thought"] = str(row["thought"])
+                rec["has_reasoning"] = True
+            if "zpd_score" in row and isinstance(row["zpd_score"], (int, float)):
+                rec["zpd_score"] = float(row["zpd_score"])
+            elif "quality_score" in row and isinstance(row["quality_score"], (int, float)):
+                # Map 1..5 rubric onto 2.0..8.0 ZPD band cleanly (no synthetic modulo)
+                rec["zpd_score"] = round(2.0 + (max(1.0, min(5.0, float(row["quality_score"]))) - 1.0) * 1.5, 2)
+            else:
+                rec["zpd_score"] = 5.0
             rollouts.append(rec)
         zpd_kept = gate.filter_zpd_candidates(rollouts) or rollouts
         zpd_jsonl = c_dir / "zpd_train.jsonl"

@@ -106,11 +106,18 @@ def save_autonomy_settings_vars(app: Any, vars_dict: Dict[str, Any]) -> None:
         cfg["allow_cecilia_prompt_override"] = bool(vars_dict["allow_cecilia_override_var"].get())
 
     cfg["max_subagent_access_tier"] = _safe_int("max_access_tier_var", 2, 0, 5)
-    cfg["max_tokens_per_step"] = _safe_int("max_step_tok_var", 4096, 256, 32768)
-    cfg["max_tokens_per_cycle"] = _safe_int("max_cycle_tok_var", 32000, 1024, 256000)
-    cfg["max_session_tokens"] = _safe_int("max_session_tok_var", 250000, 4096, 5000000)
-    cfg["tool_output_token_cap"] = _safe_int("tool_cap_tok_var", 3072, 256, 16384)
-    cfg["compact_trigger_pct"] = _safe_int("compact_pct_var", 80, 50, 95)
+    # Canonical Budget & Limits entries live in Tab 5 (budget_limits.save_budget_vars);
+    # only fall back to legacy autonomy vars when budget_*_var are absent.
+    if "budget_step_var" not in vars_dict:
+        cfg["max_tokens_per_step"] = _safe_int("max_step_tok_var", 16384, 256, 1048576)
+    if "budget_cycle_var" not in vars_dict:
+        cfg["max_tokens_per_cycle"] = _safe_int("max_cycle_tok_var", 131072, 1024, 1048576)
+    if "budget_session_var" not in vars_dict:
+        cfg["max_session_tokens"] = _safe_int("max_session_tok_var", 5000000, 4096, 100000000)
+    if "budget_tool_var" not in vars_dict:
+        cfg["tool_output_token_cap"] = _safe_int("tool_cap_tok_var", 32768, 256, 1048576)
+    if "compact_trigger_var" not in vars_dict:
+        cfg["compact_trigger_pct"] = _safe_int("compact_pct_var", 97, 50, 97)
 
 
 def ensure_research_orchestrator(app: Any) -> AutonomousResearchOrchestrator:
@@ -170,6 +177,76 @@ def launch_research_campaign_dialog(app: Any, parent: Optional[tk.Widget] = None
                 pq.put({"status": "log_update", "content": f"\n[RESEARCH ERROR] {exc}\n"})
 
     threading.Thread(target=_worker, daemon=True).start()
+
+
+def inject_access_tier_controls(
+    parent: tk.Widget,
+    app: Any,
+    vars_dict: Dict[str, Any],
+    bind_radio_contrast_fn: Optional[Callable] = None,
+) -> tk.LabelFrame:
+    """Renders Tool Call Access Tier (0-5) push-radios and warning banner (Tab 5: Security, Access & Limits)."""
+    cfg = getattr(app, "config", {}) or {}
+    if "max_access_tier_var" not in vars_dict:
+        vars_dict["max_access_tier_var"] = tk.StringVar(
+            value=str(cfg.get("max_subagent_access_tier", DEFAULT_AUTONOMY_CONFIG["max_subagent_access_tier"]))
+        )
+    bg = THEME["bg_color"]
+    fg = THEME["fg_color"]
+    w_bg = THEME["widget_bg_color"]
+    accent = THEME["electric_blue"]
+
+    tier_lf = tk.LabelFrame(
+        parent, text="Tool Call Access Tier (0-5)",
+        bg=bg, fg=accent, font=app.fonts["bold"], padx=8, pady=6,
+    )
+    tier_lf.pack(fill=tk.X, pady=(8, 6))
+
+    tier_row = tk.Frame(tier_lf, bg=bg)
+    tier_row.pack(anchor="w", pady=(2, 4))
+    tier_rbs = []
+    for val, txt, tip in [
+        ("0", "T0 Read-Only", "Inference + Kiwix ZIM + local FTS5 KB only."),
+        ("1", "T1 Research Net", "T0 + live arXiv/ECCC/web lookups (when not offline)."),
+        ("2", "T2 Lean Compute", "T1 + sandboxed Lean 4 CLI verifier + SQLite ledger writes."),
+        ("3", "T3 MCP / DAG", "T2 + SemanticVault compaction + SerenityDev MCP (72h Vault gate)."),
+        ("4", "T4 Auto (Ask High-Risk)", "Level 4: auto-approves non-high-risk calls; prompts for actual high-risk commands."),
+        ("5", "T5 Unrestricted", "LES009 Level 5 Unrestricted Autonomy: no popups, no guards, full execution."),
+    ]:
+        rb = tk.Radiobutton(
+            tier_row, text=txt, variable=vars_dict["max_access_tier_var"], value=val,
+            indicatoron=False, bg=w_bg, fg="#ff6666" if val in ("4", "5") else fg,
+            selectcolor="#cc2222" if val in ("4", "5") else accent,
+            activebackground=accent, activeforeground="#000000", font=app.fonts["ui_small"], padx=5,
+        )
+        rb.pack(side=tk.LEFT, padx=2)
+        ToolTip(rb, tip, app=app)
+        tier_rbs.append((rb, val))
+    if bind_radio_contrast_fn:
+        bind_radio_contrast_fn(vars_dict["max_access_tier_var"], tier_rbs)
+
+    tier_warn_lbl = tk.Label(tier_lf, text="", bg=bg, fg="#ff5555", font=app.fonts["ui_small"])
+    tier_warn_lbl.pack(anchor="w", pady=(0, 2))
+
+    def _sync_tier_warning(*_args):
+        t = str(vars_dict["max_access_tier_var"].get())
+        if t == "5":
+            tier_warn_lbl.config(text="WARNING: Level 5 = Unrestricted Autonomy. NO pop-ups, NO guards - full uninterrupted execution.", fg="#ff5555")
+        elif t == "4":
+            tier_warn_lbl.config(text="Level 4: Auto-approves non-high-risk commands; prompts for actual high-risk calls.", fg="#ff8844")
+        elif t == "3":
+            vm = getattr(app, "vault_manager", None)
+            vet = bool(vm and hasattr(vm, "has_full_repo_read_access") and vm.has_full_repo_read_access(72.0))
+            tier_warn_lbl.config(
+                text="Tier 3 Verified (72h Veteran Vault Active)." if vet else "Note: Tier 3 repo/MCP scope requires an unlocked 72h+ Vault profile.",
+                fg="#00ff88" if vet else "#ffaa44",
+            )
+        else:
+            tier_warn_lbl.config(text="Sandboxed execution active.", fg="#888888")
+
+    vars_dict["max_access_tier_var"].trace_add("write", _sync_tier_warning)
+    _sync_tier_warning()
+    return tier_lf
 
 
 def inject_agents_tab_autonomy_controls(
@@ -380,69 +457,6 @@ def inject_agents_tab_autonomy_controls(
         mode_rbs.append((rb, val))
     if bind_radio_contrast_fn:
         bind_radio_contrast_fn(vars_dict["autonomy_mode_var"], mode_rbs)
-
-    # Max Subagent Access Tier push-radios (0..5)
-    tk.Label(auto_lf, text="Max Subagent Access Tier:", bg=bg, fg=accent, font=app.fonts["ui_label"]).pack(anchor="w")
-    tier_row = tk.Frame(auto_lf, bg=bg)
-    tier_row.pack(anchor="w", pady=(2, 4))
-    tier_rbs = []
-    for val, txt, tip in [
-        ("0", "T0 Read-Only", "Inference + Kiwix ZIM + local FTS5 KB only."),
-        ("1", "T1 Research Net", "T0 + live arXiv/ECCC/web lookups (when not offline)."),
-        ("2", "T2 Lean Compute", "T1 + sandboxed Lean 4 CLI verifier + SQLite ledger writes."),
-        ("3", "T3 MCP / DAG", "T2 + SemanticVault compaction + SerenityDev MCP (72h Vault gate)."),
-        ("4", "T4 Auto (Ask High-Risk)", "Level 4: auto-approves non-high-risk calls; prompts for actual high-risk commands."),
-        ("5", "T5 Unrestricted", "LES009 Level 5 Unrestricted Autonomy: no popups, no stalls, no guards."),
-    ]:
-        rb = tk.Radiobutton(
-            tier_row, text=txt, variable=vars_dict["max_access_tier_var"], value=val,
-            indicatoron=False, bg=w_bg, fg="#ff6666" if val in ("4", "5") else fg,
-            selectcolor="#cc2222" if val in ("4", "5") else accent,
-            activebackground=accent, activeforeground="#000000", font=app.fonts["ui_small"], padx=5,
-        )
-        rb.pack(side=tk.LEFT, padx=2)
-        ToolTip(rb, tip, app=app)
-        tier_rbs.append((rb, val))
-    if bind_radio_contrast_fn:
-        bind_radio_contrast_fn(vars_dict["max_access_tier_var"], tier_rbs)
-
-    tier_warn_lbl = tk.Label(auto_lf, text="", bg=bg, fg="#ff5555", font=app.fonts["ui_small"])
-    tier_warn_lbl.pack(anchor="w", pady=(0, 4))
-
-    def _sync_tier_warning(*_args):
-        t = str(vars_dict["max_access_tier_var"].get())
-        if t == "5":
-            tier_warn_lbl.config(text="WARNING: Level 5 = Unrestricted Autonomy. NO pop-ups, NO guards - full uninterrupted execution.", fg="#ff5555")
-        elif t == "4":
-            tier_warn_lbl.config(text="Level 4: Auto-approves non-high-risk commands; prompts for actual high-risk calls.", fg="#ff8844")
-        elif t == "3":
-            vm = getattr(app, "vault_manager", None)
-            vet = bool(vm and hasattr(vm, "has_full_repo_read_access") and vm.has_full_repo_read_access(72.0))
-            tier_warn_lbl.config(
-                text="Tier 3 Verified (72h Veteran Vault Active)." if vet else "Note: Tier 3 repo/MCP scope requires an unlocked 72h+ Vault profile.",
-                fg="#00ff88" if vet else "#ffaa44",
-            )
-        else:
-            tier_warn_lbl.config(text="Sandboxed execution active.", fg="#888888")
-
-    vars_dict["max_access_tier_var"].trace_add("write", _sync_tier_warning)
-    _sync_tier_warning()
-
-    # Token Circuit Breakers Row
-    tok_grid = tk.Frame(auto_lf, bg=bg)
-    tok_grid.pack(fill=tk.X, pady=(4, 2))
-    for lbl_txt, v_key, width, tip in [
-        ("Step Max:", "max_step_tok_var", 7, "Output cap per subagent call."),
-        ("Cycle Cap:", "max_cycle_tok_var", 7, "Total tokens per research cycle."),
-        ("Session Cap:", "max_session_tok_var", 8, "Global circuit breaker before auto-pausing."),
-        ("Tool Cap:", "tool_cap_tok_var", 6, "Hard ceiling on injected ZIM/arXiv/Lean logs."),
-        ("Compact %:", "compact_pct_var", 4, "Context occupancy % triggering compaction."),
-    ]:
-        tk.Label(tok_grid, text=lbl_txt, bg=bg, fg=fg, font=app.fonts["ui_small"]).pack(side=tk.LEFT, padx=(4, 2))
-        e = tk.Entry(tok_grid, textvariable=vars_dict[v_key], width=width, bg=w_bg, fg=fg, insertbackground=accent)
-        bind_entry_limit(e, max_len=8)
-        e.pack(side=tk.LEFT, padx=(0, 6))
-        ToolTip(e, tip, app=app)
 
     store = LevelProfileManager.load(app=app)
 

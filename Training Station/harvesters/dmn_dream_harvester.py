@@ -18,9 +18,48 @@ class DmnDreamHarvester:
         history_dir: Optional[str] = None
     ):
         base_dir = Path(__file__).resolve().parents[2] # harvesters -> Training Station -> Environment M
-        self.vault_db_path = vault_db_path or str(base_dir / "Users" / "Default" / "semantic_vault.db")
+        self.base_dir = base_dir
+        self.vault_db_path = vault_db_path or self._resolve_default_vault_db(base_dir)
         self.rlhf_log_path = rlhf_log_path or str(base_dir / "System" / "rlhf_logs.json")
         self.history_dir = history_dir or str(base_dir / "History")
+        self._unseal_vault: Any = None
+        self._unseal_init_tried: bool = False
+
+    @staticmethod
+    def _resolve_default_vault_db(base_dir: Path) -> str:
+        """Resolve active user's semantic_vault.db from System/config.json, falling back to Default."""
+        cfg_path = base_dir / "System" / "config.json"
+        if cfg_path.is_file():
+            try:
+                cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+                uname = str(cfg.get("username") or "").strip()
+                if uname:
+                    cand = base_dir / "Users" / uname / "semantic_vault.db"
+                    if cand.is_file():
+                        return str(cand)
+            except Exception:
+                pass
+        return str(base_dir / "Users" / "Default" / "semantic_vault.db")
+
+    def _maybe_unseal(self, value: Optional[str], field_ctx: str) -> Optional[str]:
+        """Decrypt PQC-sealed (`pqc_v2:...`) vault columns via SemanticVault._unseal when present."""
+        if not isinstance(value, str) or not value.startswith("pqc_v2:"):
+            return value
+        if not self._unseal_init_tried:
+            self._unseal_init_tried = True
+            try:
+                if str(self.base_dir) not in sys.path:
+                    sys.path.insert(0, str(self.base_dir))
+                from System.semantic_vault import SemanticVault
+                self._unseal_vault = SemanticVault(db_path=self.vault_db_path)
+            except Exception:
+                self._unseal_vault = None
+        if self._unseal_vault is not None:
+            try:
+                return self._unseal_vault._unseal(value, field_ctx)
+            except Exception:
+                return value
+        return value
 
     def harvest_rlhf_misses(self, min_rating: int = -1) -> List[Dict[str, Any]]:
         """Harvests downvoted interactions needing counterfactual correction."""
@@ -60,7 +99,7 @@ class DmnDreamHarvester:
             """, (limit,))
             for r in cursor.fetchall():
                 insights.append({
-                    "insight": r["insight"],
+                    "insight": self._maybe_unseal(r["insight"], "semantic:insight"),
                     "concept_family": r["concept_family"],
                     "importance_weight": r["importance_weight"],
                     "dominance_weight": r["dominance_weight"]
@@ -94,8 +133,8 @@ class DmnDreamHarvester:
             for r in cursor.fetchall():
                 records.append({
                     "source": "dmn_trace_bucket",
-                    "tool_calls_json": r["tool_calls_json"],
-                    "reasoning_trace": r["reasoning_trace"],
+                    "tool_calls_json": self._maybe_unseal(r["tool_calls_json"], "semantic:tool_calls_json"),
+                    "reasoning_trace": self._maybe_unseal(r["reasoning_trace"], "semantic:reasoning_trace"),
                     "timestamp": r["timestamp"],
                 })
             conn.close()

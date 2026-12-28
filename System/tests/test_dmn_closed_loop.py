@@ -17,8 +17,10 @@ def test_trainer_level_prefers_teach_and_judge():
     assert j1 == {"job": "judge_outputs", "actor_level": 6, "target_level": 2}
     j2 = select_next_job(5, plans, {"needs_judge": [], "needs_qa": [3]})
     assert j2 == {"job": "teach_qa", "actor_level": 5, "target_level": 3}
-    j3 = select_next_job(7, plans, {"needs_judge": [], "needs_qa": []})
+    j3 = select_next_job(6, plans, {"needs_judge": [], "needs_qa": []})
     assert j3["job"] == "trainer_self_improve"
+    j4 = select_next_job(7, plans, {"needs_judge": [], "needs_qa": []})
+    assert j4["job"] == "none" and j4.get("reason") == "dmn_excluded_level"
 
 
 def test_target_level_prefers_self_improvement_over_qa():

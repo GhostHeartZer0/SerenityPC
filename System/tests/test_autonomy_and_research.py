@@ -72,9 +72,9 @@ def test_access_tier_gates_and_tool_truncation(monkeypatch):
     ok_off, _ = check_access_tier(AccessTier.RESEARCH_NET, AccessTier.AUTONOMOUS_SYS, app, require_network=True)
     assert not ok_off
 
-    capped = truncate_tool_output("A" * 20000, token_cap=256)
+    capped = truncate_tool_output("\n".join(f"line {i}" for i in range(1000)), token_cap=256)
     assert "TRUNCATED" in capped
-    assert len(capped) < 2000
+    assert len(capped.splitlines()) < 300
 
 
 def test_llama_server_args_verified_flags():

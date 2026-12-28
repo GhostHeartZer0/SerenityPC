@@ -132,11 +132,18 @@ def run_automated_dr_zero(
                 off = proposer.generate_proposals_offline([{"content": f"{row['prompt']} {row['response']}", "source": row.get("id", "seed")}], domain=domain)
                 prop = off[0] if off else {"prompt": row["prompt"], "complexity_depth": 3}
             prop_prompt = prop["prompt"]
-            raw_solver = f"<thought>Check {domain} facts for {row['id']}.</thought>\n{row['response']}"
-            rec = solver.format_rollout_record(prop_prompt, raw_solver)
-            # Use proposer complexity_depth in [1..5] mapped onto [min_zpd..max_zpd] or fallback stride
-            depth = float(prop.get("complexity_depth") or 3.0)
-            rec["zpd_score"] = round(min_zpd + ((depth - 1.0) / 4.0) * max(1.0, (max_zpd - min_zpd)), 2) if idx < len(llm_props) else round(min_zpd + ((idx * 1.3) % max(1.0, (max_zpd - min_zpd + 2.0))), 2)
+            rec = solver.format_rollout_record(prop_prompt, str(row.get("response") or ""))
+            if row.get("thought"):
+                rec["thought"] = str(row["thought"])
+                rec["has_reasoning"] = True
+            # Use proposer complexity_depth in [1..5] mapped onto [min_zpd..max_zpd], else mid-band 5.0
+            if idx < len(llm_props) and prop.get("complexity_depth") is not None:
+                depth = float(prop.get("complexity_depth") or 3.0)
+                rec["zpd_score"] = round(min_zpd + ((depth - 1.0) / 4.0) * max(1.0, (max_zpd - min_zpd)), 2)
+            elif "zpd_score" in row and isinstance(row["zpd_score"], (int, float)):
+                rec["zpd_score"] = float(row["zpd_score"])
+            else:
+                rec["zpd_score"] = round((min_zpd + max_zpd) / 2.0, 2)
             rollouts.append(rec)
 
         _log(f"[Cycle {c}/{cycles}] Stage 3: Style Transplant + ZPD Filter [{min_zpd}, {max_zpd}]...")

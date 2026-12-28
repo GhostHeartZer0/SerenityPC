@@ -20,6 +20,9 @@ except Exception:  # graceful degradation if harvesters package is unavailable
 
 TRAINER_LEVELS = (5, 6, 7)
 TARGET_LEVELS = (1, 2, 3, 4)
+# LES011 Night 1 guard (2026-12-26/27): Lvl 7 (Cecilia) is human-led only.
+# All automated DMN training, ingestion, and LoRA merge loops must bypass Lvl 7.
+DMN_EXCLUDED_LEVELS = [7]
 STAGES = ("STUDY", "TEST_JUDGE", "LORA_STEP", "WRINGER_GATE", "MERGE")
 
 
@@ -30,14 +33,20 @@ def select_next_job(
 ) -> Dict[str, Any]:
     """Locality-aware job selector based on the currently loaded/paused level."""
     lvl = int(paused_level)
+    # LES011 Night 1 guard: excluded levels (Lvl 7 / Cecilia) are never
+    # trained, judged, QA'd, or merged by automated loops.
+    if lvl in DMN_EXCLUDED_LEVELS:
+        return {"job": "none", "actor_level": lvl, "target_level": lvl, "reason": "dmn_excluded_level"}
     if lvl in TRAINER_LEVELS:
         # Prefer teach/judge jobs for queued target levels, else trainer self-improvement
         for tgt in backlog.get("needs_judge", []):
-            if str(tgt) in level_plans and level_plans[str(tgt)].get("enabled", True):
+            if str(tgt) in level_plans and level_plans[str(tgt)].get("enabled", True) and int(tgt) not in DMN_EXCLUDED_LEVELS:
                 return {"job": "judge_outputs", "actor_level": lvl, "target_level": int(tgt)}
         for tgt in backlog.get("needs_qa", []):
-            if str(tgt) in level_plans and level_plans[str(tgt)].get("enabled", True):
+            if str(tgt) in level_plans and level_plans[str(tgt)].get("enabled", True) and int(tgt) not in DMN_EXCLUDED_LEVELS:
                 return {"job": "teach_qa", "actor_level": lvl, "target_level": int(tgt)}
+        if lvl in DMN_EXCLUDED_LEVELS:
+            return {"job": "none", "actor_level": lvl, "target_level": lvl, "reason": "dmn_excluded_level"}
         return {"job": "trainer_self_improve", "actor_level": lvl, "target_level": lvl}
 
     # Target levels (1-4): prefer self-improvement (drills/QLoRA/gate) over raw Q&A generation
@@ -63,6 +72,7 @@ class DmnClosedLoopRunner:
         merge_threshold: float = 0.15,
         level_plans: Optional[Dict[str, Any]] = None,
         evacuate_vram_cb: Optional[Callable[[], None]] = None,
+        restore_vram_cb: Optional[Callable[[], None]] = None,
         log_cb: Optional[Callable[[str], None]] = None,
         dry_run: bool = False,
     ):
@@ -72,6 +82,7 @@ class DmnClosedLoopRunner:
         self.merge_threshold = float(merge_threshold)
         self.level_plans = level_plans or {str(i): {"enabled": True} for i in range(1, 8)}
         self.evacuate_vram_cb = evacuate_vram_cb
+        self.restore_vram_cb = restore_vram_cb
         self.log_cb = log_cb
         self.dry_run = bool(dry_run)
         self.state: Dict[str, Any] = self._load_state()
@@ -118,7 +129,14 @@ class DmnClosedLoopRunner:
         if not plan.get("enabled", True):
             return {"status": "skipped_disabled", "level": paused_level}
 
+        # LES011 Night 1 guard: Lvl 7 (Cecilia) is bypassed by all automated
+        # DMN training / ingestion / LoRA merge loops. Human-led only.
+        if int(paused_level) in DMN_EXCLUDED_LEVELS:
+            return {"status": "skipped_dmn_excluded", "level": paused_level}
+
         job = select_next_job(paused_level, self.level_plans, self.state.get("backlog", {}))
+        if job.get("job") == "none" or int(job.get("target_level", paused_level)) in DMN_EXCLUDED_LEVELS:
+            return {"status": "skipped_dmn_excluded", "level": paused_level, "job": job}
         target_lvl = job["target_level"]
         rec = self._level_rec(target_lvl)
         stage = rec.get("stage", "STUDY")
@@ -180,12 +198,18 @@ class DmnClosedLoopRunner:
                     self._log(f"[DMN-LOOP] targeted suite write failed (non-fatal): {exc}")
             rec["eval_mode"] = "targeted_dmn"
             rec["targeted_suite_size"] = len(targeted_suite)
-            ev = run_verification_eval(
-                eval_input,
-                base_model=base_model,
-                candidate_model=base_model,
-                dry_run=self.dry_run,
-            )
+            if not self.dry_run and self.evacuate_vram_cb:
+                self.evacuate_vram_cb()
+            try:
+                ev = run_verification_eval(
+                    eval_input,
+                    base_model=base_model,
+                    candidate_model=base_model,
+                    dry_run=self.dry_run,
+                )
+            finally:
+                if not self.dry_run and self.restore_vram_cb:
+                    self.restore_vram_cb()
             rec["baseline_score"] = float(ev.get("base_pct", 0.0)) / 10.0
             # LES 004 §2: enforce ZPD band filtering (2.0-8.0 on the 0-10 scale)
             # before flagging ready_for_lora; persist filtered JSONL + baseline levels.
@@ -236,16 +260,20 @@ class DmnClosedLoopRunner:
                 return {"status": "interrupted", "stage": "LORA_STEP"}
             if self.evacuate_vram_cb:
                 self.evacuate_vram_cb()
-            train_res = run_retrain_recipe(
-                str(self.station_config_path),
-                domain=f"dmn_lvl{target_lvl}",
-                base_model=base_model or "gemma-4-e2b",
-                source_path=self.study_sources[0] if self.study_sources else "",
-                max_cycles=1,
-                pairs_per_cycle=24,
-                dry_run=self.dry_run,
-                log_cb=self._log,
-            )
+            try:
+                train_res = run_retrain_recipe(
+                    str(self.station_config_path),
+                    domain=f"dmn_lvl{target_lvl}",
+                    base_model=base_model or "gemma-4-e2b",
+                    source_path=self.study_sources[0] if self.study_sources else "",
+                    max_cycles=1,
+                    pairs_per_cycle=24,
+                    dry_run=self.dry_run,
+                    log_cb=self._log,
+                )
+            finally:
+                if self.restore_vram_cb:
+                    self.restore_vram_cb()
             rec["adapter_dir"] = str(train_res.get("adapter_dir", work_dir / "adapter"))
             rec["candidate_score"] = float(train_res.get("candidate_score", rec.get("baseline_score", 0.0) + self.merge_threshold))
             # LES 004 §3: persist the FULL candidate report (per-level scores,
@@ -288,12 +316,18 @@ class DmnClosedLoopRunner:
             rec["gate_min_level_delta"] = float(verdict.get("min_level_delta", 0.0))
             merged = False
             if verdict["passed"] and not self.dry_run and base_hf_dir and rec.get("adapter_dir"):
-                forge = GgufForge(str(self.station_config_path))
-                manifest = forge.merge_and_forge(
-                    base_hf_dir=base_hf_dir,
-                    adapter_dir=rec["adapter_dir"],
-                    output_gguf=str(work_dir / f"lvl{target_lvl}_merged.gguf"),
-                )
+                if self.evacuate_vram_cb:
+                    self.evacuate_vram_cb()
+                try:
+                    forge = GgufForge(str(self.station_config_path))
+                    manifest = forge.merge_and_forge(
+                        base_hf_dir=base_hf_dir,
+                        adapter_dir=rec["adapter_dir"],
+                        output_gguf=str(work_dir / f"lvl{target_lvl}_merged.gguf"),
+                    )
+                finally:
+                    if self.restore_vram_cb:
+                        self.restore_vram_cb()
                 merged = (manifest is True) or (
                     isinstance(manifest, dict) and manifest.get("status") == "completed"
                 )

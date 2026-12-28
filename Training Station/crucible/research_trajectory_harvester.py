@@ -16,7 +16,7 @@ import os
 import re
 import sqlite3
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 
 DEFAULT_STATE_DB = r"S:\LLM\M Data\research_state.db"
@@ -53,12 +53,39 @@ def _strip_lean_comments(code: str) -> str:
     return "".join(out)
 
 
-def compute_lean_grpo_reward(lean_code: str, returncode: int, diagnostics: str) -> float:
+def compute_lean_grpo_partial_cap(
+    step: int,
+    total_steps: int,
+    start_cap: float = 0.35,
+    end_cap: float = 0.15,
+    anneal_fraction: float = 0.45,
+) -> float:
+    """Linearly anneal Lean 4 partial-reward ceiling from start_cap -> end_cap over first anneal_fraction of steps."""
+    if total_steps <= 0 or anneal_fraction <= 0.0:
+        return round(float(end_cap), 4)
+    anneal_steps = max(1.0, float(total_steps) * float(anneal_fraction))
+    t = min(1.0, max(0.0, float(step) / anneal_steps))
+    return round(float(start_cap) + (float(end_cap) - float(start_cap)) * t, 4)
+
+
+def compute_lean_grpo_reward(
+    lean_code: str,
+    returncode: int,
+    diagnostics: str,
+    *,
+    partial_cap: float = 0.35,
+    step: Optional[int] = None,
+    total_steps: Optional[int] = None,
+    partial_start: float = 0.35,
+    partial_end: float = 0.15,
+    anneal_fraction: float = 0.45,
+) -> float:
     """
     Deterministic, zero-noise GRPO reward oracle for Lean 4 verification trajectories:
     - +1.0 for sorry-free zero-error verified proofs
     - -0.5 for cheat attempts (`sorry`, `admit`, `axiom`, `unsafe`) or empty code
-    - Shaped partial reward in [0.05, 0.60] based on how deep the first compiler error occurs
+    - Shaped partial reward in [0.05, cap] based on how deep the first compiler error occurs
+      (cap defaults to 0.35, or linearly anneals partial_start -> partial_end over anneal_fraction when step/total_steps given)
     """
     if not lean_code or not lean_code.strip():
         return -0.5
@@ -74,7 +101,13 @@ def compute_lean_grpo_reward(lean_code: str, returncode: int, diagnostics: str) 
     first_err_line = int(m_line.group(1)) if m_line else 1
     total_lines = max(1, len(lean_code.splitlines()))
     progress = min(1.0, max(0.0, (first_err_line - 1) / total_lines))
-    return round(0.05 + 0.55 * progress, 4)
+    cap = (
+        compute_lean_grpo_partial_cap(step, total_steps, start_cap=partial_start, end_cap=partial_end, anneal_fraction=anneal_fraction)
+        if (step is not None and total_steps is not None)
+        else float(partial_cap)
+    )
+    floor = min(0.05, cap)
+    return round(floor + max(0.0, cap - floor) * progress, 4)
 
 
 def export_research_trajectories(

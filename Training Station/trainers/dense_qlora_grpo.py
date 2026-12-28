@@ -228,9 +228,26 @@ def _format_record_text(row: Dict[str, Any], tokenizer: Any = None) -> str:
     if "messages" in row and isinstance(row["messages"], list):
         if has_tpl:
             try:
-                return tokenizer.apply_chat_template(row["messages"], tokenize=False, add_generation_prompt=False)
-            except Exception:
-                pass
+                has_reasoning = any(
+                    isinstance(m, dict)
+                    and m.get("role") == "assistant"
+                    and bool(str(m.get("reasoning_content") or m.get("reasoning") or "").strip())
+                    for m in row["messages"]
+                )
+                tpl_kw: Dict[str, Any] = {
+                    "tokenize": False,
+                    "add_generation_prompt": False,
+                    "enable_thinking": has_reasoning,
+                }
+                if isinstance(row.get("tools"), list) and row["tools"]:
+                    tpl_kw["tools"] = row["tools"]
+                try:
+                    return tokenizer.apply_chat_template(row["messages"], **tpl_kw)
+                except TypeError:
+                    tpl_kw.pop("enable_thinking", None)
+                    return tokenizer.apply_chat_template(row["messages"], **tpl_kw)
+            except Exception as exc:
+                print(f"[!] WARNING: apply_chat_template failed on messages row ({exc}); falling back to plain format.")
         parts = []
         for m in row["messages"]:
             if isinstance(m, dict):
@@ -247,10 +264,114 @@ def _format_record_text(row: Dict[str, Any], tokenizer: Any = None) -> str:
                     tokenize=False,
                     add_generation_prompt=False,
                 )
-            except Exception:
-                pass
+            except Exception as exc:
+                print(f"[!] WARNING: apply_chat_template failed on QA row ({exc}); falling back to plain format.")
         return f"### Instruction:\n{prompt}\n\n### Response:\n{response}"
     return json.dumps(row, ensure_ascii=False)
+
+
+def _find_subseq(seq: List[int], needle: List[int], start: int = 0) -> int:
+    n_len = len(needle)
+    if n_len == 0 or start < 0:
+        return -1
+    limit = len(seq) - n_len + 1
+    for i in range(start, limit):
+        if seq[i : i + n_len] == needle:
+            return i
+    return -1
+
+
+def build_assistant_only_labels(input_ids: List[int], tokenizer: Any) -> List[int]:
+    """Build loss labels keeping ONLY assistant turns (including tool calls & turn-close tokens)
+    unmasked, while masking system, user, padding, and ALL tool-response spans to -100.
+
+    Handles Gemma 4 (`<|turn>model\\n` .. `<turn|>` with embedded `<|tool_response>...<tool_response|>`),
+    Gemma 2/3 (`<start_of_turn>model\\n` .. `<end_of_turn>`), and ChatML/Qwen/LFM3
+    (`<|im_start|>assistant\\n` .. `<|im_end|>` with `<tool_response>...</tool_response>`).
+    """
+    ids = list(input_ids)
+    labels = [-100] * len(ids)
+    if not ids:
+        return labels
+
+    def _enc(text: str) -> List[int]:
+        return list(tokenizer.encode(text, add_special_tokens=False))
+
+    # Candidate turn-envelope definitions: (open_marker, close_marker)
+    turn_specs = [
+        ("<|turn>model\n", "<turn|>"),
+        ("<start_of_turn>model\n", "<end_of_turn>"),
+        ("<|im_start|>assistant\n", "<|im_end|>"),
+    ]
+    matched_any_turn = False
+    for open_str, close_str in turn_specs:
+        open_ids = _enc(open_str)
+        close_ids = _enc(close_str)
+        if not open_ids:
+            continue
+        pos = _find_subseq(ids, open_ids, 0)
+        if pos == -1:
+            continue
+        matched_any_turn = True
+        while pos != -1:
+            body_start = pos + len(open_ids)
+            close_pos = _find_subseq(ids, close_ids, body_start) if close_ids else -1
+            body_end = (close_pos + len(close_ids)) if close_pos != -1 else len(ids)
+            labels[body_start:body_end] = ids[body_start:body_end]
+            pos = _find_subseq(ids, open_ids, body_end)
+        break
+
+    if not matched_any_turn:
+        # Unknown template: fall back to unmasking non-pad tokens so training isn't silently zero-loss,
+        # but still strip any tool-response spans below.
+        pad_id = getattr(tokenizer, "pad_token_id", None)
+        labels = [(-100 if (pad_id is not None and tid == pad_id) else tid) for tid in ids]
+
+    # Mask ALL tool-response blocks (critical for Gemma 4 where <|tool_response> lives inside <|turn>model)
+    tool_resp_specs = [
+        ("<|tool_response>", "<tool_response|>"),
+        ("<tool_response>", "</tool_response>"),
+    ]
+    for tr_open, tr_close in tool_resp_specs:
+        o_ids = _enc(tr_open)
+        c_ids = _enc(tr_close)
+        if not o_ids or not c_ids:
+            continue
+        pos = _find_subseq(ids, o_ids, 0)
+        while pos != -1:
+            c_pos = _find_subseq(ids, c_ids, pos + len(o_ids))
+            end_pos = (c_pos + len(c_ids)) if c_pos != -1 else len(ids)
+            for idx in range(pos, end_pos):
+                labels[idx] = -100
+            pos = _find_subseq(ids, o_ids, end_pos)
+
+    pad_id = getattr(tokenizer, "pad_token_id", None)
+    if pad_id is not None:
+        for idx, tid in enumerate(ids):
+            if tid == pad_id:
+                labels[idx] = -100
+    return labels
+
+
+def dump_label_mask_preview(input_ids: List[int], labels: List[int], tokenizer: Any, max_tokens: int = 160) -> str:
+    """Format a compact diagnostic dump showing MASKED vs TRAINED spans for pre-flight verification."""
+    n = min(len(input_ids), len(labels))
+    trained = sum(1 for i in range(n) if labels[i] != -100)
+    masked = n - trained
+    spans: List[str] = []
+    i = 0
+    shown = 0
+    while i < n and shown < max_tokens:
+        is_train = labels[i] != -100
+        j = i
+        while j < n and (labels[j] != -100) == is_train and (j - i) < 40:
+            j += 1
+        chunk = tokenizer.decode(input_ids[i:j], skip_special_tokens=False).replace("\n", "\\n")
+        tag = "TRAIN" if is_train else "MASK "
+        spans.append(f"  [{tag}] ({i:4d}..{j:4d}): {chunk[:120]}")
+        shown += (j - i)
+        i = j
+    return f"Mask summary: total={n} trained={trained} masked={masked}\n" + "\n".join(spans)
 
 
 def run_dense_training(
@@ -572,15 +693,34 @@ def run_dense_training(
             args=sft_args,
             **{tok_key: tokenizer},
         )
-        try:
-            from unsloth.chat_templates import train_on_responses_only
-            sample = raw_texts[0] if raw_texts else ""
-            if "<start_of_turn>model" in sample:
-                trainer = train_on_responses_only(trainer, instruction_part="<start_of_turn>user\n", response_part="<start_of_turn>model\n")
-            elif "<|im_start|>assistant" in sample:
-                trainer = train_on_responses_only(trainer, instruction_part="<|im_start|>user\n", response_part="<|im_start|>assistant\n")
-        except Exception:
-            pass
+        # Apply strict span-based loss masking (Gemma 4 <|turn> + <|tool_response>, Gemma 2/3, ChatML)
+        sample = raw_texts[0] if raw_texts else ""
+        has_known_tpl = any(
+            m in sample for m in ("<|turn>model", "<start_of_turn>model", "<|im_start|>assistant")
+        )
+        if has_known_tpl and getattr(trainer, "train_dataset", None) is not None:
+            def _mask_batch(batch: Dict[str, Any]) -> Dict[str, Any]:
+                batch_ids = batch.get("input_ids") or []
+                batch["labels"] = [build_assistant_only_labels(ids, tokenizer) for ids in batch_ids]
+                return batch
+            try:
+                trainer.train_dataset = trainer.train_dataset.map(_mask_batch, batched=True)
+                if len(trainer.train_dataset) > 0:
+                    ex0 = trainer.train_dataset[0]
+                    if "input_ids" in ex0 and "labels" in ex0:
+                        print("[MASK VERIFY]\n" + dump_label_mask_preview(ex0["input_ids"], ex0["labels"], tokenizer, max_tokens=120))
+            except Exception as exc:
+                print(f"[!] WARNING: Span loss-masking map failed ({exc}); trying unsloth train_on_responses_only fallback.")
+                try:
+                    from unsloth.chat_templates import train_on_responses_only
+                    if "<|turn>model" in sample:
+                        trainer = train_on_responses_only(trainer, instruction_part="<|turn>user\n", response_part="<|turn>model\n")
+                    elif "<start_of_turn>model" in sample:
+                        trainer = train_on_responses_only(trainer, instruction_part="<start_of_turn>user\n", response_part="<start_of_turn>model\n")
+                    elif "<|im_start|>assistant" in sample:
+                        trainer = train_on_responses_only(trainer, instruction_part="<|im_start|>user\n", response_part="<|im_start|>assistant\n")
+                except Exception as exc2:
+                    print(f"[!] WARNING: train_on_responses_only fallback failed ({exc2}).")
 
     train_result = trainer.train()
     model.save_pretrained(str(out_dir))

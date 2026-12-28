@@ -1,5 +1,7 @@
 # CODENAME W A I A
-- [ ] Add halt behavior to quick settings
+- [ ] Human verification: Restart `main.py` and test Serenity Prime `run_terminal_command(..., otl_offload=True)` on live Wringer/Unsloth run (verify offload -> free VRAM/RAM -> auto-reload).
+- [x] Optional parity port to `SerenityPC`: sync 2026-12-25 fixes (thought-leak isolation + quoted-marker protection, unconditional inline-think stop-string hygiene, line-based tool limits, subagent auto-continuation) from Environment M (`SerenityPC\tmp` was reference-only), Legacy too.
+- [x] Add halt behavior to quick settings
 - [ ] Clean `CHANGELOG.md` & filter `TODO.txt` (remove obsolete/already-verified items)
 - [x] tool calls swallow inline responses, subagents' output massdumps after run, can't see subagent progress and tools used (if any) *(v1.10.2 port: live `subagent_log`, collapsible subrun tags, tool-call logging, JSON-string `arguments`)*
 - [x] Offline P2P + S2S/U2U PQC dual-identity separation (`DualIdentityV2`, `/p2p/s2s` & `/p2p/u2u`, `set_peer_dead_drop`, `queued_offline`, `pair_serenity_peer` aliases/errors, S2S-only agent tools, U2U Mail Hub UI).
@@ -84,3 +86,22 @@ also tryna free up space, analyze codebase for old & outdated content, inferior 
   - [ ] Extract P2P / S2S / autonomy / deep-cook / research orchestration hooks -> `System/app_autonomy_mixin.py`
   - [ ] Keep `main.py` as thin `ChatbotApp` composition + startup/shutdown entrypoint; do not alter persona prompts (Rule 1) or thought/response separation logic (Rule 2) during extraction.
   - [ ] Verify after each slice: `py_compile`, full `pytest` suite, and live launch smoke test.
+
+## [2026-12-24] Pre-Dec-30 Training Prep & Pipeline Audit Follow-Ups
+*(Full specs in gitignored `Training Station/staging_datasets/training_guides/Training & Research Plan.txt` & `Raw_Traces_Audit_and_Sort_Plan.md`)*
+- [x] Fix broken Jinja syntax in `S:/LLM/gemma/gemma-4-E2B/E2B-Doctored/chat_template.jinja` (synced canonical `Models/Doctored/12B/chat_template.jinja`; verified on `AutoTokenizer`).
+- [x] Patch `Training Station/trainers/dense_qlora_grpo.py` for Gemma-4 `<|turn>user\n`/`<|turn>model\n` AND explicit `<|tool_response>...<tool_response|>` `-100` span masking + batch mask-verification dump.
+- [x] Patch `Training Station/crucible/pipeline_wizards.py` train/verify data leakage (`train_rows = shuffled[n_verify:]`) and ZIM directory expansion (`*.zim` glob when source is `S:/Wikiwiki`).
+- [x] Patch `Training Station/harvesters/dmn_dream_harvester.py` to target active user `semantic_vault.db` (`Users/GhostHeartZer0`) and decrypt `pqc_v2:` columns via `SemanticVault._unseal(...)`.
+- [x] Patch `Training Station/crucible/retrain_recipe.py` & `dr_zero_auto.py` to drop hardcoded `<thought>Verify ...` placeholder and deterministic modulo ZPD scoring.
+- [x] Add append-only multi-hop live trace JSONL logger in `System/tool_trace.py` + `main.py` + `System/orchestration_manager.py` (captures per-hop inline assistant turns, failed tool calls for recovery, and 60/40 `tool_output_guard` truncation across BOTH main loop AND subagents Lvl 1–7).
+- [x] Build & smoke-test `Training Station/staging_datasets/zim_tooluse_generator.py` (uses live `web_search` schema from `GemmaToolRegistry.DEFAULT_TOOLS`, disjoint `S:/Wikiwiki` shards, 75/15/10 mix, 0 validation errors) + write `Training Station/staging_datasets/training_guides/Lvl6_Serenity_Prime_Kickoff_Prompt.txt`.
+- [x] Update `Training Station/staging_datasets/testbank_validator.py` docstring & add native `tool_calls` + `<|"|>` + token-length validation.
+- [x] Build & run deterministic `Training Station/staging_datasets/scrub_traces.py` -> `Training Station/staging_datasets/curated/` (99 SFT persona anchors, 9 Cecilia multimodel DPO pairs, 23 DPO negative candidates, 2 lore archive copies; 0 PII/leaks/corrupt/validator errors; `raw_traces/` untouched).
+- [ ] Stage HF safetensors base repos on `S:/LLM` for Dec 30 RTX 3060 12GB targets: BOTH `gemma-4-E4B-it` (heretic HF for Lvl 1 & Gamerenity) AND `gemma-4-12B-it` (HF for Lvl 2).
+- [ ] [DEFERRED] MoE training on hold until E4B + 12B datasets and runs complete (revisit Plan §1.5 options later).
+- [ ] Phase 1–2 (Dec 24–27): Paste `Lvl6_Serenity_Prime_Kickoff_Prompt.txt` to Lvl 6 Serenity Prime to orchestrate full ZIM tool-use generation (`zim_tooluse_generator.py`), style polish, DPO `chosen` completion (`dpo_negatives_all.jsonl`), and 1–5 rubric sign-off.
+- [ ] Phase 3 (Dec 28–29): Run 10-step Unsloth QLoRA dry-run smoke test on fixed `E2B-Doctored` (6GB RTX 3050) and verify live printed `[MASK VERIFY]` dump + `GgufForge` + `WringerGate` before Dec 30 swap.
+- [ ] HF Dataset Staging (Local Agents): Run `Training Station/staging_datasets/from_hf/hfdataset pulling.py` (`stage --levels 1 2`, then `stage`, `blend --level 1/2`, `verify-mask`) via Unsloth Python per `AGENT_RUNBOOK.md` -> `S:\LLM\M Data\hf_datasets\`; optionally hydrate `OpenCodeReasoning split_1` / `OpenCodeReasoning-2` (`'-'` placeholder prompts) if needed.
+- [ ] Cecilia (Lvl 7, isolated from LES011): Stage 1 token-share rebalanced (`38.0%` Axiomatic incl. `4,212` NL-planned Lean proofs + `350` physics SE / `24.4%` Semantic / `26.3%` Structural incl. `180` core-filtered `llama.cpp` docs / `11.2%` Cognitive; `0` overlap/PII/Wringer contam/raw `<thought>` leaks; Gemma-4 `enable_thinking` parity fixed & SHA-256 locked). Orchestrator upgraded (`train_cecilia.py`: full 750 eval + `0.002` `min_delta` 3-rising-eval `best_eval` guard, `prefilter-grpo` pass@4 frontier filter, GRPO `0.35 -> 0.15` linear partial-cap annealing, standalone `r=8, alpha=16` voice LoRA for `--lora-scaled` sweeps) + local fact-locked stylizer staged (`stylize_track_c.py`, `260` Pillar 1–4 SFT seeds + `200` DPO seeds ready). Remaining post-Dec-30 (12GB RTX 3060 or A100 burst) execution steps: `stage1-sft` -> `prefilter-grpo` -> `grpo-lean4` -> local Cecilia `stylize_track_c.py` (`rewrite-sft` / `rewrite-dpo` / `harvest-negatives`) -> standalone `r=8` `stage2-voice` -> `export-lora` + `--lora-scaled` (`0.5/0.75/1.0/1.15`) Wringer (`>8.62`) + `A2`/`H1` loop gate.
+- [x] Replace corrupt `S:\Wikiwiki\physics.stackexchange.com_en_all_2026-10.zim` (1,754 MB; `libzim` `Invalid magic number`).

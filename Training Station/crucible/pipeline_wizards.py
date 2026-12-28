@@ -138,8 +138,28 @@ def harvest_qa_pairs(
     qa_rows: List[Dict[str, Any]] = []
     proposer = ProposerAgent(teacher_model)
 
-    per_src = max(2, -(-max_pairs // max(1, len(sources))))
+    # Expand directory sources (e.g. "S:/Wikiwiki") into a phase-rotated slice of .zim files
+    expanded_sources: List[str] = []
     for src in sources:
+        p = Path(src)
+        if p.is_dir():
+            zims = sorted(p.glob("*.zim"))
+            if zims:
+                cap = min(len(zims), max(4, min(12, max_pairs)))
+                start_idx = (int(offset_phase) * cap) % len(zims)
+                rotated = zims[start_idx:] + zims[:start_idx]
+                expanded_sources.extend(str(z) for z in rotated[:cap])
+            else:
+                jsonls = sorted(p.glob("*.jsonl"))
+                if jsonls:
+                    expanded_sources.extend(str(j) for j in jsonls[:12])
+                else:
+                    expanded_sources.append(src)
+        else:
+            expanded_sources.append(src)
+
+    per_src = max(2, -(-max_pairs // max(1, len(expanded_sources))))
+    for src in expanded_sources:
         src_start = len(qa_rows)
         p = Path(src)
         if p.suffix.lower() == ".jsonl" and p.exists():
@@ -224,7 +244,8 @@ def harvest_qa_pairs(
     rng.shuffle(shuffled)
     n_verify = max(1, int(round(len(shuffled) * verify_ratio))) if len(shuffled) > 1 else 1
     verify_rows = shuffled[:n_verify]
-    train_rows = list(shuffled)
+    # Enforce strict disjoint train/verify split whenever >=2 rows exist (prevent eval leakage)
+    train_rows = shuffled[n_verify:] if len(shuffled) > n_verify else list(shuffled)
 
     train_path = run_dir / "qa_train.jsonl"
     verify_path = run_dir / "qa_verify.jsonl"

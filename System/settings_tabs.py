@@ -3,10 +3,10 @@ settings_tabs.py
 Tab view constructors for SerenityPC Settings Window Reorganization.
 Provides modular, clean builders for all 6 settings tabs:
 1. Models & Params (Balanced columns, parameter inputs, templates below, auto-tune)
-2. Inference (HAO-style push-radios, Overfill Behavior, separate Halt options, History mode)
-3. Agents (Single column delegation pipeline)
+2. Inference & Execution (HAO-style push-radios, Overfill Behavior, separate Halt options, Formatting/Stream Pacing, History mode)
+3. Agents & Deep Cook (Delegation pipeline, Deep Cook cycles/coop, System Prompt Editor, Autonomous Research)
 4. Additional Settings (Offline mode, hardware inputs, and Loading/Status bar)
-9. 5. Security, Users & P2P (User profile switcher, logout, Secure Vault & Inter-Serenity P2P)
+5. Security, Access & Limits (User profile switcher, Tool Call Access Tier 0-5, Secure Vault, Governance, P2P, Budget & Subagent Token Limits, Tool Exposure)
 6. Personalize (Theme previews, side-by-side fonts, texture finish, dark mode, scaling)
 """
 
@@ -604,6 +604,43 @@ def build_inference_tab(parent, app, win, vars_dict):
     bind_radio_contrast(vars_dict["v_behavior"], dc_rbs)
     radio_groups.append(dc_rbs)
 
+    # 9. Normal Generation Formatting (moved from Tab 3)
+    norm_fmt_var = vars_dict.get("normal_format_var")
+    if norm_fmt_var is None:
+        norm_fmt_var = tk.StringVar(value=str(getattr(app, "config", {}).get("normal_generation_formatting", "inline")))
+        vars_dict["normal_format_var"] = norm_fmt_var
+    _make_push_radios(
+        col1,
+        "Normal Generation Formatting:",
+        "Controls token stream chunking and thought dropdown presentation for standard generation.",
+        norm_fmt_var,
+        [
+            ("inline", "Inline", "Stream response tokens smoothly in real time."),
+            ("chunked", "Chunked (After Thought)", "Buffer thought and render thought block upon completion, then stream response."),
+            ("upon_end", "Upon End", "Buffer entire thought and response, rendering only when completely finished."),
+        ],
+        width=18,
+    )
+
+    # 10. Deep Cook Formatting / Stream Pacing (moved from Tab 3)
+    dc_fmt_var = vars_dict.get("deep_cook_format_var")
+    if dc_fmt_var is None:
+        dc_fmt_var = tk.StringVar(value=str(getattr(app, "config", {}).get("deep_cook_formatting", "per_step")))
+        vars_dict["deep_cook_format_var"] = dc_fmt_var
+    _make_push_radios(
+        col1,
+        "Deep Cook Formatting / Stream Pacing:",
+        "Controls dropdown accordion rendering and token flush frequency for Deep Cook.",
+        dc_fmt_var,
+        [
+            ("inline", "Inline", "Stream tokens in real-time directly into active dropdown block."),
+            ("per_step", "Per-Step", "Render and update dropdown content at the conclusion of each step."),
+            ("per_cycle", "Per-Cycle", "Populate and render cycles only when each cycle assessment finishes."),
+            ("upon_completion", "Upon Completion", "Buffer all dropdowns and render upon total synthesis completion."),
+        ],
+        width=14,
+    )
+
     # --- COLUMN 2 ---
     # 1. SWA Offload
     _make_push_radios(col2, "SWA Offload:", "Sliding Window Attention KV cache offloading.", vars_dict["swa_var"], ["Auto", "CPU Only"], width=10)
@@ -738,25 +775,12 @@ def build_inference_tab(parent, app, win, vars_dict):
 
 def build_agents_tab(parent, app, win, vars_dict):
     """
-    Builds Tab 3: Agents.
-    Single column top-to-bottom layout:
-    1. Enable toggle
-    2. Subagent Model
-    3. Subagent Density
-    4. Cecilia Mode
-    5. Delegation Chain
-    6. Handoff Reporting
+    Builds Tab 3: Agents & Deep Cook.
+    Single-column layout: Delegation/Subagents, Cecilia Mode, Subagent Routing,
+    Escalation Gates, Deep Cook Cycles & Cooperation, System Prompt Editor,
+    Autonomous Research, and Subagent Tool Center.
     """
-    # Two-column grid layout: left = Agents & Deep Cook settings; right = Budget &
-    # Limits + Tool Exposure (no pack_propagate(False) vertical void or nested scrollbox).
-    outer = tk.Frame(parent, bg=THEME["bg_color"])
-    outer.grid_columnconfigure(0, weight=3, minsize=460)
-    outer.grid_columnconfigure(1, weight=1, minsize=250)
-    outer.grid_rowconfigure(0, weight=1)
-    frame = tk.Frame(outer, bg=THEME["bg_color"], padx=10, pady=8)
-    frame.grid(row=0, column=0, sticky="nsew")
-    right_col = tk.Frame(outer, bg=THEME["bg_color"], padx=8, pady=8)
-    right_col.grid(row=0, column=1, sticky="nwe")
+    frame = tk.Frame(parent, bg=THEME["bg_color"], padx=10, pady=8)
 
     # 1. Enable Toggle
     cb_enable = tk.Checkbutton(frame, text="Enable Delegation & Subagents (Lvls 6 & 7)",
@@ -1116,59 +1140,6 @@ def build_agents_tab(parent, app, win, vars_dict):
         coop_rbs.append((rb, val))
     bind_radio_contrast(coop_var, coop_rbs)
 
-    # 9. Deep Cook Formatting
-    dc_fmt_var = vars_dict.get("deep_cook_format_var")
-    if dc_fmt_var is None:
-        dc_fmt_var = tk.StringVar(value=str(getattr(app, "config", {}).get("deep_cook_formatting", "per_step")))
-        vars_dict["deep_cook_format_var"] = dc_fmt_var
-
-    lbl_dc_fmt = tk.Label(frame, text="Deep Cook Formatting / Stream Pacing:", bg=THEME["bg_color"], fg=THEME["electric_blue"], font=app.fonts["ui_label"])
-    lbl_dc_fmt.pack(anchor="w", pady=(4, 2))
-    ToolTip(lbl_dc_fmt, "Controls dropdown accordion rendering and token flush frequency for Deep Cook.", app=app)
-    dc_fmt_f = tk.Frame(frame, bg=THEME["bg_color"])
-    dc_fmt_f.pack(anchor="w", pady=(0, 6))
-    dc_fmt_rbs = []
-    for val, txt, tip in [
-        ("inline", "Inline", "Stream tokens in real-time directly into active dropdown block."),
-        ("per_step", "Per-Step", "Render and update dropdown content at the conclusion of each step."),
-        ("per_cycle", "Per-Cycle", "Populate and render cycles only when each cycle assessment finishes."),
-        ("upon_completion", "Upon Completion", "Buffer all dropdowns and render upon total synthesis completion.")
-    ]:
-        rb = tk.Radiobutton(dc_fmt_f, text=txt, variable=dc_fmt_var, value=val, indicatoron=False,
-                            bg=THEME["widget_bg_color"], fg=THEME["fg_color"], selectcolor=THEME["electric_blue"],
-                            activebackground=THEME["electric_blue"], activeforeground="#000000",
-                            font=app.fonts["ui_small"], padx=6)
-        rb.pack(side=tk.LEFT, padx=2, pady=1)
-        ToolTip(rb, tip, app=app)
-        dc_fmt_rbs.append((rb, val))
-    bind_radio_contrast(dc_fmt_var, dc_fmt_rbs)
-
-    # 10. Normal Generation Formatting
-    norm_fmt_var = vars_dict.get("normal_format_var")
-    if norm_fmt_var is None:
-        norm_fmt_var = tk.StringVar(value=str(getattr(app, "config", {}).get("normal_generation_formatting", "inline")))
-        vars_dict["normal_format_var"] = norm_fmt_var
-
-    lbl_norm_fmt = tk.Label(frame, text="Normal Generation Formatting:", bg=THEME["bg_color"], fg=THEME["electric_blue"], font=app.fonts["ui_label"])
-    lbl_norm_fmt.pack(anchor="w", pady=(4, 2))
-    ToolTip(lbl_norm_fmt, "Controls token stream chunking and thought dropdown presentation for standard generation.", app=app)
-    norm_fmt_f = tk.Frame(frame, bg=THEME["bg_color"])
-    norm_fmt_f.pack(anchor="w", pady=(0, 6))
-    norm_fmt_rbs = []
-    for val, txt, tip in [
-        ("inline", "Inline", "Stream response tokens smoothly in real time."),
-        ("chunked", "Chunked (After Thought)", "Buffer thought and render thought block upon completion, then stream response."),
-        ("upon_end", "Upon End", "Buffer entire thought and response, rendering only when completely finished.")
-    ]:
-        rb = tk.Radiobutton(norm_fmt_f, text=txt, variable=norm_fmt_var, value=val, indicatoron=False,
-                            bg=THEME["widget_bg_color"], fg=THEME["fg_color"], selectcolor=THEME["electric_blue"],
-                            activebackground=THEME["electric_blue"], activeforeground="#000000",
-                            font=app.fonts["ui_small"], padx=6)
-        rb.pack(side=tk.LEFT, padx=2, pady=1)
-        ToolTip(rb, tip, app=app)
-        norm_fmt_rbs.append((rb, val))
-    bind_radio_contrast(norm_fmt_var, norm_fmt_rbs)
-
     try:
         from System.system_prompt_editor import inject_system_prompt_editor
         inject_system_prompt_editor(frame, app, win, vars_dict, bind_radio_contrast_fn=bind_radio_contrast)
@@ -1197,195 +1168,7 @@ def build_agents_tab(parent, app, win, vars_dict):
     except Exception as _stc_err:
         print(f"[SETTINGS] Subagent Tool Center hook notice: {_stc_err}")
 
-    # --- Right column: Budget & Limits + Token/Context tracking + Tool exposure ---
-    cfg0 = getattr(app, "config", {}) or {}
-    try:
-        from System.budget_limits import DEFAULT_LIMITS as _BL_DEFAULTS, SERENITYDEV_TOOLS as _SD_TOOLS
-    except Exception:
-        try:
-            from budget_limits import DEFAULT_LIMITS as _BL_DEFAULTS, SERENITYDEV_TOOLS as _SD_TOOLS
-        except Exception:
-            _BL_DEFAULTS = {"max_tokens_per_step": 4096, "max_tokens_per_cycle": 32000, "max_session_tokens": 5000000, "tool_output_token_cap": 4096, "compact_trigger_pct": 80}
-            _SD_TOOLS = ("delegate_to_serenitydev", "control_serenitydev")
-
-    def _rc_header(txt):
-        lbl = tk.Label(right_col, text=txt, bg=THEME["bg_color"], fg=THEME["electric_blue"], font=app.fonts["bold"])
-        lbl.pack(anchor="w", pady=(2, 4))
-        return lbl
-
-    # 1) Budget & Limits boxes (EnvM port)
-    _rc_header("Budget & Limits")
-    for var_key, label_txt, cfg_key in (
-        ("budget_step_var", "Step Max (tok):", "max_tokens_per_step"),
-        ("budget_cycle_var", "Cycle Cap (tok):", "max_tokens_per_cycle"),
-        ("budget_session_var", "Session Cap (tok):", "max_session_tokens"),
-        ("budget_tool_var", "Tool Cap (tok):", "tool_output_token_cap"),
-        ("compact_trigger_var", "Compact Trigger (%):", "compact_trigger_pct"),
-    ):
-        row = tk.Frame(right_col, bg=THEME["bg_color"])
-        row.pack(anchor="w", pady=1)
-        tk.Label(row, text=label_txt, bg=THEME["bg_color"], fg=THEME["fg_color"], font=app.fonts["ui_small"], width=18, anchor="w").pack(side=tk.LEFT)
-        var = vars_dict.setdefault(var_key, tk.StringVar(value=str(cfg0.get(cfg_key, _BL_DEFAULTS.get(cfg_key, 0)))))
-        ent = tk.Entry(row, textvariable=var, width=10, bg=THEME["widget_bg_color"], fg=THEME["fg_color"], insertbackground=THEME["fg_color"], font=app.fonts["ui_small"])
-        ent.pack(side=tk.LEFT)
-        ToolTip(ent, f"{label_txt} -> config['{cfg_key}']. Generous sanity caps apply (absurdly high OK for tokenmaxxing runs).", app=app)
-
-        def _budget_commit(_e=None):
-            # Clamp + echo on focus-loss / Enter. The live-sync trace path never
-            # writes back to focused fields (writeback=False), so this is where
-            # typed values get normalized and persisted.
-            try:
-                from System.budget_limits import save_budget_vars as _sbv
-                _sbv(app, vars_dict, writeback=True)
-            except Exception:
-                pass
-            try:
-                if hasattr(app, "save_config"):
-                    app.save_config()
-            except Exception:
-                pass
-        ent.bind("<FocusOut>", _budget_commit)
-        ent.bind("<Return>", _budget_commit)
-
-    # Tool Output Guard (60/40 head+tail + temp-file spill)
-    try:
-        from System.budget_limits import load_tool_output_guard as _load_tog
-        _tog0 = _load_tog(cfg0)
-    except Exception:
-        _tog0 = {"enabled": True, "max_chars_per_call": 12000, "spill_to_temp_file": True}
-
-    tg_row = tk.Frame(right_col, bg=THEME["bg_color"])
-    tg_row.pack(anchor="w", pady=1)
-    tk.Label(tg_row, text="Guard Cap (chars):", bg=THEME["bg_color"], fg=THEME["fg_color"], font=app.fonts["ui_small"], width=18, anchor="w").pack(side=tk.LEFT)
-    tg_max_var = vars_dict.setdefault("tool_guard_max_chars_var", tk.StringVar(value=str(_tog0.get("max_chars_per_call", 12000))))
-    tg_ent = tk.Entry(tg_row, textvariable=tg_max_var, width=10, bg=THEME["widget_bg_color"], fg=THEME["fg_color"], insertbackground=THEME["fg_color"], font=app.fonts["ui_small"])
-    tg_ent.pack(side=tk.LEFT)
-    ToolTip(tg_ent, "Max chars per tool call before 60/40 head+tail truncation (read_file gets 2x, list_directory <= 10,000).", app=app)
-
-    def _guard_commit(_e=None):
-        try:
-            from System.budget_limits import save_budget_vars as _sbv
-            _sbv(app, vars_dict, writeback=True)
-        except Exception:
-            pass
-        try:
-            if hasattr(app, "save_config"):
-                app.save_config()
-        except Exception:
-            pass
-
-    tg_ent.bind("<FocusOut>", _guard_commit)
-    tg_ent.bind("<Return>", _guard_commit)
-
-    tg_chk_row = tk.Frame(right_col, bg=THEME["bg_color"])
-    tg_chk_row.pack(anchor="w", pady=1)
-    tg_en_var = vars_dict.setdefault("tool_guard_enabled_var", tk.BooleanVar(value=bool(_tog0.get("enabled", True))))
-    tg_spill_var = vars_dict.setdefault("tool_guard_spill_var", tk.BooleanVar(value=bool(_tog0.get("spill_to_temp_file", True))))
-    tg_en_cb = tk.Checkbutton(
-        tg_chk_row, text="Output Guard", variable=tg_en_var, command=_guard_commit,
-        bg=THEME["bg_color"], fg=THEME["fg_color"], selectcolor=THEME["widget_bg_color"],
-        activebackground=THEME["bg_color"], activeforeground=THEME["fg_color"], font=app.fonts["ui_small"],
-    )
-    tg_en_cb.pack(side=tk.LEFT, padx=(0, 6))
-    ToolTip(tg_en_cb, "Clamp oversized tool outputs (60/40 head+tail) before [CTX AUTO-SCALE] calculates needed tokens.", app=app)
-    tg_spill_cb = tk.Checkbutton(
-        tg_chk_row, text="Spill to Temp", variable=tg_spill_var, command=_guard_commit,
-        bg=THEME["bg_color"], fg=THEME["fg_color"], selectcolor=THEME["widget_bg_color"],
-        activebackground=THEME["bg_color"], activeforeground=THEME["fg_color"], font=app.fonts["ui_small"],
-    )
-    tg_spill_cb.pack(side=tk.LEFT)
-    ToolTip(tg_spill_cb, "Write full raw output to a temp file when truncated so targeted searches can inspect it.", app=app)
-
-    # HUD metric selector (2 lines so checkboxes never clip off right edge)
-    hud_box = tk.Frame(right_col, bg=THEME["bg_color"])
-    hud_box.pack(anchor="w", fill=tk.X, pady=(4, 2))
-    tk.Label(hud_box, text="HUD Readout (pick 2-3):", bg=THEME["bg_color"], fg=THEME["fg_color"], font=app.fonts["ui_small"]).pack(anchor="w")
-    hud_checks = tk.Frame(hud_box, bg=THEME["bg_color"])
-    hud_checks.pack(anchor="w", pady=(2, 0))
-    cur_hud = cfg0.get("hud_budget_metrics") or ["session_tok", "ctx_budget", "step_tok"]
-    hud_vars = vars_dict.setdefault("hud_budget_metric_vars", {})
-    for m_key, m_lbl in (("prefill_pct", "Prefill%"), ("session_tok", "Session"), ("step_tok", "Step"), ("ctx_budget", "Ctx")):
-        mv = hud_vars.setdefault(m_key, tk.BooleanVar(value=(m_key in cur_hud)))
-        cb = tk.Checkbutton(
-            hud_checks, text=m_lbl, variable=mv,
-            bg=THEME["bg_color"], fg=THEME["fg_color"], selectcolor=THEME["widget_bg_color"],
-            activebackground=THEME["bg_color"], activeforeground=THEME["fg_color"],
-            font=app.fonts["ui_small"],
-        )
-        cb.pack(side=tk.LEFT, padx=(0, 3))
-
-    # 2) Live Token/Context readout relocated to main right panel (below GPU/CPU stats)
-    tk.Label(
-        right_col,
-        text="Live Token / Context readout shown below GPU/CPU stats.",
-        bg=THEME["bg_color"],
-        fg=THEME.get("muted_fg", "#888888"),
-        font=app.fonts["ui_small"],
-        anchor="w",
-        justify=tk.LEFT,
-        wraplength=240,
-    ).pack(anchor="w", pady=(4, 6))
-
-    # 3) Tool exposure toggles (direct list inside outer scrollable tab)
-    _rc_header("Tool Exposure")
-    tool_names = []
-    try:
-        from System.tool_registry import GemmaToolRegistry
-        tool_names = [t["function"]["name"] for t in GemmaToolRegistry.DEFAULT_TOOLS]
-    except Exception:
-        tool_names = []
-    disabled0 = set(cfg0.get("disabled_tools", []) or [])
-    tool_vars = vars_dict.setdefault("tool_exposure_vars", {})
-    tools_box = tk.Frame(right_col, bg=THEME["bg_color"])
-    tools_box.pack(anchor="w", pady=(0, 4), fill=tk.X)
-
-    for name in tool_names:
-        if name in _SD_TOOLS:
-            continue
-        var = tool_vars.setdefault(name, tk.BooleanVar(value=(name not in disabled0)))
-        cb = tk.Checkbutton(tools_box, text=name, variable=var, bg=THEME["bg_color"],
-                            fg=THEME["fg_color"],
-                            selectcolor=THEME["widget_bg_color"], font=app.fonts["ui_small"], anchor="w")
-        cb.pack(anchor="w")
-        ToolTip(cb, f"Toggle exposure of '{name}' to the orchestrator.", app=app)
-
-    # 4) SerenityDev exposure toggle (master + nested child checkboxes)
-    sd_var = vars_dict.setdefault("serenitydev_exposed_var", tk.BooleanVar(value=bool(cfg0.get("serenitydev_exposed", True))))
-    cb_sd = tk.Checkbutton(right_col, text="SerenityDev Exposure (MCP tools)", variable=sd_var,
-                           bg=THEME["bg_color"], fg=THEME["electric_blue"], selectcolor=THEME["widget_bg_color"],
-                           font=app.fonts["ui_label"], anchor="w")
-    cb_sd.pack(anchor="w", pady=(4, 1))
-    ToolTip(cb_sd, "Master switch for SerenityDev MCP tools below (delegate_to_serenitydev & control_serenitydev).", app=app)
-
-    sd_child_box = tk.Frame(right_col, bg=THEME["bg_color"])
-    sd_child_box.pack(anchor="w", padx=(16, 0), pady=(0, 4), fill=tk.X)
-    sd_child_cbs = []
-    for sd_name in [n for n in tool_names if n in _SD_TOOLS]:
-        s_var = tool_vars.setdefault(sd_name, tk.BooleanVar(value=(sd_name not in disabled0)))
-        s_cb = tk.Checkbutton(
-            sd_child_box, text=sd_name, variable=s_var,
-            bg=THEME["bg_color"], fg=THEME["electric_blue"],
-            selectcolor=THEME["widget_bg_color"], font=app.fonts["ui_small"], anchor="w",
-        )
-        s_cb.pack(anchor="w")
-        ToolTip(s_cb, f"Per-tool exposure for '{sd_name}' (active when SerenityDev Exposure is enabled).", app=app)
-        sd_child_cbs.append(s_cb)
-
-    def _sync_sd_children(*_a):
-        st = "normal" if bool(sd_var.get()) else "disabled"
-        for c_w in sd_child_cbs:
-            try:
-                c_w.config(state=st)
-            except Exception:
-                pass
-
-    try:
-        sd_var.trace_add("write", _sync_sd_children)
-    except Exception:
-        pass
-    _sync_sd_children()
-
-    return outer
+    return frame
 
 
 def build_additional_tab(parent, app, win, vars_dict):
@@ -1924,7 +1707,7 @@ def build_additional_tab(parent, app, win, vars_dict):
                           fg=THEME["electric_blue"], font=app.fonts["bold"], padx=8, pady=6)
     qs_lf.pack(fill=tk.X, pady=(8, 4))
 
-    default_qs = ["reasoning_strength", "response_length", "kv_cache", "headroom", "autonomy_research"]
+    default_qs = ["reasoning_strength", "response_length", "kv_cache", "headroom", "halt_behavior", "autonomy_research"]
     active_qs = app.config.get("quick_settings_items", default_qs)
     if not isinstance(active_qs, list) or not active_qs:
         active_qs = list(default_qs)
@@ -1933,6 +1716,7 @@ def build_additional_tab(parent, app, win, vars_dict):
         ("qs_length_var", "response_length", "Response Length"),
         ("qs_kv_var", "kv_cache", "KV Cache Format"),
         ("qs_headroom_var", "headroom", "Response Headroom"),
+        ("qs_halt_var", "halt_behavior", "Halt Behavior"),
         ("qs_autonomy_var", "autonomy_research", "Autonomy & Research"),
         ("qs_tool_guard_var", "tool_output_guard", "Tool Output Guard"),
         ("qs_history_var", "history_mode", "History Mode"),
@@ -2011,15 +1795,21 @@ def build_additional_tab(parent, app, win, vars_dict):
 
 def build_users_tab(parent, app, win, vars_dict):
     """
-    Builds Tab 5: Users & Security.
-    Top to bottom:
-    1. Active User dropdown & Switch / Create Profile button
-    2. Logout button (resets to Default, locks vault if active)
-    3. Default / Public toggles
-    4. Name & addressing style
-    5. Secure Vault section below
+    Builds Tab 5: Security, Access & Limits.
+    Two-column grid:
+    - Left column: Active User switcher/creator/logout, Tool Call Access Tier (0-5),
+      Secure Vault, Terminal Command Governance, and Inter-Serenity P2P.
+    - Right column: Budget & Limits, Subagent Token Limits (L1-L6, warns at 85%/95%,
+      never truncates), and Tool Call Exposure (with Master Toggle).
     """
-    frame = tk.Frame(parent, bg=THEME["bg_color"], padx=10, pady=8)
+    outer = tk.Frame(parent, bg=THEME["bg_color"])
+    outer.grid_columnconfigure(0, weight=3, minsize=460)
+    outer.grid_columnconfigure(1, weight=1, minsize=270)
+    outer.grid_rowconfigure(0, weight=1)
+    frame = tk.Frame(outer, bg=THEME["bg_color"], padx=10, pady=8)
+    frame.grid(row=0, column=0, sticky="nsew")
+    right_col = tk.Frame(outer, bg=THEME["bg_color"], padx=8, pady=8)
+    right_col.grid(row=0, column=1, sticky="nwe")
 
     # 1. Active User & Logout
     u_row = tk.Frame(frame, bg=THEME["bg_color"])
@@ -2569,13 +2359,268 @@ def build_users_tab(parent, app, win, vars_dict):
     _make_gov_add_del(deny_box, deny_ent, "tool_command_denylist", "#ff5555", "#888888")
     _refresh_gov()
 
+    # 7. Tool Call Access Tier (0-5) (moved from Tab 3)
+    try:
+        from System.autonomy_ui_wiring import inject_access_tier_controls
+        inject_access_tier_controls(frame, app, vars_dict, bind_radio_contrast_fn=bind_radio_contrast)
+    except Exception as _tier_err:
+        print(f"[SETTINGS] Access tier wiring skipped: {_tier_err}")
+
     try:
         from System.serenity_p2p_ui_wiring import inject_users_tab_p2p_controls
         inject_users_tab_p2p_controls(frame, app, win, vars_dict, vault_lf=vault_lf, bind_radio_contrast_fn=bind_radio_contrast)
     except Exception as _p2p_err:
         print(f"[SETTINGS] P2P Users tab hook notice: {_p2p_err}")
 
-    return frame
+    # --- Right column: Budget & Limits + Subagent Token Limits + Master Tool Exposure ---
+    cfg0 = getattr(app, "config", {}) or {}
+    try:
+        from System.budget_limits import (
+            DEFAULT_LIMITS as _BL_DEFAULTS,
+            SERENITYDEV_TOOLS as _SD_TOOLS,
+            load_subagent_token_caps as _load_sub_caps,
+        )
+    except Exception:
+        try:
+            from budget_limits import (
+                DEFAULT_LIMITS as _BL_DEFAULTS,
+                SERENITYDEV_TOOLS as _SD_TOOLS,
+                load_subagent_token_caps as _load_sub_caps,
+            )
+        except Exception:
+            _BL_DEFAULTS = {"max_tokens_per_step": 16384, "max_tokens_per_cycle": 131072, "max_session_tokens": 5000000, "tool_output_token_cap": 32768, "compact_trigger_pct": 97}
+            _SD_TOOLS = ("delegate_to_serenitydev", "control_serenitydev")
+            _load_sub_caps = lambda _c: {"per_level": {"1": 16384, "2": 16384, "3": 16384, "4": 16384, "5": 32768, "6": 32768}}
+
+    def _rc_header(txt):
+        lbl = tk.Label(right_col, text=txt, bg=THEME["bg_color"], fg=THEME["electric_blue"], font=app.fonts["bold"])
+        lbl.pack(anchor="w", pady=(4, 4))
+        return lbl
+
+    def _budget_commit(_e=None):
+        try:
+            from System.budget_limits import save_budget_vars as _sbv
+            _sbv(app, vars_dict, writeback=True)
+        except Exception:
+            pass
+        try:
+            if hasattr(app, "save_config"):
+                app.save_config()
+        except Exception:
+            pass
+
+    # 1) Budget & Limits boxes
+    _rc_header("Budget & Limits")
+    for var_key, label_txt, cfg_key in (
+        ("budget_step_var", "Step Max (tok):", "max_tokens_per_step"),
+        ("budget_cycle_var", "Cycle Cap (tok):", "max_tokens_per_cycle"),
+        ("budget_session_var", "Session Cap (tok):", "max_session_tokens"),
+        ("budget_tool_var", "Tool Cap (tok):", "tool_output_token_cap"),
+        ("compact_trigger_var", "Compact Trigger (%):", "compact_trigger_pct"),
+    ):
+        row = tk.Frame(right_col, bg=THEME["bg_color"])
+        row.pack(anchor="w", pady=1)
+        tk.Label(row, text=label_txt, bg=THEME["bg_color"], fg=THEME["fg_color"], font=app.fonts["ui_small"], width=18, anchor="w").pack(side=tk.LEFT)
+        var = vars_dict.setdefault(var_key, tk.StringVar(value=str(cfg0.get(cfg_key, _BL_DEFAULTS.get(cfg_key, 0)))))
+        ent = tk.Entry(row, textvariable=var, width=10, bg=THEME["widget_bg_color"], fg=THEME["fg_color"], insertbackground=THEME["fg_color"], font=app.fonts["ui_small"])
+        ent.pack(side=tk.LEFT)
+        ToolTip(ent, f"{label_txt} -> config['{cfg_key}']. Generous sanity caps apply.", app=app)
+        ent.bind("<FocusOut>", _budget_commit)
+        ent.bind("<Return>", _budget_commit)
+
+    # Tool Output Guard (60/40 head+tail by lines + temp-file spill)
+    try:
+        from System.budget_limits import load_tool_output_guard as _load_tog
+        _tog0 = _load_tog(cfg0)
+    except Exception:
+        _tog0 = {"enabled": True, "max_lines_per_call": 2000, "spill_to_temp_file": True}
+
+    tg_row = tk.Frame(right_col, bg=THEME["bg_color"])
+    tg_row.pack(anchor="w", pady=1)
+    tk.Label(tg_row, text="Guard Cap (lines):", bg=THEME["bg_color"], fg=THEME["fg_color"], font=app.fonts["ui_small"], width=18, anchor="w").pack(side=tk.LEFT)
+    tg_lines_var = vars_dict.setdefault("tool_guard_max_lines_var", tk.StringVar(value=str(_tog0.get("max_lines_per_call", 2000))))
+    tg_ent = tk.Entry(tg_row, textvariable=tg_lines_var, width=10, bg=THEME["widget_bg_color"], fg=THEME["fg_color"], insertbackground=THEME["fg_color"], font=app.fonts["ui_small"])
+    tg_ent.pack(side=tk.LEFT)
+    ToolTip(tg_ent, "Max lines per tool call before 60/40 line-boundary truncation (never truncates by characters).", app=app)
+    tg_ent.bind("<FocusOut>", _budget_commit)
+    tg_ent.bind("<Return>", _budget_commit)
+
+    tg_chk_row = tk.Frame(right_col, bg=THEME["bg_color"])
+    tg_chk_row.pack(anchor="w", pady=1)
+    tg_en_var = vars_dict.setdefault("tool_guard_enabled_var", tk.BooleanVar(value=bool(_tog0.get("enabled", True))))
+    tg_spill_var = vars_dict.setdefault("tool_guard_spill_var", tk.BooleanVar(value=bool(_tog0.get("spill_to_temp_file", True))))
+    tg_en_cb = tk.Checkbutton(
+        tg_chk_row, text="Output Guard", variable=tg_en_var, command=_budget_commit,
+        bg=THEME["bg_color"], fg=THEME["fg_color"], selectcolor=THEME["widget_bg_color"],
+        activebackground=THEME["bg_color"], activeforeground=THEME["fg_color"], font=app.fonts["ui_small"],
+    )
+    tg_en_cb.pack(side=tk.LEFT, padx=(0, 6))
+    ToolTip(tg_en_cb, "Clamp oversized non-subagent tool outputs (60/40 head+tail) before [CTX AUTO-SCALE].", app=app)
+    tg_spill_cb = tk.Checkbutton(
+        tg_chk_row, text="Spill to Temp", variable=tg_spill_var, command=_budget_commit,
+        bg=THEME["bg_color"], fg=THEME["fg_color"], selectcolor=THEME["widget_bg_color"],
+        activebackground=THEME["bg_color"], activeforeground=THEME["fg_color"], font=app.fonts["ui_small"],
+    )
+    tg_spill_cb.pack(side=tk.LEFT)
+    ToolTip(tg_spill_cb, "Write full raw output to a temp file when truncated so targeted searches can inspect it.", app=app)
+
+    # 2) Subagent Token Limits (L1-L6; warns at 85% & 95%, output never truncated)
+    _rc_header("Subagent Token Limits (tok)")
+    tk.Label(
+        right_col,
+        text="Warns at 85% & 95% — subagent output is never truncated.",
+        bg=THEME["bg_color"],
+        fg=THEME.get("muted_fg", "#888888"),
+        font=app.fonts["ui_small"],
+        anchor="w",
+        justify=tk.LEFT,
+        wraplength=250,
+    ).pack(anchor="w", pady=(0, 3))
+
+    _sub_caps0 = (_load_sub_caps(cfg0) or {}).get("per_level", {})
+    sub_cap_vars = vars_dict.setdefault("subagent_cap_vars", {})
+    sub_grid = tk.Frame(right_col, bg=THEME["bg_color"])
+    sub_grid.pack(anchor="w", fill=tk.X, pady=(0, 4))
+    for idx, (lvl_k, lvl_lbl) in enumerate((
+        ("1", "L1 (Fast):"), ("2", "L2 (Search):"),
+        ("3", "L3 (Low):"), ("4", "L4 (Med):"),
+        ("5", "L5 (High):"), ("6", "L6 (Prime):"),
+    )):
+        r_i, c_i = divmod(idx, 2)
+        cell = tk.Frame(sub_grid, bg=THEME["bg_color"])
+        cell.grid(row=r_i, column=c_i, sticky="w", padx=(0, 6), pady=1)
+        tk.Label(cell, text=lvl_lbl, bg=THEME["bg_color"], fg=THEME["fg_color"], font=app.fonts["ui_small"], width=10, anchor="w").pack(side=tk.LEFT)
+        svar = sub_cap_vars.setdefault(lvl_k, tk.StringVar(value=str(_sub_caps0.get(lvl_k, 16384 if int(lvl_k) <= 4 else 32768))))
+        sent = tk.Entry(cell, textvariable=svar, width=8, bg=THEME["widget_bg_color"], fg=THEME["fg_color"], insertbackground=THEME["fg_color"], font=app.fonts["ui_small"])
+        sent.pack(side=tk.LEFT)
+        ToolTip(sent, f"Subagent Level {lvl_k} token threshold (warns at 85% & 95%, continues seamlessly to completion).", app=app)
+        sent.bind("<FocusOut>", _budget_commit)
+        sent.bind("<Return>", _budget_commit)
+
+    # HUD metric selector
+    hud_box = tk.Frame(right_col, bg=THEME["bg_color"])
+    hud_box.pack(anchor="w", fill=tk.X, pady=(4, 2))
+    tk.Label(hud_box, text="HUD Readout (pick 2-3):", bg=THEME["bg_color"], fg=THEME["fg_color"], font=app.fonts["ui_small"]).pack(anchor="w")
+    hud_checks = tk.Frame(hud_box, bg=THEME["bg_color"])
+    hud_checks.pack(anchor="w", pady=(2, 0))
+    cur_hud = cfg0.get("hud_budget_metrics") or ["session_tok", "ctx_budget", "step_tok"]
+    hud_vars = vars_dict.setdefault("hud_budget_metric_vars", {})
+    for m_key, m_lbl in (("prefill_pct", "Prefill%"), ("kv_cache_hit_pct", "KV Hit%"), ("session_tok", "Session"), ("step_tok", "Step"), ("ctx_budget", "Ctx")):
+        mv = hud_vars.setdefault(m_key, tk.BooleanVar(value=(m_key in cur_hud)))
+        cb = tk.Checkbutton(
+            hud_checks, text=m_lbl, variable=mv,
+            bg=THEME["bg_color"], fg=THEME["fg_color"], selectcolor=THEME["widget_bg_color"],
+            activebackground=THEME["bg_color"], activeforeground=THEME["fg_color"],
+            font=app.fonts["ui_small"],
+        )
+        cb.pack(side=tk.LEFT, padx=(0, 3))
+
+    tk.Label(
+        right_col,
+        text="Live Token / Context readout shown below GPU/CPU stats.",
+        bg=THEME["bg_color"],
+        fg=THEME.get("muted_fg", "#888888"),
+        font=app.fonts["ui_small"],
+        anchor="w",
+        justify=tk.LEFT,
+        wraplength=240,
+    ).pack(anchor="w", pady=(4, 6))
+
+    # 3) Tool Call Exposure (Master Toggle + per-tool + SerenityDev)
+    _rc_header("Tool Call Exposure")
+    master_te_var = vars_dict.setdefault(
+        "tool_exposure_enabled_var",
+        tk.BooleanVar(value=bool(cfg0.get("tool_exposure_enabled", True))),
+    )
+    cb_master_te = tk.Checkbutton(
+        right_col,
+        text="Enable Tool Call Exposure (Master)",
+        variable=master_te_var,
+        bg=THEME["bg_color"],
+        fg=THEME["electric_blue"],
+        selectcolor=THEME["widget_bg_color"],
+        font=app.fonts["ui_label"],
+        anchor="w",
+    )
+    cb_master_te.pack(anchor="w", pady=(0, 3))
+    ToolTip(cb_master_te, "Master toggle for ALL tool call exposure. When OFF, no tools are exposed or executable.", app=app)
+
+    tool_names = []
+    try:
+        from System.tool_registry import GemmaToolRegistry
+        tool_names = [t["function"]["name"] for t in GemmaToolRegistry.DEFAULT_TOOLS]
+    except Exception:
+        tool_names = []
+    disabled0 = set(cfg0.get("disabled_tools", []) or [])
+    tool_vars = vars_dict.setdefault("tool_exposure_vars", {})
+    tools_box = tk.Frame(right_col, bg=THEME["bg_color"])
+    tools_box.pack(anchor="w", pady=(0, 4), fill=tk.X)
+
+    per_tool_cbs = []
+    for name in tool_names:
+        if name in _SD_TOOLS:
+            continue
+        var = tool_vars.setdefault(name, tk.BooleanVar(value=(name not in disabled0)))
+        cb = tk.Checkbutton(tools_box, text=name, variable=var, bg=THEME["bg_color"],
+                            fg=THEME["fg_color"],
+                            selectcolor=THEME["widget_bg_color"], font=app.fonts["ui_small"], anchor="w")
+        cb.pack(anchor="w")
+        ToolTip(cb, f"Toggle exposure of '{name}' to the orchestrator.", app=app)
+        per_tool_cbs.append(cb)
+
+    # SerenityDev exposure toggle (master + nested child checkboxes)
+    sd_var = vars_dict.setdefault("serenitydev_exposed_var", tk.BooleanVar(value=bool(cfg0.get("serenitydev_exposed", True))))
+    cb_sd = tk.Checkbutton(right_col, text="SerenityDev Exposure (MCP tools)", variable=sd_var,
+                           bg=THEME["bg_color"], fg=THEME["electric_blue"], selectcolor=THEME["widget_bg_color"],
+                           font=app.fonts["ui_label"], anchor="w")
+    cb_sd.pack(anchor="w", pady=(4, 1))
+    ToolTip(cb_sd, "Master switch for SerenityDev MCP tools below (delegate_to_serenitydev & control_serenitydev).", app=app)
+
+    sd_child_box = tk.Frame(right_col, bg=THEME["bg_color"])
+    sd_child_box.pack(anchor="w", padx=(16, 0), pady=(0, 4), fill=tk.X)
+    sd_child_cbs = []
+    for sd_name in [n for n in tool_names if n in _SD_TOOLS]:
+        s_var = tool_vars.setdefault(sd_name, tk.BooleanVar(value=(sd_name not in disabled0)))
+        s_cb = tk.Checkbutton(
+            sd_child_box, text=sd_name, variable=s_var,
+            bg=THEME["bg_color"], fg=THEME["electric_blue"],
+            selectcolor=THEME["widget_bg_color"], font=app.fonts["ui_small"], anchor="w",
+        )
+        s_cb.pack(anchor="w")
+        ToolTip(s_cb, f"Per-tool exposure for '{sd_name}' (active when SerenityDev Exposure is enabled).", app=app)
+        sd_child_cbs.append(s_cb)
+
+    def _sync_sd_children(*_a):
+        master_on = bool(master_te_var.get())
+        st = "normal" if (master_on and bool(sd_var.get())) else "disabled"
+        for c_w in sd_child_cbs:
+            try:
+                c_w.config(state=st)
+            except Exception:
+                pass
+
+    def _sync_master_tool_exposure(*_a):
+        master_on = bool(master_te_var.get())
+        st = "normal" if master_on else "disabled"
+        for cb_w in per_tool_cbs:
+            try:
+                cb_w.config(state=st)
+            except Exception:
+                pass
+        try:
+            cb_sd.config(state=st)
+        except Exception:
+            pass
+        _sync_sd_children()
+
+    try:
+        sd_var.trace_add("write", _sync_sd_children)
+        master_te_var.trace_add("write", _sync_master_tool_exposure)
+    except Exception:
+        pass
+    _sync_master_tool_exposure()
+
+    return outer
 
 
 def build_personalize_tab(parent, app, win, vars_dict):

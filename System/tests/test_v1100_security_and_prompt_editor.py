@@ -190,7 +190,8 @@ class TestV1100SecurityAndPromptEditor(unittest.TestCase):
                     _walk(ch)
 
             _walk(win)
-            self.assertIn("Security,\nUsers & P2P", btn_texts)
+            self.assertIn("Security,\nAccess & Limits", btn_texts)
+            self.assertNotIn("Security,\nUsers & P2P", btn_texts)
             self.assertNotIn("Users &\nSecurity", btn_texts)
             self.assertTrue(any("Inter-Serenity P2P Messaging" in t for t in lf_texts))
             self.assertTrue(any("System Prompt Editor" in t for t in lf_texts))
