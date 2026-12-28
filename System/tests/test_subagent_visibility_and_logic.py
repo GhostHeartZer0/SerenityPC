@@ -23,7 +23,7 @@ from System.serenity_p2p_ui_wiring import (  # noqa: E402
     handle_subagent_spawn,
     handle_subagent_stream,
 )
-from System.settings_tabs import build_agents_tab  # noqa: E402
+from System.settings_tabs import build_agents_tab, build_users_tab  # noqa: E402
 from System.tool_registry import GemmaToolRegistry  # noqa: E402
 
 
@@ -130,17 +130,31 @@ def test_build_agents_tab_grid_no_nested_scroll_and_no_token_duplicate():
             "cecilia_mode_var": tk.StringVar(value="shadow_wizard"),
             "chain_preset_var": tk.StringVar(value="direct_strike (L2 Search -> L6/7 Approve)"),
             "handoff_target_var": tk.StringVar(value="lvl3_compiler (Staging & Aggregation)"),
+            "username_var": tk.StringVar(value="Default"),
+            "user_profiles_list": ["Default"],
+            "show_def_var": tk.BooleanVar(value=True),
+            "show_pub_var": tk.BooleanVar(value=True),
+            "user_pref_name_var": tk.StringVar(value=""),
+            "user_addr_style_var": tk.StringVar(value="Direct / Plain"),
+            "auto_lock_var": tk.StringVar(value="0"),
         }
-        outer = build_agents_tab(parent, app, root, vars_dict)
+        if isinstance(getattr(app, "fonts", None), dict) and "ui_button" not in app.fonts:
+            app.fonts["ui_button"] = ("Segoe UI", 9)
+        agents_tab = build_agents_tab(parent, app, root, vars_dict)
+        assert isinstance(agents_tab, tk.Frame)
+
+        outer = build_users_tab(parent, app, root, vars_dict)
         children = outer.winfo_children()
         assert len(children) == 2
         right_col = children[1]
         assert int(right_col.grid_info()["column"]) == 1
-        # No nested Canvas in right_col (all 22 tools rendered directly)
+        # No nested Canvas in right_col (all tools rendered directly)
         canvases = [w for w in right_col.winfo_children() if isinstance(w, tk.Canvas)]
         assert canvases == []
-        # All 22 tools present in tool_exposure_vars
+        # All tools present in tool_exposure_vars + master toggle + subagent caps
         assert len(vars_dict["tool_exposure_vars"]) == len(GemmaToolRegistry.DEFAULT_TOOLS)
+        assert "tool_exposure_enabled_var" in vars_dict
+        assert set(vars_dict["subagent_cap_vars"].keys()) == {"1", "2", "3", "4", "5", "6"}
     finally:
         root.destroy()
 

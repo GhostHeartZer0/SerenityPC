@@ -2974,6 +2974,27 @@ class SerenityMailboxVault:
             return int(m.group(1))
         return None
 
+    @classmethod
+    def persona_sender_name(cls, lvl, fallback, channel=None):
+        """Display name for an envelope sender block.
+
+        S2S agent traffic is attributed to the sending persona (e.g.
+        Serenity Lvl 3 (Collaborator)) via _LOCAL_LVL_CANON, never to the
+        app-level user handle from config.json. Otherwise every local
+        Lvl-to-Lvl packet shows the EnvM user handle instead (packet #58
+        audit, 2026-12-23). U2U keeps the user handle: that channel is
+        user-to-user by design. Channel literal s2s mirrors CHANNEL_S2S.
+        """
+        ch = str(channel or "").strip().lower()
+        if ch == "s2s":
+            try:
+                canon = cls._LOCAL_LVL_CANON.get(int(lvl)) if lvl is not None else None
+            except (TypeError, ValueError):
+                canon = None
+            if canon:
+                return str(canon[0])
+        return str(fallback or "")
+
     def sync_local_level_peers(self, base_url: str = "") -> List[Dict[str, Any]]:
         """Upserts local_lvl1..local_lvl7 peers with live PQC v2 keys and heals stale local loopback rows."""
         ident = self.identity
@@ -3802,7 +3823,7 @@ class Level2CourierAgent:
                 sender_fp_v2=ch_ident.get("fp_v2") or ch_ident.get("fingerprint"),
                 sender={
                     "peer_id": ident["peer_id"],
-                    "name": ident["display_name"],
+                    "name": self.mailbox.persona_sender_name(courier_lvl, ident["display_name"], ch),
                     "identity_display_name": ident["display_name"],
                     "edition": ident["app_edition"],
                     "persona_lvl": courier_lvl,
@@ -4115,7 +4136,11 @@ class Level2CourierAgent:
             type=envelope.type,
             sender={
                 "peer_id": ident["peer_id"],
-                "name": ident["display_name"],
+                "name": self.mailbox.persona_sender_name(
+                    envelope.sender.get("persona_lvl") if isinstance(envelope.sender, dict) else None,
+                    (envelope.sender.get("name") if isinstance(envelope.sender, dict) else None) or ident["display_name"],
+                    (envelope.sender.get("channel") if isinstance(envelope.sender, dict) else None) or "s2s",
+                ),
                 "fp_v2": ident.get("fp_v2", ""),
             },
             recipient={

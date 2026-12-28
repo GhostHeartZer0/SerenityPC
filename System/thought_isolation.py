@@ -6,7 +6,7 @@ and external persona responses, adhering strictly to thought_channel_delicacy ru
 """
 
 import re
-from typing import Tuple
+from typing import Callable, Tuple
 
 
 REASONING_TAGS = {
@@ -38,13 +38,20 @@ _CONTROL_TAG_RES = [
     for pat in (
         r"</?\|thought\|>",
         r"</?\|think\|>",
+        r"</?\|thinking\|>",
+        r"</?\|thought>",
         r"<\|channel\|?>\s*(?:thought|text|final|assistant|analysis|reasoning)?",
         r"<channel\|>\s*(?:thought|text|final|assistant|analysis|reasoning)?",
+        r"<channel\|thought>",
         r"</?channel\|?>",
         r"</?\|channel\|>",
         r"</?thought>",
+        r"</?reasoning>",
         r"</?think>",
+        r"<\|im_start\|?>thought",
         r"<start_of_turn>", r"<end_of_turn>",
+        r"<｜(?:start|end)▁of▁sentence｜>",
+        r"<\|(?:Bot|User|System|Tool)\|>[ \t]*",
         r"<\|turn\|>", r"<\|turn>[a-z_]*\n?", r"<turn\|>", r"</turn>",
         r"<\|im_start\|>", r"<\|im_end\|>", r"<\|endoftext\|>",
         r"<\|eom\|>", r"<\|eot\|>", r"<\|end_of_text\|>",
@@ -62,7 +69,7 @@ _CONTROL_TAG_RES = [
 
 _THOUGHT_BLOCK_RE = re.compile(
     r'(?s)(?:'
-    r'<(?:think|thought|\|think\||\|thought\|)>(.*?)(?:</(?:think|thought|\|think\||\|thought\|)>|$)'
+    r'<(?:think|thought|reasoning|\|think\||\|thought\||\|thinking\|)>(.*?)(?:</(?:think|thought|reasoning|\|think\||\|thought\||\|thinking\|)>|$)'
     r'|(?:<\|channel\|?>|<channel\|>)\s*(?:thought|analysis|reasoning)(.*?)(?:<\|channel\|?>\s*(?:final|text|assistant)|<channel\|>|</channel\|?>|$)'
     r'|\[(?:thinking|thought|reasoning)\](.*?)(?:\[/(?:thinking|thought|reasoning)\]|$)'
     r'|(?:<\|message_model\|>[^<]*)?<\|content_thinking\|>(.*?)(?:<\|end_message\|>(?:\s*<\|message_model\|>)?<\|content_text\|>|<\|content_text\|>|<\|end_message\|>|$)'
@@ -87,6 +94,82 @@ _SPEECH_HDR_BRACKET_RE = re.compile(r'^(?:\*\*\s*)?\[\s*(STAGE\s*3(?::\s*REFINED
 _SPEECH_HDR_BOLD_RE = re.compile(r'^\*\*\s*(STAGE\s*3(?::\s*REFINED\s*RESPONSE)?|PERSONA|SPEECH|REFINED_RESPONSE|AUTHENTIC_VOICE|CECILIA)\s*\*\*', re.IGNORECASE)
 
 
+_INLINE_MARKER_RE = re.compile(
+    r'</?(?:think|thought|reasoning|\|think\||\|thought\||\|thinking\|)>'
+    r'|<\|?channel\|?>(?:thought|analysis|reasoning|final|text|assistant)?'
+    r'|<channel\|?>|</channel\|?>'
+    r'|\[/?(?:thinking|thought|reasoning)\]'
+    r'|<\|(?:content_thinking|content_text|end_message|message_model|message|eom)\|>|\bto=self\b',
+    re.IGNORECASE,
+)
+_INLINE_CODE_SPAN_RE = re.compile(r'``(?:(?!``)[^\n])+``|`[^`\n]+`')
+_FENCE_RE = re.compile(r'^[ \t]*(?:```|~~~)[^\n]*\n.*?^[ \t]*(?:```|~~~)[ \t]*$', re.MULTILINE | re.DOTALL)
+_FENCE_OPEN_TAG_RE = re.compile(
+    r'<(?:think|thought|reasoning|\|think\||\|thought\||\|thinking\|)>'
+    r'|<\|channel\|?>\s*(?:thought|analysis|reasoning)'
+    r'|\[(?:thinking|thought|reasoning)\]'
+    r'|<\|content_thinking\|>|\bto=self\b',
+    re.IGNORECASE,
+)
+_FENCE_CLOSE_TAG_RE = re.compile(
+    r'</(?:think|thought|reasoning|\|think\||\|thought\||\|thinking\|)>'
+    r'|<channel\|>|</channel\|?>'
+    r'|\[/(?:thinking|thought|reasoning)\]'
+    r'|<\|content_text\|>',
+    re.IGNORECASE,
+)
+
+
+def protect_quoted_markers(text: str) -> Tuple[str, Callable[[str], str]]:
+    """
+    Hides quoted/code-block markers so they are not parsed as real channel tags.
+    Returns (masked_text, restore_fn).
+    """
+    if not text:
+        return "", (lambda s: s)
+    saved = []
+
+    def _stash(raw_span: str) -> str:
+        saved.append(raw_span)
+        return f"\x00Q{len(saved) - 1}\x00"
+
+    def _stash_fence(m):
+        block = m.group(0)
+        # A block with an unmatched closer may be swallowing the real end of a thought.
+        if len(_FENCE_CLOSE_TAG_RE.findall(block)) > len(_FENCE_OPEN_TAG_RE.findall(block)):
+            return block
+        return _stash(block)
+
+    def _stash_inline(m):
+        span = m.group(0)
+        if _INLINE_MARKER_RE.search(span):
+            return _stash(span)
+        return span
+
+    masked = _FENCE_RE.sub(_stash_fence, text)
+    masked = _INLINE_CODE_SPAN_RE.sub(_stash_inline, masked)
+
+    def _restore(out: str) -> str:
+        if not saved or not out:
+            return out
+        for i in range(len(saved) - 1, -1, -1):
+            out = out.replace(f"\x00Q{i}\x00", saved[i])
+        return out
+
+    return masked, _restore
+
+
+def strip_reasoning(text: str) -> str:
+    """
+    Remove all reasoning channels while keeping visible text and quoted markers intact.
+    """
+    if not text:
+        return ""
+    masked, restore = protect_quoted_markers(text)
+    _, visible = ThoughtIsolation._split_reasoning(masked)
+    return restore(ThoughtIsolation.strip_control_tags(visible))
+
+
 class ThoughtIsolation:
     """Enforces strict isolation between private reasoning scratchpads and speech output."""
 
@@ -108,23 +191,34 @@ class ThoughtIsolation:
         3. final_response: Authentic refined Cecilia dialogue (Stage 3).
         """
         t_cleaned = self.strip_control_tags(thought_stream or "")
-        r_cleaned = (raw_response or "").strip()
+        r_masked, restore = protect_quoted_markers((raw_response or "").strip())
+        embedded, r_cleaned = self._split_reasoning(r_masked)
+        if embedded:
+            t_cleaned = f"{t_cleaned}\n{embedded}".strip() if t_cleaned else embedded
+
+        t, raw_tactical, speech = self._split_stages(t_cleaned, r_cleaned)
+        return restore(t), restore(raw_tactical), restore(speech)
+
+    @classmethod
+    def _split_reasoning(cls, r_cleaned: str) -> Tuple[str, str]:
+        """Returns (reasoning, everything_else) for one generation's output."""
+        t_cleaned = ""
 
         # Handle one or more pre-opened thought channels (e.g. multi-hop tool loops where
         # the chat template injects <think> or <|channel>thought on each turn)
         _pre_close_pat = re.compile(
-            r'</(?:think|thought|\|think\||\|thought\|)>|<channel\|>|(?:<\|end_message\|>\s*)?(?:<\|message_model\|>)?<\|content_text\|>|(?:<\|start\|>assistant\s+)?to=(?!self\b)[^<|\r\n]{1,120}<\|message\|>',
+            r'</(?:think|thought|reasoning|\|think\||\|thought\||\|thinking\|)>|<channel\|>|(?:<\|end_message\|>\s*)?(?:<\|message_model\|>)?<\|content_text\|>|(?:<\|start\|>assistant\s+)?to=(?!self\b)[^<|\r\n]{1,120}<\|message\|>',
             re.IGNORECASE,
         )
         _pre_open_pat = re.compile(
-            r'<(?:think|thought|\|think\||\|thought\|)>|<\|channel\|?>\s*(?:thought|analysis|reasoning)|<\|content_thinking\|>|(?:<\|start\|>assistant\s+)?to=self',
+            r'<(?:think|thought|reasoning|\|think\||\|thought\||\|thinking\|)>|<\|channel\|?>\s*(?:thought|analysis|reasoning)|<\|content_thinking\|>|(?:<\|start\|>assistant\s+)?to=self',
             re.IGNORECASE,
         )
         while True:
             _pre_close_m = _pre_close_pat.search(r_cleaned)
             if not _pre_close_m or _pre_open_pat.search(r_cleaned[:_pre_close_m.start()]):
                 break
-            pre_thought = self.strip_control_tags(r_cleaned[:_pre_close_m.start()].strip())
+            pre_thought = cls.strip_control_tags(r_cleaned[:_pre_close_m.start()].strip())
             if pre_thought:
                 t_cleaned = f"{t_cleaned}\n{pre_thought}".strip() if t_cleaned else pre_thought
             r_cleaned = r_cleaned[_pre_close_m.end():].strip()
@@ -136,7 +230,7 @@ class ThoughtIsolation:
         for m in _THOUGHT_BLOCK_RE.finditer(r_cleaned):
             non_thought_parts.append(r_cleaned[last_end:m.start()])
             raw_embedded = next((g for g in m.groups() if g is not None), "")
-            emb = self.strip_control_tags(raw_embedded.strip())
+            emb = cls.strip_control_tags(raw_embedded.strip())
             if emb:
                 extracted_thoughts.append(emb)
             last_end = m.end()
@@ -145,6 +239,10 @@ class ThoughtIsolation:
             joined_thoughts = "\n".join(extracted_thoughts).strip()
             t_cleaned = f"{t_cleaned}\n{joined_thoughts}".strip() if t_cleaned else joined_thoughts
             r_cleaned = " ".join(p.strip() for p in non_thought_parts if p.strip()).strip()
+
+        return t_cleaned, r_cleaned
+
+    def _split_stages(self, t_cleaned: str, r_cleaned: str) -> Tuple[str, str, str]:
 
         # Check for explicit Stage markers
         stage3_match = _STAGE3_RE.search(r_cleaned)

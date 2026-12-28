@@ -16,6 +16,11 @@ import urllib.parse
 import urllib.request
 from typing import Any, List, Optional, Set, Tuple
 
+try:
+    from System.thought_isolation import strip_reasoning
+except ImportError:
+    from thought_isolation import strip_reasoning
+
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -46,15 +51,6 @@ def _is_safe_local_endpoint(url: str) -> bool:
         return False
 
 
-_THOUGHT_BLOCK_RE = re.compile(
-    r"(?:<think>.*?</think>|<\|content_thinking\|>.*?<\|/content_thinking\|>|"
-    r"<thought>.*?</thought>|<\|channel>thought.*?<channel\|>)",
-    re.DOTALL | re.IGNORECASE,
-)
-_THOUGHT_TAG_RE = re.compile(
-    r"</?(?:think|thought|\|content_thinking\|)>|<\|channel>thought|<channel\|>",
-    re.IGNORECASE,
-)
 _CODE_BLOCK_RE = re.compile(r"```[\s\S]*?```|`[^`\n]+`")
 _NUMBER_RE = re.compile(r"(?<![A-Za-z0-9_])-?\d+(?:[.,]\d+)?%?(?![A-Za-z0-9_])")
 _PATH_RE = re.compile(
@@ -89,10 +85,7 @@ def strip_thought_tags(text: str) -> str:
     """Removes leaked thinking blocks and orphan thought tags."""
     if not text:
         return ""
-    cleaned = _THOUGHT_BLOCK_RE.sub("", text)
-    # Strip any remaining pre-opened reasoning segments ending in </think>, </thought>, or <channel|>
-    cleaned = re.sub(r"(?is)^.*(?:</(?:think|thought)>|<channel\|>)", "", cleaned)
-    cleaned = _THOUGHT_TAG_RE.sub("", cleaned)
+    cleaned = strip_reasoning(text)
     # Collapse blank-line gaps left behind by removed thought blocks.
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
     return cleaned.strip()

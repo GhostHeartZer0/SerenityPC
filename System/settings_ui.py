@@ -254,7 +254,7 @@ def open_settings_window(app, is_generating=None):
     2. Inference
     3. Agents
     4. Additional Settings (including Status Bar / Loading Bar)
-    5. Security, Users & P2P
+    5. Security, Access & Limits
     6. Personalize
     Supports selective generation-state guarding (allows settings to open during generation
     while disabling only model weights and layer offloads).
@@ -499,6 +499,7 @@ def open_settings_window(app, is_generating=None):
             "trim_queue_persist_var": tk.BooleanVar(value=bool(app.config.get("trim_queue_persist", True))),
             "reasoning_var": tk.StringVar(value=init_reasoning),
             "delegation_enabled_var": tk.BooleanVar(value=app.config.get("delegation_enabled", True)),
+            "tool_exposure_enabled_var": tk.BooleanVar(value=bool(app.config.get("tool_exposure_enabled", True))),
             "delegation_model_mode_var": tk.StringVar(value=app.config.get("delegation_model_mode", "lvl6_7_model")),
             "cecilia_mode_var": tk.StringVar(value=app.config.get("cecilia_delegation_mode", "shadow_wizard")),
             "show_cecilia_slider_var": tk.BooleanVar(value=app.config.get("show_cecilia_slider", False)),
@@ -587,8 +588,9 @@ def open_settings_window(app, is_generating=None):
             "qs_headroom_var": tk.BooleanVar(value=("headroom" in app.config.get("quick_settings_items", ["reasoning_strength", "response_length", "kv_cache", "headroom"]))),
             "qs_history_var": tk.BooleanVar(value=("history_mode" in app.config.get("quick_settings_items", ["reasoning_strength", "response_length", "kv_cache", "headroom"]))),
             "qs_media_var": tk.BooleanVar(value=("media_gen_mode" in app.config.get("quick_settings_items", ["reasoning_strength", "response_length", "kv_cache", "headroom"]))),
-            "qs_tool_guard_var": tk.BooleanVar(value=("tool_output_guard" in app.config.get("quick_settings_items", ["reasoning_strength", "response_length", "kv_cache", "headroom"]))),
-            "qs_autonomy_research_var": tk.BooleanVar(value=("autonomy_research" in app.config.get("quick_settings_items", ["reasoning_strength", "response_length", "kv_cache", "headroom"]))),
+            "qs_tool_guard_var": tk.BooleanVar(value=("tool_output_guard" in app.config.get("quick_settings_items", ["reasoning_strength", "response_length", "kv_cache", "headroom", "halt_behavior"]))),
+            "qs_halt_var": tk.BooleanVar(value=("halt_behavior" in app.config.get("quick_settings_items", ["reasoning_strength", "response_length", "kv_cache", "headroom", "halt_behavior"]))),
+            "qs_autonomy_research_var": tk.BooleanVar(value=("autonomy_research" in app.config.get("quick_settings_items", ["reasoning_strength", "response_length", "kv_cache", "headroom", "halt_behavior"]))),
             "media_gen_mode_var": tk.StringVar(value=app.config.get("media_gen_mode", "off")),
             "media_gen_backend_var": tk.StringVar(value=app.config.get("media_gen_backend", "sd_cpp")),
             "media_gen_res_var": tk.StringVar(value=app.config.get("media_gen_resolution", "768x768")),
@@ -816,7 +818,7 @@ def open_settings_window(app, is_generating=None):
             ("inference", "Inference &\nExecution"),
             ("agents", "Agents &\nDeep Cook"),
             ("additional", "Additional\nSettings"),
-            ("users", "Security,\nUsers & P2P"),
+            ("users", "Security,\nAccess & Limits"),
             ("personalize", "Personalize\n& Theme")
         ]
         for t_key, t_title in tab_defs:
@@ -889,6 +891,7 @@ def open_settings_window(app, is_generating=None):
                 ("qs_length_var", "response_length"),
                 ("qs_kv_var", "kv_cache"),
                 ("qs_headroom_var", "headroom"),
+                ("qs_halt_var", "halt_behavior"),
                 ("qs_history_var", "history_mode"),
                 ("qs_media_var", "media_gen_mode"),
                 ("qs_tool_guard_var", "tool_output_guard"),
@@ -896,7 +899,7 @@ def open_settings_window(app, is_generating=None):
             ]
             if any(k in vars_dict for k, _ in qs_map):
                 selected_qs = [item_id for k, item_id in qs_map if k in vars_dict and bool(vars_dict[k].get())]
-                app.config["quick_settings_items"] = selected_qs or ["reasoning_strength", "response_length", "kv_cache", "headroom"]
+                app.config["quick_settings_items"] = selected_qs or ["reasoning_strength", "response_length", "kv_cache", "headroom", "halt_behavior"]
             if "media_gen_mode_var" in vars_dict:
                 app.config["media_gen_mode"] = vars_dict["media_gen_mode_var"].get()
             if "media_gen_backend_var" in vars_dict:
@@ -1366,6 +1369,7 @@ def open_settings_window(app, is_generating=None):
                     ("qs_length_var", "response_length"),
                     ("qs_kv_var", "kv_cache"),
                     ("qs_headroom_var", "headroom"),
+                    ("qs_halt_var", "halt_behavior"),
                     ("qs_history_var", "history_mode"),
                     ("qs_media_var", "media_gen_mode"),
                     ("qs_tool_guard_var", "tool_output_guard"),
@@ -1373,7 +1377,7 @@ def open_settings_window(app, is_generating=None):
                 ]
                 if any(k in vars_dict for k, _ in qs_map):
                     selected_qs = [item_id for k, item_id in qs_map if k in vars_dict and bool(vars_dict[k].get())]
-                    app.config["quick_settings_items"] = selected_qs or ["reasoning_strength", "response_length", "kv_cache", "headroom"]
+                    app.config["quick_settings_items"] = selected_qs or ["reasoning_strength", "response_length", "kv_cache", "headroom", "halt_behavior"]
                 if hasattr(app, "_refresh_budget_bar"):
                     try:
                         app._refresh_budget_bar()
@@ -1390,7 +1394,7 @@ def open_settings_window(app, is_generating=None):
                     _vv.trace_add("write", _live_sync_var)
                 except Exception:
                     pass
-            elif _vk in ("hud_budget_metric_vars", "tool_exposure_vars") and isinstance(_vv, dict):
+            elif _vk in ("hud_budget_metric_vars", "tool_exposure_vars", "subagent_cap_vars") and isinstance(_vv, dict):
                 for _sub_v in _vv.values():
                     if hasattr(_sub_v, "trace_add"):
                         try:

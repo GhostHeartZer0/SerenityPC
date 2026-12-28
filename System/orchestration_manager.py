@@ -43,7 +43,7 @@ _SEARCH_STOPWORDS = {
 _EXTRA_TAG_STRIP_RE = re.compile(
     r'<\|channel>thought|<channel\|thought>|<\|channel\|?>analysis|<\|channel\|?>thought|'
     r'<\|channel\|?>reasoning|<\|channel\|?>final|<\|channel\|?>text|<\|channel\|?>assistant|'
-    r'<channel\s*\|?>|<\/channel\|?>|<\/?think>|<\/?thought>|<\/?\|think\|>|<\/?\|thought\|>|'
+    r'<channel\s*\|?>|<\/channel\|?>|<\/?think>|<\/?thought>|<\/?reasoning>|<\/?\|think\|>|<\/?\|thought\|>|<\/?\|thinking\|>|'
     r'\[\/?(?:DRAFT|thinking|thought|reasoning)\]|<\|?turn\|?>|'
     r'(?:<\|start\|>assistant\s+)?to=[^<|\r\n]{1,120}<\|message\|>|'
     r'<\|start\|>assistant\s+to=[\w.-]+|<\|message\|>|<\|eom\|>|<\|eot\|>|<\|end_of_text\|>',
@@ -55,7 +55,7 @@ _DEMUX_TAG_STRIP_RE = re.compile(
     r'<\|channel\|?>\s*(?:thought|text|final|assistant|analysis|reasoning)?|'
     r'<channel\|>\s*(?:thought|text|final|assistant|analysis|reasoning)?|'
     r'<channel\|thought>|</?channel\|?>|</?\|channel\|>|'
-    r'</?thought>|</?think>|'
+    r'</?thought>|</?think>|</?reasoning>|</?\|thinking\|>|'
     r'<start_of_turn>|<end_of_turn>|'
     r'<\|turn\|>|<\|turn>[a-z_]*\n?|<turn\|>|</turn>|<\|?turn\|?>|'
     r'<bos>|<eos>|'
@@ -68,18 +68,79 @@ _DEMUX_TAG_STRIP_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 
+_SUBAGENT_NEVER_STOP_STRINGS = frozenset({
+    "<think>", "</think>", "<thought>", "</thought>",
+    "<reasoning>", "</reasoning>",
+    "<|think|>", "</|think|>", "<|thought|>", "</|thought|>",
+    "<|thinking|>", "</|thinking|>",
+    "<channel|>", "</channel|>", "<|channel>", "<|channel|>", "<|channel>thought",
+    "<|content_thinking|>", "<|content_text|>",
+    "[thought]", "[/thought]", "[thinking]", "[/thinking]", "[reasoning]", "[/reasoning]",
+    "<tool_call|>", "</tool_call>", "<|tool_call|>",
+    "###", "you:", "serenity:",
+})
+
+
+def _sub_is_pos_in_code(text: str, pos: int) -> bool:
+    if pos <= 0 or not text:
+        return False
+    prefix = text[:pos]
+    in_fence = False
+    in_inline = False
+    inline_len = 0
+    i = 0
+    n = len(prefix)
+    at_start = True
+    while i < n:
+        ch = prefix[i]
+        if at_start:
+            j = i
+            while j < n and prefix[j] in (" ", "\t"):
+                j += 1
+            if j - i <= 3 and prefix[j:j + 3] in ("```", "~~~"):
+                in_fence = not in_fence
+                in_inline = False
+                nl = prefix.find("\n", j + 3)
+                if nl == -1:
+                    return True
+                i = nl + 1
+                at_start = True
+                continue
+        if ch == "\n":
+            at_start = True
+            in_inline = False
+            i += 1
+            continue
+        at_start = False
+        if not in_fence and ch == "`":
+            k = i
+            while k < n and prefix[k] == "`":
+                k += 1
+            blen = k - i
+            if not in_inline:
+                in_inline = True
+                inline_len = blen
+            elif blen == inline_len:
+                in_inline = False
+                inline_len = 0
+            i = k
+            continue
+        i += 1
+    return in_fence or in_inline
+
 
 def _strip_thought_control_tags(text: str) -> str:
-    """Strips `<|channel>thought`, `<think>`, `<|turn>`, etc. from any text."""
+    """Strips `<|channel>thought`, `<think>`, `<|turn>`, etc. while preserving quoted markers."""
     if not text:
         return ""
     try:
-        from System.thought_isolation import ThoughtIsolation
-        cleaned = ThoughtIsolation.strip_control_tags(text)
+        from System.thought_isolation import ThoughtIsolation, protect_quoted_markers
+        masked, restore = protect_quoted_markers(text)
+        cleaned = ThoughtIsolation.strip_control_tags(masked)
+        cleaned = _EXTRA_TAG_STRIP_RE.sub("", cleaned)
+        return restore(cleaned).strip()
     except Exception:
-        cleaned = text
-    cleaned = _EXTRA_TAG_STRIP_RE.sub("", cleaned)
-    return cleaned.strip()
+        return _EXTRA_TAG_STRIP_RE.sub("", text).strip()
 
 
 # ---- Optional DMN tool/reasoning trace sink----
@@ -132,14 +193,14 @@ class _SubagentThoughtDemux:
     """
     _OPENERS = (
         "<|channel>thought", "<channel|thought>", "<|channel|>thought",
-        "<|channel|>analysis", "<|channel|>reasoning", "<think>", "<thought>",
-        "<|think|>", "<|thought|>", "[thinking]", "[thought]", "[reasoning]",
+        "<|channel|>analysis", "<|channel|>reasoning", "<think>", "<thought>", "<reasoning>",
+        "<|think|>", "<|thought|>", "<|thinking|>", "[thinking]", "[thought]", "[reasoning]",
         "<|content_thinking|>", "<|message_model|><|content_thinking|>",
         "to=self<|message|>", "<|start|>assistant to=self", "to=self",
     )
     _CLOSER_RE = re.compile(
         r'(?:<channel\|>|<\/channel\|?>|<\|channel\|?>final|<\|channel\|?>text|'
-        r'<\|channel\|?>assistant|<\/think>|<\/thought>|<\/\|think\|>|<\/\|thought\|>|'
+        r'<\|channel\|?>assistant|<\/think>|<\/thought>|<\/reasoning>|<\/\|think\|>|<\/\|thought\|>|<\/\|thinking\|>|'
         r'\[\/thinking\]|\[\/thought\]|\[\/reasoning\]|'
         r'(?:<\|end_message\|>\s*)?(?:<\|message_model\|>)?<\|content_text\|>|'
         r'<\|eom\|>|(?:<\|start\|>assistant\s+)?to=(?!self\b)[^<|\r\n]{1,120}<\|message\|>)',
@@ -203,11 +264,19 @@ class _SubagentThoughtDemux:
 
             op_pos = -1
             for op in self._OPENERS:
-                idx = lower.find(op)
-                if idx != -1 and (op_pos == -1 or idx < op_pos):
-                    op_pos = idx
+                search_i = 0
+                while True:
+                    idx = lower.find(op, search_i)
+                    if idx == -1:
+                        break
+                    if _sub_is_pos_in_code(self._buf, idx):
+                        search_i = idx + len(op)
+                        continue
+                    if op_pos == -1 or idx < op_pos:
+                        op_pos = idx
+                    break
             if op_pos != -1:
-                pre_new = _DEMUX_TAG_STRIP_RE.sub("", self._buf[:op_pos]).strip()
+                pre_new = self._strip_visible_tags(self._buf[:op_pos]).strip()
                 if pre_new:
                     self._emit(pre_new)
                     self.emitted_any = True
@@ -224,11 +293,22 @@ class _SubagentThoughtDemux:
 
         self._flush_visible(force=False)
 
+    @staticmethod
+    def _strip_visible_tags(text: str) -> str:
+        if not text:
+            return ""
+        try:
+            from System.thought_isolation import protect_quoted_markers
+            masked, restore = protect_quoted_markers(text)
+            return restore(_DEMUX_TAG_STRIP_RE.sub("", masked))
+        except Exception:
+            return _DEMUX_TAG_STRIP_RE.sub("", text)
+
     def _flush_visible(self, force: bool = False):
         if not self._buf:
             return
         if force or "\n" in self._buf or len(self._buf) >= 120:
-            out = _DEMUX_TAG_STRIP_RE.sub("", self._buf).strip()
+            out = self._strip_visible_tags(self._buf).strip()
             if out:
                 self._emit(out)
                 self.emitted_any = True
@@ -396,7 +476,9 @@ class SerializedAgentContext:
             summary_trimmed = self.summary
 
         raw_trace_path = ""
-        if len(raw_trimmed) > max_chars // 2:
+        raw_lines = raw_trimmed.splitlines(keepends=True)
+        max_preview_lines = max(200, self.token_budget // 8)
+        if len(raw_lines) > max_preview_lines:
             try:
                 import tempfile
                 from pathlib import Path
@@ -414,11 +496,11 @@ class SerializedAgentContext:
                 raw_trace_path = tp_str
                 kb = len(raw_trimmed.encode("utf-8", errors="replace")) / 1024.0
                 pruned_payload = (
-                    f"{raw_trimmed[:max_chars // 2]}\n"
-                    f"[Full raw trace: {raw_trace_path}, {kb:.1f} KB — readable via read_file]"
+                    f"{''.join(raw_lines[:max_preview_lines]).rstrip()}\n"
+                    f"[Full raw trace ({len(raw_lines)} lines, {kb:.1f} KB): {raw_trace_path} — readable via read_file]"
                 )
             except Exception:
-                pruned_payload = raw_trimmed[:max_chars // 2]
+                pruned_payload = "".join(raw_lines[:max_preview_lines])
         else:
             pruned_payload = raw_trimmed
         data = {
@@ -839,6 +921,250 @@ def build_delegation_directive(app: Any, user_query: str = "") -> str:
         return ""
 
 
+class InstanceContextStore:
+    """Task-specific disk context store for named subagent instances (e.g., Lvl 1_1, Lvl 1_2).
+
+    Enforces separate ownership per orchestrator level (Lvl 7 may access any instance)
+    and atomic disk persistence under <Users>/<username>/InstanceContexts/ or <System>/InstanceContexts/.
+    """
+
+    MAX_TURNS = 12
+
+    def __init__(self, app_ref: Any = None):
+        self.app = app_ref
+        self._lock = threading.Lock()
+
+    def _get_root(self) -> str:
+        import tempfile
+        app = self.app
+        if app is not None:
+            dirs = getattr(app, "dirs", None)
+            cfg = getattr(app, "config", None)
+            if isinstance(dirs, dict):
+                users_dir = dirs.get("Users")
+                uname = ""
+                if isinstance(cfg, dict):
+                    uname = str(cfg.get("username", "") or "").strip()
+                if users_dir and uname and os.path.isdir(users_dir):
+                    safe_u = re.sub(r"[^A-Za-z0-9_.-]", "_", uname) or "Default"
+                    root = os.path.join(users_dir, safe_u, "InstanceContexts")
+                    os.makedirs(root, exist_ok=True)
+                    return root
+                sys_dir = dirs.get("System")
+                if sys_dir:
+                    root = os.path.join(sys_dir, "InstanceContexts")
+                    os.makedirs(root, exist_ok=True)
+                    return root
+        root = os.path.join(tempfile.gettempdir(), "serenity_instance_contexts")
+        os.makedirs(root, exist_ok=True)
+        return root
+
+    @staticmethod
+    def normalize_instance_id(level: int, instance_id: str) -> str:
+        """Normalize instance IDs like '1_1', 'lvl1_2', 'Lvl 1_1' -> 'Lvl 1_1' (traversal-safe)."""
+        lvl = max(1, int(level or 1))
+        raw = str(instance_id or "").strip()
+        raw = re.sub(r"[./\\]+", "_", raw)
+        m = re.match(r"^(?:lvl\s*)?(\d+)[_\-\s]+([A-Za-z0-9_-]+)$", raw, re.IGNORECASE)
+        if m:
+            slot = re.sub(r"[^A-Za-z0-9_-]", "", m.group(2)) or "1"
+            return f"Lvl {lvl}_{slot}"
+        cleaned = re.sub(r"[^A-Za-z0-9_-]", "", raw)
+        if not cleaned or cleaned.lower() == "new":
+            return f"Lvl {lvl}_1"
+        if cleaned.lower().startswith(f"lvl{lvl}_"):
+            slot = cleaned[len(f"lvl{lvl}_"):] or "1"
+            return f"Lvl {lvl}_{slot}"
+        return f"Lvl {lvl}_{cleaned}"
+
+    @staticmethod
+    def _to_slug(norm_id: str) -> str:
+        return re.sub(r"[^A-Za-z0-9_-]", "_", norm_id.replace(" ", "_"))
+
+    def _path_for(self, norm_id: str) -> str:
+        return os.path.join(self._get_root(), f"{self._to_slug(norm_id)}.json")
+
+    def resolve_instance_id(self, level: int, instance_id: str = "") -> str:
+        """Return normalized instance ID, allocating next unused Lvl {level}_{N} when empty/'new'."""
+        lvl = max(1, int(level or 1))
+        raw = str(instance_id or "").strip()
+        if not raw or raw.lower() == "new":
+            root = self._get_root()
+            used = set()
+            prefix = f"Lvl_{lvl}_"
+            try:
+                for fn in os.listdir(root):
+                    if fn.startswith(prefix) and fn.endswith(".json"):
+                        used.add(fn[len(prefix):-5])
+            except OSError:
+                pass
+            idx = 1
+            while str(idx) in used:
+                idx += 1
+            return f"Lvl {lvl}_{idx}"
+        return self.normalize_instance_id(lvl, raw)
+
+    def load_context(self, instance_id: str, level: int, owner_level: int) -> Tuple[bool, Dict[str, Any], str]:
+        """Load task-specific instance context from disk and verify level + ownership."""
+        lvl = max(1, int(level or 1))
+        owner = int(owner_level or 6)
+        raw_m = re.match(r"^(?:lvl\s*)?(\d+)[_\-\s]+([A-Za-z0-9_-]+)$", str(instance_id or "").strip(), re.IGNORECASE)
+        if raw_m and int(raw_m.group(1)) != lvl:
+            return False, {}, (
+                f"[INSTANCE OWNERSHIP ERROR] Instance '{instance_id}' targets Lvl {raw_m.group(1)}, "
+                f"cannot load into Subagent Lvl {lvl}."
+            )
+        norm_id = self.normalize_instance_id(lvl, instance_id)
+        path = self._path_for(norm_id)
+        with self._lock:
+            if not os.path.exists(path):
+                return True, {
+                    "instance_id": norm_id,
+                    "level": lvl,
+                    "owner_level": owner,
+                    "turns": [],
+                    "summary": "",
+                }, ""
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+            except Exception as e:
+                return False, {}, f"[INSTANCE CONTEXT ERROR] Failed to read '{norm_id}': {e}"
+        if not isinstance(data, dict):
+            return False, {}, f"[INSTANCE CONTEXT ERROR] Corrupt context for '{norm_id}'."
+        stored_lvl = int(data.get("level", lvl) or lvl)
+        stored_owner = int(data.get("owner_level", owner) or owner)
+        if stored_lvl != lvl:
+            return False, {}, (
+                f"[INSTANCE OWNERSHIP ERROR] Instance '{norm_id}' belongs to Subagent Lvl {stored_lvl}, "
+                f"cannot load into Lvl {lvl}."
+            )
+        if owner != 7 and stored_owner != owner:
+            return False, {}, (
+                f"[INSTANCE OWNERSHIP ERROR] Instance '{norm_id}' is owned by Orchestrator Lvl {stored_owner}, "
+                f"denied for Lvl {owner}."
+            )
+        return True, data, ""
+
+    def save_turn(
+        self,
+        instance_id: str,
+        level: int,
+        owner_level: int,
+        task: str,
+        context_slice: str,
+        output: str,
+        duration_ms: float = 0.0,
+    ) -> str:
+        """Append a turn to the instance's disk context and write atomically."""
+        lvl = max(1, int(level or 1))
+        owner = int(owner_level or 6)
+        norm_id = self.normalize_instance_id(lvl, instance_id)
+        path = self._path_for(norm_id)
+        with self._lock:
+            data: Dict[str, Any] = {
+                "instance_id": norm_id,
+                "level": lvl,
+                "owner_level": owner,
+                "turns": [],
+                "summary": "",
+            }
+            if os.path.exists(path):
+                try:
+                    with open(path, "r", encoding="utf-8") as f:
+                        loaded = json.load(f)
+                    if isinstance(loaded, dict):
+                        data = loaded
+                except Exception:
+                    pass
+            turns = list(data.get("turns") or [])
+            turns.append({
+                "ts": time.time(),
+                "task": str(task or "")[:2000],
+                "context_slice": str(context_slice or "")[:2000],
+                "output": str(output or "")[:6000],
+                "duration_ms": round(float(duration_ms or 0.0), 1),
+            })
+            if len(turns) > self.MAX_TURNS:
+                turns = turns[-self.MAX_TURNS:]
+            data["instance_id"] = norm_id
+            data["level"] = lvl
+            data.setdefault("owner_level", owner)
+            data["turns"] = turns
+            data["updated_at"] = time.time()
+            data["summary"] = str(output or "").strip()[:300]
+            tmp_path = f"{path}.tmp"
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2, ensure_ascii=False)
+            os.replace(tmp_path, path)
+            return path
+
+    @staticmethod
+    def format_prior_context(data: Dict[str, Any], max_chars: int = 6000) -> str:
+        """Format saved turns into a bounded context header for subagent user payload."""
+        turns = (data or {}).get("turns") or []
+        if not turns:
+            return ""
+        norm_id = str(data.get("instance_id") or "instance")
+        lines = [f"[PERSISTENT INSTANCE CONTEXT: {norm_id} ({len(turns)} prior turn(s))]"]
+        for i, t in enumerate(turns, 1):
+            tsk = str(t.get("task") or "").strip()[:400]
+            out = str(t.get("output") or "").strip()[:1200]
+            lines.append(f"--- Turn {i} ---\nTask: {tsk}\nResult: {out}")
+        joined = "\n".join(lines)
+        if len(joined) > max_chars:
+            joined = joined[:max_chars].rstrip() + "\n...[truncated]..."
+        return joined
+
+    def reset_instance(self, instance_id: str, level: int, owner_level: int) -> Tuple[bool, str]:
+        """Clear an existing instance's disk context after verifying ownership."""
+        ok, _data, err = self.load_context(instance_id, level, owner_level)
+        if not ok:
+            return False, err
+        norm_id = self.normalize_instance_id(level, instance_id)
+        path = self._path_for(norm_id)
+        with self._lock:
+            if os.path.exists(path):
+                try:
+                    os.remove(path)
+                except OSError as e:
+                    return False, f"[INSTANCE RESET ERROR] {e}"
+        return True, f"Instance '{norm_id}' context reset."
+
+    def list_instances(self, level: Optional[int] = None, owner_level: Optional[int] = None) -> List[Dict[str, Any]]:
+        """List saved subagent instances, optionally filtered by level and owner_level."""
+        root = self._get_root()
+        out: List[Dict[str, Any]] = []
+        try:
+            files = sorted(os.listdir(root))
+        except OSError:
+            return out
+        for fn in files:
+            if not fn.endswith(".json"):
+                continue
+            p = os.path.join(root, fn)
+            try:
+                with open(p, "r", encoding="utf-8") as f:
+                    d = json.load(f)
+                if not isinstance(d, dict):
+                    continue
+                if level is not None and int(d.get("level", -1)) != int(level):
+                    continue
+                if owner_level is not None and int(owner_level) != 7 and int(d.get("owner_level", -1)) != int(owner_level):
+                    continue
+                out.append({
+                    "instance_id": d.get("instance_id", fn[:-5]),
+                    "level": d.get("level"),
+                    "owner_level": d.get("owner_level"),
+                    "turn_count": len(d.get("turns") or []),
+                    "updated_at": d.get("updated_at"),
+                    "path": p,
+                })
+            except Exception:
+                continue
+        return out
+
+
 class OrchestrationManager:
     """
     Context-Driven Dynamic Agent Orchestration Framework.
@@ -853,6 +1179,7 @@ class OrchestrationManager:
         self.app = app_ref
         from System.subagent_bus import SubagentMessageBus
         self.subagent_bus = SubagentMessageBus()
+        self.instance_store = InstanceContextStore(app_ref)
         self._profiles: Dict[int, Dict[str, Any]] = {}
         self.reload_subagent_profiles()
 
@@ -873,9 +1200,9 @@ class OrchestrationManager:
                     "role": info["role"],
                     "enabled": True,
                     "model_tier": self.LVL_TO_TIER.get(lvl, "fast"),
-                    "max_tokens": 1024 if lvl != 5 else 2048,
+                    "max_tokens": 420000,
                     "temperature": 0.3,
-                    "context_budget_tokens": 2048,
+                    "context_budget_tokens": 65536,
                     "system_prompt": SUBAGENT_SYSTEM_PROMPTS.get(lvl, info["role"]),
                 }
                 for lvl, info in SUBAGENT_ROLES.items()
@@ -908,9 +1235,9 @@ class OrchestrationManager:
             "role": SUBAGENT_ROLES.get(level, {}).get("role", "Specialist subagent"),
             "enabled": True,
             "model_tier": self.LVL_TO_TIER.get(level, "fast"),
-            "max_tokens": 1024,
+            "max_tokens": 420000,
             "temperature": 0.3,
-            "context_budget_tokens": 2048,
+            "context_budget_tokens": 65536,
             "system_prompt": f"You are Subagent Level {level}. Execute the assigned task with precision.",
         })
 
@@ -1367,24 +1694,48 @@ class OrchestrationManager:
                 raw_str = (
                     self.app.stop_strings_config.get(tier)
                     or self.app.stop_strings_config.get(getattr(self.app, "current_model_tier", ""))
-                    or "###,<|endoftext|>,<|im_end|>,<|turn>,<turn|>,<|tool_response>,<tool_response|>,<eos>"
+                    or "<|endoftext|>,<|im_end|>,<|turn>,<turn|>,<|tool_response>,<tool_response|>,<eos>"
                 )
-                _no_stop_markers = {"</think>", "</thought>", "</|think|>", "</|thought|>", "<channel|>", "</tool_call>", "<tool_call|>", "<|tool_call|>"}
-                merged = [s.strip() for s in str(raw_str).split(",") if s.strip() and s.strip().lower() not in _no_stop_markers]
+                merged = [s.strip() for s in str(raw_str).split(",") if s.strip() and s.strip().lower() not in _SUBAGENT_NEVER_STOP_STRINGS]
                 if merged:
                     sub_params["stop"] = merged
 
-        if "stop" not in sub_params and params and "stop" in params:
-            sub_params["stop"] = params["stop"]
+        if "stop" not in sub_params and params and isinstance(params.get("stop"), list):
+            sub_params["stop"] = [s for s in params["stop"] if isinstance(s, str) and s.strip().lower() not in _SUBAGENT_NEVER_STOP_STRINGS]
 
+        _check_sub_warn = None
+        warn_limit = 0
         try:
-            from System.budget_limits import get_subagent_max_tokens as _get_sub_max
+            from System.budget_limits import (
+                get_subagent_max_tokens as _get_sub_max,
+                load_subagent_token_caps as _load_sub_caps,
+                check_subagent_limit_warnings as _check_sub_warn,
+            )
             _cfg_obj = getattr(self.app, "config", None) if self.app else None
             prof_max = _get_sub_max(subagent_level, prof, _cfg_obj)
+            warn_limit = int(_load_sub_caps(_cfg_obj)["per_level"].get(str(int(subagent_level)), prof_max) or prof_max)
         except Exception:
             prof_max = max(6144 if int(subagent_level) <= 4 else 8192, int(prof.get("max_tokens", 6144)))
+            warn_limit = prof_max
         sub_params["max_tokens"] = prof_max
         sub_params["temperature"] = float(prof.get("temperature", 0.3))
+
+        _pq_warn = getattr(self.app, "process_queue", None) if self.app else None
+        _warn_state = {"cum_tokens": 0, "stream_chars": 0, "warned": set()}
+
+        def _emit_limit_warnings(est_total_tokens: int) -> None:
+            if _check_sub_warn is None or warn_limit <= 0:
+                return
+            for _thresh, _wmsg in _check_sub_warn(est_total_tokens, warn_limit, _warn_state["warned"], level=subagent_level):
+                try:
+                    log_diag(_wmsg)
+                except Exception:
+                    pass
+                if _pq_warn is not None:
+                    try:
+                        _pq_warn.put({"status": "subagent_log_update", "content": _wmsg})
+                    except Exception:
+                        pass
 
         if "reasoning_effort" in prof or "enable_thinking" in prof:
             ctk = dict(sub_params.get("chat_template_kwargs") or {})
@@ -1537,15 +1888,71 @@ class OrchestrationManager:
                 sig = inspect.signature(self.app._run_blocking_inference)
                 supports_stream_cb = "stream_callback" in sig.parameters
                 supports_out_tc = "out_tool_calls" in sig.parameters
+                supports_out_meta = "out_meta" in sig.parameters
                 try:
                     max_hops = max(16, int(prof.get("max_tool_hops") or cfg_d.get("max_subagent_tool_hops") or cfg_d.get("max_tool_recursion_depth") or 420000))
                 except (TypeError, ValueError):
                     max_hops = 420000
                 did_exec_last_hop = False
-                nudged_refusal = False
+                nudges_used = 0
+                max_sub_nudges = max(3, int(cfg_d.get("max_tool_hesitation_nudges", 3) or 3))
                 last_batch_sig = None
                 same_batch_streak = 0
                 stall_nudged = False
+                sub_live_hops: List[Dict[str, Any]] = []
+
+                def _run_until_complete(pass_msgs, pass_params, out_tc=None, track_tool_calls=True):
+                    _cur_msgs = list(pass_msgs)
+                    _full = ""
+                    _last_meta: Dict[str, Any] = {}
+                    _prev_chunk = None
+                    for _cont_pass in range(65):
+                        _s_ev = getattr(self.app, "stop_process", None) if self.app else None
+                        _sf_ev = getattr(self.app, "soft_halt_event", None) if self.app else None
+                        if _cont_pass > 0 and ((_s_ev is not None and _s_ev.is_set() is True) or (_sf_ev is not None and _sf_ev.is_set() is True)):
+                            break
+                        _warn_state["stream_chars"] = 0
+                        _pass_meta: Dict[str, Any] = {}
+                        _ikw: Dict[str, Any] = {}
+                        if supports_stream_cb:
+                            def _warn_stream_cb(chunk):
+                                if chunk:
+                                    _warn_state["stream_chars"] += len(str(chunk))
+                                    _emit_limit_warnings(_warn_state["cum_tokens"] + (_warn_state["stream_chars"] // 4))
+                                demux.feed(chunk)
+                            _ikw["stream_callback"] = _warn_stream_cb
+                        if supports_out_tc and out_tc is not None:
+                            _ikw["out_tool_calls"] = out_tc
+                        if supports_out_meta:
+                            _ikw["out_meta"] = _pass_meta
+                        _chunk = self.app._run_blocking_inference(_cur_msgs, pass_params, **_ikw)
+                        _last_meta = _pass_meta
+                        _gen_tok = _pass_meta.get("tokens_generated")
+                        _warn_state["cum_tokens"] += int(_gen_tok) if isinstance(_gen_tok, int) and _gen_tok > 0 else max(0, len(str(_chunk or "")) // 4)
+                        _warn_state["stream_chars"] = 0
+                        _emit_limit_warnings(_warn_state["cum_tokens"])
+                        if _cont_pass == 0:
+                            _full = _chunk or ""
+                        else:
+                            if not _chunk or _chunk == _prev_chunk:
+                                break
+                            _full = f"{_full}\n{_chunk}".strip() if _full else _chunk
+                        _prev_chunk = _chunk
+                        if _pass_meta.get("finish_reason") != "length":
+                            break
+                        if track_tool_calls and out_tc:
+                            break
+                        if (_s_ev is not None and _s_ev.is_set() is True) or (_sf_ev is not None and _sf_ev.is_set() is True):
+                            break
+                        _cur_msgs = list(_cur_msgs) + [
+                            {"role": "assistant", "content": _full},
+                            {
+                                "role": "user",
+                                "content": "[SYSTEM CONTINUATION]: Your previous output reached the token limit mid-response. Continue seamlessly from the exact point you stopped and finish your complete answer or remaining tool call without repeating prior text.",
+                            },
+                        ]
+                    return _full, _last_meta
+
                 for _hop in range(max_hops):
                     _stop_ev = getattr(self.app, "stop_process", None) if self.app else None
                     _soft_ev = getattr(self.app, "soft_halt_event", None) if self.app else None
@@ -1569,12 +1976,7 @@ class OrchestrationManager:
                             activity_label=_activity_label,
                             thought_emit_fn=lambda chunk: emit_dropdown(sub_id, "stream", subagent_level, chunk=chunk, is_thought=True),
                         )
-                    infer_kw: Dict[str, Any] = {}
-                    if supports_stream_cb:
-                        infer_kw["stream_callback"] = demux.feed
-                    if supports_out_tc:
-                        infer_kw["out_tool_calls"] = hop_structured_calls
-                    raw_out = self.app._run_blocking_inference(msgs, sub_params, **infer_kw)
+                    raw_out, hop_meta = _run_until_complete(msgs, sub_params, out_tc=hop_structured_calls, track_tool_calls=True)
                     if _AppCls is not None and hasattr(_AppCls, "_split_step_thought_and_visible"):
                         step_think, vis_out = _AppCls._split_step_thought_and_visible(raw_out)
                     else:
@@ -1598,8 +2000,8 @@ class OrchestrationManager:
                         vis_low = (vis_out or "").lower()
                         looks_like_tool_refusal = bool(
                             sub_defs
-                            and not nudged_refusal
-                            and _hop == 0
+                            and nudges_used < max_sub_nudges
+                            and not ((_stop_ev is not None and _stop_ev.is_set() is True) or (_soft_ev is not None and _soft_ev.is_set() is True))
                             and (
                                 ("insufficient" in vis_low and ("context_slice" in vis_low or "missing" in vis_low))
                                 or "cannot access" in vis_low
@@ -1611,7 +2013,7 @@ class OrchestrationManager:
                             )
                         )
                         if looks_like_tool_refusal:
-                            nudged_refusal = True
+                            nudges_used += 1
                             msgs.append({"role": "assistant", "content": vis_out or "(Stopped before calling tools.)"})
                             msgs.append({
                                 "role": "user",
@@ -1623,7 +2025,7 @@ class OrchestrationManager:
                         break
                     exec_batch = []
                     batch_sigs = []
-                    for c_idx, (c_name, c_args) in enumerate(calls[:12]):
+                    for c_idx, (c_name, c_args) in enumerate(calls[:64]):
                         _stop_ev = getattr(self.app, "stop_process", None) if self.app else None
                         _soft_ev = getattr(self.app, "soft_halt_event", None) if self.app else None
                         if (_stop_ev is not None and _stop_ev.is_set() is True) or (_soft_ev is not None and _soft_ev.is_set() is True):
@@ -1690,9 +2092,31 @@ class OrchestrationManager:
                                 source=f"subagent_lvl_{subagent_level}",
                             )
                         emit_dropdown(sub_id, "stream", subagent_level, chunk=f"\n[Tool {norm_name}] -> {str(obs)[:160]}\n")
-                        exec_batch.append((f"sub_{subagent_level}_{_hop}_{c_idx}", norm_name, dict_args, str(obs)))
+                        exec_batch.append((f"sub_{subagent_level}_{_hop}_{c_idx}", norm_name, dict_args, str(obs), _ok_obs))
                         batch_sigs.append((norm_name, json.dumps(dict_args, sort_keys=True, default=str), _ok_obs))
                     did_exec_last_hop = True
+                    if bool(cfg_d.get("dmn_save_tool_traces", False)) and exec_batch:
+                        try:
+                            from System.tool_trace import build_live_trace_hop as _build_sub_hop
+                            sub_live_hops.append(_build_sub_hop(
+                                depth=_hop,
+                                inline_text=vis_out or "",
+                                step_thought=step_think or "",
+                                executed_records=[
+                                    {
+                                        "call_id": cid,
+                                        "call_name": cn,
+                                        "args": ca,
+                                        "observation": obs_s,
+                                        "ok": ok_f,
+                                        "cached": False,
+                                    }
+                                    for cid, cn, ca, obs_s, ok_f in exec_batch
+                                ],
+                                save_reasoning=bool(cfg_d.get("dmn_save_reasoning_traces", False)),
+                            ))
+                        except Exception:
+                            pass
                     cur_batch_sig = tuple(batch_sigs)
                     if cur_batch_sig and cur_batch_sig == last_batch_sig:
                         same_batch_streak += 1
@@ -1706,7 +2130,7 @@ class OrchestrationManager:
                             asst_msg = _AppCls._build_native_tool_call_msg(
                                 [
                                     {"call_id": cid, "call_name": cn, "args": ca}
-                                    for cid, cn, ca, _ in exec_batch
+                                    for cid, cn, ca, _, _ in exec_batch
                                 ],
                                 step_thought=step_think,
                                 model_obj=model_obj,
@@ -1717,27 +2141,30 @@ class OrchestrationManager:
                                 "content": "",
                                 "tool_calls": [
                                     {"id": cid, "type": "function", "function": {"name": cn, "arguments": ca}}
-                                    for cid, cn, ca, _ in exec_batch
+                                    for cid, cn, ca, _, _ in exec_batch
                                 ],
                             }
                             if step_think:
                                 asst_msg["reasoning_content"] = step_think
                         msgs.append(asst_msg)
-                        for cid, cn, _, obs_s in exec_batch:
+                        for cid, cn, _, obs_s, _ in exec_batch:
                             msgs.append({"role": "tool", "tool_call_id": cid, "name": cn, "content": obs_s})
                     else:
-                        summary_str = "Executed tools: " + ", ".join(f"`{cn}`({ca})" for _, cn, ca, _ in exec_batch)
-                        obs_block = "\n\n".join(f"[{cn}]\n{obs_s}" for _, cn, _, obs_s in exec_batch)
+                        summary_str = "Executed tools: " + ", ".join(f"`{cn}`({ca})" for _, cn, ca, _, _ in exec_batch)
+                        obs_block = "\n\n".join(f"[{cn}]\n{obs_s}" for _, cn, _, obs_s, _ in exec_batch)
                         msgs.append({"role": "assistant", "content": summary_str})
                         msgs.append({"role": "user", "content": f"[Tool Results]\n{obs_block}\n\nEvaluate these results and call another tool if needed or provide your final answer."})
                     if same_batch_streak >= 3 and not stall_nudged:
                         stall_nudged = True
                         msgs.append({"role": "user", "content": "[STALL CIRCUIT BREAKER]: You repeated the exact same tool call(s) 3 times. Call a DIFFERENT tool/path or deliver your final answer now."})
-                if did_exec_last_hop:
+                _halted_loop = (
+                    (getattr(self.app, "stop_process", None) is not None and self.app.stop_process.is_set() is True)
+                    or (getattr(self.app, "soft_halt_event", None) is not None and self.app.soft_halt_event.is_set() is True)
+                ) if self.app else False
+                if did_exec_last_hop and not _halted_loop:
                     synth_params = {k: v for k, v in sub_params.items() if k not in ("tools", "tool_choice")}
                     msgs.append({"role": "user", "content": "Tool hop limit reached. Deliver your concise final grounded answer now from the tool results gathered above."})
-                    synth_kw: Dict[str, Any] = {"stream_callback": demux.feed} if supports_stream_cb else {}
-                    raw_out = self.app._run_blocking_inference(msgs, synth_params, **synth_kw)
+                    raw_out, _ = _run_until_complete(msgs, synth_params, out_tc=None, track_tool_calls=False)
             except Exception as e:
                 raw_out = f"Subagent Lvl {subagent_level} execution note: {e}"
                 self._record_subagent_anomaly(
@@ -1782,16 +2209,16 @@ class OrchestrationManager:
             rec_ctk["enable_thinking"] = False
             rec_params["chat_template_kwargs"] = rec_ctk
             rec_params["max_tokens"] = prof_max
+            _think_tail = "\n".join(clean_think.splitlines()[-200:])
             rec_msgs = list(msgs) + [
-                {"role": "assistant", "content": clean_think[-2000:]},
+                {"role": "assistant", "content": _think_tail},
                 {
                     "role": "user",
-                    "content": "Emit ONLY your concise final answer now with zero additional thinking or tool calls.",
+                    "content": "Emit ONLY your complete final answer now with zero additional thinking or tool calls.",
                 },
             ]
             try:
-                rec_kw: Dict[str, Any] = {"stream_callback": demux.feed} if supports_stream_cb else {}
-                rec_raw = self.app._run_blocking_inference(rec_msgs, rec_params, **rec_kw)
+                rec_raw, _ = _run_until_complete(rec_msgs, rec_params, out_tc=None, track_tool_calls=False)
                 rec_think, rec_ans = _split_subagent_thought_and_output(rec_raw)
                 if rec_ans:
                     clean_ans = rec_ans
@@ -1846,8 +2273,33 @@ class OrchestrationManager:
             preview = clean_think[:600] + ("..." if len(clean_think) > 600 else "")
             log_diag(f"[SUBAGENT LVL {subagent_level} REASONING SUMMARY ({len(clean_think)} chars)]:\n{preview}")
 
+        # Persist completed subagent multi-hop trajectory to live_traces/ for training use
+        if clean_ans and bool(cfg_d.get("dmn_save_tool_traces", False)) and self.app is not None:
+            try:
+                from System.tool_trace import (
+                    append_live_trace_jsonl as _append_sub_trace,
+                    build_live_trace_record as _build_sub_rec,
+                )
+                _sub_mpath = getattr(self.app, "model_path", "")
+                _sub_mname = os.path.basename(_sub_mpath) if isinstance(_sub_mpath, str) and _sub_mpath else ""
+                _save_r = bool(cfg_d.get("dmn_save_reasoning_traces", False))
+                _sub_rec = _build_sub_rec(
+                    user_input=user_content,
+                    final_response=final_out,
+                    hops=sub_live_hops if "sub_live_hops" in locals() else [],
+                    system_prompt=system_prompt,
+                    level=int(subagent_level),
+                    model_name=_sub_mname,
+                    final_thought=clean_think if _save_r else "",
+                    save_reasoning=_save_r,
+                    domain=f"subagent_lvl_{subagent_level}",
+                )
+                _append_sub_trace(_sub_rec, getattr(self.app, "script_dir", None))
+            except Exception:
+                pass
+
         if not demux.emitted_any and final_out:
-            emit_dropdown(sub_id, "stream", subagent_level, chunk=final_out[:800])
+            emit_dropdown(sub_id, "stream", subagent_level, chunk=final_out)
 
         return clean_think, final_out
 
@@ -1863,6 +2315,8 @@ class OrchestrationManager:
         restore_orchestrator: bool = True,
         escalation_grant: Optional[Dict[str, Any]] = None,
         escalation_depth: int = 0,
+        instance_id: str = "",
+        context_action: str = "resume",
     ) -> Dict[str, Any]:
         """
         Tool-driven single-subagent execution called by `delegate_subtask` AFTER the
@@ -1881,7 +2335,7 @@ class OrchestrationManager:
         try:
             tracker = getattr(self.app, "budget_tracker", None) if self.app else None
             if tracker is not None:
-                from System.budget_limits import load_limits as _load_bl
+                from System.budget_limits import load_limits as _load_bl, check_subagent_limit_warnings as _check_sess_warn
                 _cap = int(_load_bl(getattr(self.app, "config", None) or {}).get("max_session_tokens", 5000000))
                 if _cap > 0 and tracker.session_tokens >= _cap:
                     return {
@@ -1890,6 +2344,15 @@ class OrchestrationManager:
                         "output": f"[BUDGET HALT]: Session token cap reached ({tracker.session_tokens:,} >= {_cap:,}).",
                         "duration_ms": 0.0,
                     }
+                if _cap > 0:
+                    _sess_warned = getattr(tracker, "_subagent_warned_pcts", None)
+                    if not isinstance(_sess_warned, set):
+                        _sess_warned = set()
+                        setattr(tracker, "_subagent_warned_pcts", _sess_warned)
+                    for _, _swm in _check_sess_warn(tracker.session_tokens, _cap, _sess_warned, level=subagent_level):
+                        _pq_s = getattr(self.app, "process_queue", None)
+                        if _pq_s is not None:
+                            _pq_s.put({"status": "subagent_log_update", "content": _swm})
         except Exception:
             pass
 
@@ -1919,6 +2382,33 @@ class OrchestrationManager:
         pq, _log_diag, _log_subagent, _log_agentic, _emit_dropdown = self._get_queue_loggers()
         role_name = prof.get("name", f"Level {subagent_level}")
         sub_id = f"sub_lvl{subagent_level}_t{step_index}_{int(t0 * 1000) % 100000}"
+
+        # Optional multi-instance persistent disk context (e.g., Lvl 1_1, Lvl 1_2)
+        inst_id = ""
+        inst_prior_ctx = ""
+        _act = str(context_action or "resume").strip().lower()
+        if str(instance_id or "").strip() or _act == "new":
+            inst_id = self.instance_store.resolve_instance_id(subagent_level, instance_id)
+            if _act == "reset":
+                ok_rst, err_rst = self.instance_store.reset_instance(inst_id, subagent_level, orchestrator_level)
+                if not ok_rst:
+                    return {
+                        "ok": False,
+                        "level": subagent_level,
+                        "instance_id": inst_id,
+                        "output": err_rst,
+                        "duration_ms": 0.0,
+                    }
+            ok_ctx, ctx_data, err_ctx = self.instance_store.load_context(inst_id, subagent_level, orchestrator_level)
+            if not ok_ctx:
+                return {
+                    "ok": False,
+                    "level": subagent_level,
+                    "instance_id": inst_id,
+                    "output": err_ctx,
+                    "duration_ms": 0.0,
+                }
+            inst_prior_ctx = InstanceContextStore.format_prior_context(ctx_data)
 
         model_mode = "lvl6_7_model"
         if self.app and hasattr(self.app, "config"):
@@ -1951,8 +2441,9 @@ class OrchestrationManager:
                     elif hasattr(self.app, "model_swap"):
                         self.app.model_swap(target_level=subagent_level, target_tier=tier)
 
-            _emit_dropdown(sub_id, "spawn", subagent_level, label=f"{role_name} (Tool Call)")
-            _log_subagent(f"[SUBAGENT LVL {subagent_level} ({role_name})] Task: {task_description[:160]}")
+            _inst_tag = f" [{inst_id}]" if inst_id else ""
+            _emit_dropdown(sub_id, "spawn", subagent_level, label=f"{role_name}{_inst_tag} (Tool Call)")
+            _log_subagent(f"[SUBAGENT LVL {subagent_level}{_inst_tag} ({role_name})] Task: {task_description[:160]}")
 
             sys_prompt = prof.get("system_prompt") or f"You are Subagent Level {subagent_level} ({role_name})."
             try:
@@ -1968,8 +2459,9 @@ class OrchestrationManager:
                     sys_prompt = f"{sys_prompt}\n\n{_s2s_sub_ctx}"
             except Exception:
                 pass
-            budget_chars = int(prof.get("context_budget_tokens", 2048)) * 4
-            bounded_ctx = (context_slice or "")[:budget_chars]
+            _ctx_lines = (context_slice or "").splitlines(keepends=True)
+            _ctx_line_cap = max(2000, int(prof.get("context_budget_tokens", 65536) or 65536) // 16)
+            bounded_ctx = "".join(_ctx_lines[:_ctx_line_cap]) if len(_ctx_lines) > _ctx_line_cap else (context_slice or "")
 
             if subagent_level == 2:
                 # Lvl 2: Route local-path/repo crawls locally; only use web_search for non-local queries
@@ -1980,6 +2472,8 @@ class OrchestrationManager:
                     _emit_dropdown(sub_id, "stream", 2, chunk=f"Local-path inspection: '{q[:80]}'")
                     local_evidence = self._gather_local_search_context(task_description, q)
                     parts = [f"Task: {task_description}"]
+                    if inst_prior_ctx:
+                        parts.append(inst_prior_ctx)
                     if bounded_ctx:
                         parts.append(f"Focused Context Slice:\n{bounded_ctx}")
                     if local_evidence:
@@ -2008,9 +2502,13 @@ class OrchestrationManager:
                         )
 
                     parts = [f"Task: {task_description}", f"Search Query Used: {q}"]
+                    if inst_prior_ctx:
+                        parts.append(inst_prior_ctx)
                     if bounded_ctx:
                         parts.append(f"Focused Context Slice:\n{bounded_ctx}")
-                    parts.append(f"Raw Search Output:\n{str(raw_search)[:3500]}")
+                    _sr_lines = str(raw_search).splitlines(keepends=True)
+                    _sr_bounded = "".join(_sr_lines[:1000]) if len(_sr_lines) > 1000 else str(raw_search)
+                    parts.append(f"Raw Search Output:\n{_sr_bounded}")
                     parts.append(
                         "Distill only verified, relevant facts with source labels. "
                         "If the search hits are off-topic or blocked offline, distill from Focused Context Slice or state plainly what is unavailable."
@@ -2024,6 +2522,8 @@ class OrchestrationManager:
                 output_text = f"Query: '{q}'\n{output_text}"
             else:
                 user_payload = f"Assigned Task:\n{task_description}"
+                if inst_prior_ctx:
+                    user_payload += f"\n\n{inst_prior_ctx}"
                 if bounded_ctx:
                     user_payload += f"\n\nFocused Context Slice:\n{bounded_ctx}"
                 _, output_text = self._invoke_subagent_llm(
@@ -2038,15 +2538,29 @@ class OrchestrationManager:
             except Exception:
                 pass
             dur_ms = round((time.time() - t0) * 1000.0, 1)
+            _saved_ctx_path = ""
+            if inst_id:
+                try:
+                    _saved_ctx_path = self.instance_store.save_turn(
+                        inst_id, subagent_level, orchestrator_level,
+                        task_description, bounded_ctx, output_text, duration_ms=dur_ms,
+                    )
+                except Exception:
+                    _saved_ctx_path = ""
             _log_agentic(f"Tool Subagent Lvl {subagent_level} ({role_name}) completed in {dur_ms}ms ({len(output_text)} chars).")
             _emit_dropdown(sub_id, "done", subagent_level, duration_ms=dur_ms)
-            return {
+            res_dict = {
                 "ok": True,
                 "level": subagent_level,
                 "name": role_name,
                 "output": output_text,
                 "duration_ms": dur_ms,
             }
+            if inst_id:
+                res_dict["instance_id"] = inst_id
+                if _saved_ctx_path:
+                    res_dict["context_path"] = _saved_ctx_path
+            return res_dict
         finally:
             if should_swap and restore_orchestrator:
                 orch_path = (getattr(self.app, "model_paths", None) or {}).get(initial_orch_tier)
@@ -2275,7 +2789,7 @@ class OrchestrationManager:
         try:
             execution_queue: List[Dict[str, Any]] = step_plan
 
-            max_subagent_steps = int(cfg_d.get("max_subagent_steps", 16))
+            max_subagent_steps = int(cfg_d.get("max_subagent_steps", 64))
 
             while execution_queue and step_idx <= max_subagent_steps:
                 _stop_ev = getattr(self.app, "stop_process", None) if self.app else None

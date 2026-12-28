@@ -703,7 +703,7 @@ class VisionHandler:
         return sampled
 
     _CLOSER_RES = tuple(re.compile(p, re.IGNORECASE) for p in (
-        r'<\/think>', r'<\/thought>', r'<\/\|think\|>', r'<\|im_end\|>', r'<\|im_end>',
+        r'<\/think>', r'<\/thought>', r'<\/reasoning>', r'<\/\|think\|>', r'<\/\|thought\|>', r'<\/\|thinking\|>', r'<\|im_end\|>', r'<\|im_end>',
         r'<\|channel>text', r'<\|channel>assistant', r'<\|channel\|>final', r'<\|channel\|>text', r'<\|channel\|>assistant',
         r'<channel\|>', r'<\/channel\|>', r'\[\/DRAFT\]',
         r'\[\/thinking\]', r'\[\/thought\]', r'\[\/reasoning\]',
@@ -712,18 +712,18 @@ class VisionHandler:
         r'\n(?:Final Output|Final Polish|Grandmaster Verdict|Final Answer|Execution complete)[\s:]+'
     ))
     _REMAINING_THOUGHT_RE = re.compile(
-        r'<think>|<thought>|\[DRAFT\]|\[thinking\]|\[thought\]|\[reasoning\]|<\|channel>thought|<channel\s*\|?>|<\|channel\|?>analysis|<\|channel\|?>thought|<\|channel\|?>reasoning|<\|think\|>|<\|im_start\|?>thought|to=self|here\'s a thinking process|here is a thinking process|[\u27e6⟦]',
+        r'<think>|<thought>|<reasoning>|\[DRAFT\]|\[thinking\]|\[thought\]|\[reasoning\]|<\|channel>thought|<channel\s*\|?>|<\|channel\|?>analysis|<\|channel\|?>thought|<\|channel\|?>reasoning|<\|think\|>|<\|thought\|>|<\|thinking\|>|<\|im_start\|?>thought|to=self|here\'s a thinking process|here is a thinking process|[\u27e6⟦]',
         re.IGNORECASE,
     )
     _HAS_THOUGHT_OPENERS_RE = re.compile(
-        r'<think>|<thought>|\[DRAFT\]|\[thinking\]|\[thought\]|\[reasoning\]|<\|channel>thought|<channel\s*\|?>|<\|channel\|?>analysis|<\|channel\|?>thought|<\|channel\|?>reasoning|<\|think\|>|<\|im_start\|?>thought|to=self|^thought\s+|here\'s a thinking process|here is a thinking process|[\u27e6⟦]',
+        r'<think>|<thought>|<reasoning>|\[DRAFT\]|\[thinking\]|\[thought\]|\[reasoning\]|<\|channel>thought|<channel\s*\|?>|<\|channel\|?>analysis|<\|channel\|?>thought|<\|channel\|?>reasoning|<\|think\|>|<\|thought\|>|<\|thinking\|>|<\|im_start\|?>thought|to=self|^thought\s+|here\'s a thinking process|here is a thinking process|[\u27e6⟦]',
         re.IGNORECASE,
     )
     _TAG_CLEAN_RE = re.compile(
-        r'(?i)<think>|<thought>|\[DRAFT\]|\[thinking\]|\[thought\]|\[reasoning\]|\[THOUGHT\]|\[\/THOUGHT\]|'
+        r'(?i)<think>|<thought>|<reasoning>|\[DRAFT\]|\[thinking\]|\[thought\]|\[reasoning\]|\[THOUGHT\]|\[\/THOUGHT\]|'
         r'<\|channel>thought|<channel\|thought>|<\|channel\|?>analysis|<\|channel\|?>thought|<\|channel\|?>reasoning|'
         r'<\|channel\|?>final|<\|channel\|?>text|<\|channel\|?>assistant|<channel\s*\|?>|'
-        r'<\/think>|<\/thought>|<\/\|think\|>|<\/\|thought\|>|<\|think\|>|<\|thought\|>|<\/\|thought>|'
+        r'<\/think>|<\/thought>|<\/reasoning>|<\/\|think\|>|<\/\|thought\|>|<\/\|thinking\|>|<\|think\|>|<\|thought\|>|<\|thinking\|>|'
         r'<\|im_start\|?>thought|<\|im_end\|?>|\[\/DRAFT\]|\[\/thinking\]|\[\/thought\]|\[\/reasoning\]|'
         r'<\|channel>text|<\|channel>assistant|<channel\|>|<\/channel\|>|'
         r'<\/?(?:(?:[a-zA-Z_][\w.-]*:)?(?:tool_call|tool_response|tools|function_calls?|function|invoke|param(?:eter)?|arg_key|arg_value))[^>]*>|'
@@ -744,6 +744,16 @@ class VisionHandler:
 
     @staticmethod
     def split_thoughts_and_answer(raw_output: str):
+        try:
+            from System.thought_isolation import protect_quoted_markers
+        except ImportError:
+            from thought_isolation import protect_quoted_markers
+        masked, restore = protect_quoted_markers(raw_output or "")
+        thought, answer = VisionHandler._split_thoughts_masked(masked)
+        return restore(thought), restore(answer)
+
+    @staticmethod
+    def _split_thoughts_masked(raw_output: str):
         """
         Splits internal reasoning/thinking tags from the actual response text.
         Guarantees thoughts do not leak into final answer buffers.
@@ -759,7 +769,8 @@ class VisionHandler:
         t_lower = raw_output.lower().strip()
         t_raw_lower = raw_output.lower().lstrip()
         openers_exact = (
-            "<think>", "<thought>", "<|think|>", "<|channel>thought", "<channel|thought>",
+            "<think>", "<thought>", "<reasoning>", "<|think|>", "<|thought|>", "<|thinking|>",
+            "<|channel>thought", "<channel|thought>",
             "<|channel|>analysis", "<|channel|>thought", "<|channel|>reasoning",
             "<|im_start|>thought", "<|im_start>thought", "[draft]", "[thinking]", "[thought]", "[reasoning]",
             "to=self<|message|>", "<|start|>assistant to=self", "to=self",
