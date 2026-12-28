@@ -74,10 +74,10 @@ def test_load_limits_floor():
 
 def test_load_limits_defaults_match_chris_boxes():
     L = load_limits({})
-    assert L["max_tokens_per_step"] == 4096
-    assert L["max_tokens_per_cycle"] == 32000
+    assert L["max_tokens_per_step"] == 16384
+    assert L["max_tokens_per_cycle"] == 131072
     assert L["max_session_tokens"] == 5000000
-    assert L["tool_output_token_cap"] == 4096
+    assert L["tool_output_token_cap"] == 32768
     assert L["compact_trigger_pct"] == 97
 
 
@@ -120,9 +120,9 @@ def test_filter_definitions_drops_hidden():
 # --- tool cap enforcement----
 
 def test_enforce_tool_cap_truncates_with_marker():
-    big = "x" * 50000
+    big = "\n".join(f"line {i}" for i in range(2000))
     out = enforce_tool_cap(big, {"tool_output_token_cap": 10})
-    assert len(out) < 50000
+    assert len(out.splitlines()) < 2000
     assert "TRUNCATED by Tool Cap" in out
 
 
@@ -131,13 +131,16 @@ def test_enforce_tool_cap_passes_short_text():
 
 
 def test_enforce_tool_cap_hard_floor():
-    # Text at/below the 4096-char floor is never truncated, even with a tiny cap.
-    out = enforce_tool_cap("x" * 4000, {"tool_output_token_cap": 256})
-    assert out == "x" * 4000
-    # Beyond the floor, a tiny cap truncates to exactly floor chars + marker.
-    out2 = enforce_tool_cap("x" * 5000, {"tool_output_token_cap": 256})
-    assert out2.startswith("x" * 4096)
-    assert "TRUNCATED by Tool Cap" in out2
+    # Text at/below the 500-line floor is never truncated, even with a tiny cap or long single lines.
+    single_long = "x" * 50000
+    assert enforce_tool_cap(single_long, {"tool_output_token_cap": 256}) == single_long
+    ok_lines = "\n".join("x" * 20 for _ in range(400))
+    assert enforce_tool_cap(ok_lines, {"tool_output_token_cap": 256}) == ok_lines
+    # Beyond the 500-line floor, truncates strictly by lines + marker.
+    many_lines = "\n".join(f"row_{i}" for i in range(800))
+    out2 = enforce_tool_cap(many_lines, {"tool_output_token_cap": 256})
+    assert out2.startswith("row_0\n")
+    assert "TRUNCATED by Tool Cap: showing 500 of 800 lines" in out2
 
 
 # --- BudgetTracker-----------
@@ -311,17 +314,17 @@ def test_context_snapshot_zero_when_messages_cleared_and_live_reset():
 # --- tool_output_guard (60/40 head+tail + temp spill) ----
 
 def test_guard_tool_output_passes_under_limit():
-    assert guard_tool_output("hello world", "run_terminal_command", max_chars=12000) == "hello world"
+    assert guard_tool_output("hello world", "run_terminal_command", max_lines=1500) == "hello world"
 
 
 def test_guard_tool_output_head_tail_and_spill(tmp_path, monkeypatch):
     import json
     import tempfile
     monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
-    head_part = "HEAD_MARKER\n" + ("A" * 10000)
-    tail_part = ("B" * 10000) + "\nTAIL_MARKER"
+    head_part = "HEAD_MARKER\n" + "\n".join(f"A_{i}" for i in range(400))
+    tail_part = "\n".join(f"B_{i}" for i in range(400)) + "\nTAIL_MARKER"
     raw = head_part + "\n" + tail_part
-    out = guard_tool_output(raw, "run_terminal_command", max_chars=4000, head_ratio=0.6, spill_to_file=True)
+    out = guard_tool_output(raw, "run_terminal_command", max_lines=100, head_ratio=0.6, spill_to_file=True)
     assert out.startswith("HEAD_MARKER")
     assert out.endswith("TAIL_MARKER")
     assert "TOOL OUTPUT TRUNCATED BY GUARD" in out
@@ -330,9 +333,9 @@ def test_guard_tool_output_head_tail_and_spill(tmp_path, monkeypatch):
     assert len(spilled) == 1
     assert spilled[0].read_text(encoding="utf-8") == raw
 
-    # JSON output remains valid JSON
-    jraw = json.dumps({"items": ["x" * 6000, "y" * 6000]})
-    jout = guard_tool_output(jraw, "web_search", max_chars=2000, spill_to_file=False)
+    # Multi-line JSON output remains valid JSON when truncated by lines
+    jraw = json.dumps({"items": [f"item_{i}" for i in range(300)]}, indent=2)
+    jout = guard_tool_output(jraw, "web_search", max_lines=50, spill_to_file=False)
     parsed = json.loads(jout)
     assert parsed["status"] == "truncated_by_tool_output_guard"
 
@@ -340,63 +343,58 @@ def test_guard_tool_output_head_tail_and_spill(tmp_path, monkeypatch):
 def test_apply_tool_output_guard_overrides_and_high_token_cap(tmp_path, monkeypatch):
     import tempfile
     monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
-    cfg = {"tool_output_token_cap": 262144}
+    cfg = {"tool_output_token_cap": 32768}
 
-    # read_file gets 24,000 default cap
-    rf_ok = "R" * 20000
+    # Single long line is NEVER truncated by characters
+    rf_ok = "R" * 50000
     assert apply_tool_output_guard(rf_ok, "read_file", cfg) == rf_ok
-    rf_big = "R" * 26000
+    rf_big = "\n".join(f"R_{i}" for i in range(5000))
     assert "TOOL OUTPUT TRUNCATED BY GUARD" in apply_tool_output_guard(rf_big, "read_file", cfg)
 
-    # list_directory gets 10,000 default cap
-    ld_big = "L" * 11000
-    assert "TOOL OUTPUT TRUNCATED BY GUARD" in apply_tool_output_guard(ld_big, "list_directory", cfg)
-
-    # run_terminal_command gets 12,000 default cap even when tool_output_token_cap is 262144
-    tc_big = "T" * 15000
-    assert "TOOL OUTPUT TRUNCATED BY GUARD" in apply_tool_output_guard(tc_big, "run_terminal_command", cfg)
-
-    # Explicit user override respected
-    cfg_ovr = {"tool_output_guard": {"per_tool_overrides": {"list_directory": 15000}}}
+    # Explicit per_tool_max_lines override respected
+    ld_big = "\n".join(f"L_{i}" for i in range(1500))
+    cfg_ovr = {"tool_output_guard": {"per_tool_max_lines": {"list_directory": 2000}}}
     assert apply_tool_output_guard(ld_big, "list_directory", cfg_ovr) == ld_big
+    cfg_tight = {"tool_output_guard": {"per_tool_max_lines": {"list_directory": 300}}}
+    assert "TOOL OUTPUT TRUNCATED BY GUARD" in apply_tool_output_guard(ld_big, "list_directory", cfg_tight)
 
     # Disabled bypasses guard
-    assert apply_tool_output_guard(tc_big, "run_terminal_command", {"tool_output_guard": {"enabled": False}}) == tc_big
+    assert apply_tool_output_guard(rf_big, "run_terminal_command", {"tool_output_guard": {"enabled": False}}) == rf_big
 
 
 def test_save_budget_vars_persists_tool_output_guard():
     app = types.SimpleNamespace(config={}, budget_tracker=None)
     vd = {
         "tool_guard_enabled_var": _Var(False),
-        "tool_guard_max_chars_var": _Var("100"),  # below floor 2000
+        "tool_guard_max_lines_var": _Var("50"),  # below floor 200
         "tool_guard_spill_var": _Var(False),
     }
     save_budget_vars(app, vd, writeback=False)
-    assert vd["tool_guard_max_chars_var"].get() == "100"
-    assert app.config["tool_output_guard"]["max_chars_per_call"] == 2000
+    assert vd["tool_guard_max_lines_var"].get() == "50"
+    assert app.config["tool_output_guard"]["max_lines_per_call"] == 200
     assert app.config["tool_output_guard"]["enabled"] is False
     assert app.config["tool_output_guard"]["spill_to_temp_file"] is False
 
     save_budget_vars(app, vd, writeback=True)
-    assert vd["tool_guard_max_chars_var"].get() == "2000"
+    assert vd["tool_guard_max_lines_var"].get() == "200"
 
 
 def test_tool_guard_emits_clamped_log_and_supports_per_tool_max_chars(capsys):
     from System.budget_limits import apply_tool_output_guard
-    big = "X" * 9000
-    cfg = {"tool_output_guard": {"enabled": True, "max_chars_per_call": 12000, "per_tool_max_chars": {"custom_tool": 4000}}}
+    big = "\n".join(f"X_{i}" for i in range(1000))
+    cfg = {"tool_output_guard": {"enabled": True, "max_lines_per_call": 500, "per_tool_max_lines": {"custom_tool": 300}}}
     out = apply_tool_output_guard(big, "custom_tool", cfg)
-    assert len(out) < len(big)
+    assert len(out.splitlines()) < len(big.splitlines())
     captured = capsys.readouterr().out
-    assert "[TOOL GUARD] Clamped custom_tool: 9000 ->" in captured
+    assert "[TOOL GUARD] Clamped custom_tool: 1000 -> 300 lines" in captured
 
 
 def test_get_subagent_max_tokens_enforces_tier_floors():
     from System.budget_limits import get_subagent_max_tokens
-    assert get_subagent_max_tokens(1, {"max_tokens": 512}, {}) >= 6144
-    assert get_subagent_max_tokens(4, {"max_tokens": 1024}, {}) >= 6144
-    assert get_subagent_max_tokens(5, {"max_tokens": 2048}, {}) >= 8192
-    assert get_subagent_max_tokens(5, {"max_tokens": 32768}, {}) == 32768
+    assert get_subagent_max_tokens(1, {"max_tokens": 512}, {}) >= 16384
+    assert get_subagent_max_tokens(4, {"max_tokens": 1024}, {}) >= 16384
+    assert get_subagent_max_tokens(5, {"max_tokens": 2048}, {}) >= 32768
+    assert get_subagent_max_tokens(5, {"max_tokens": 65536}, {}) == 65536
 
 
 def test_spill_aged_tool_outputs_preserves_recent_and_spills_old(tmp_path):
@@ -422,3 +420,52 @@ def test_part_e_escalation_helpers_present():
     assert ok is True and cnt == 0 and cap == 2
     assert bt.record_escalation() == 1
     assert isinstance(estimate_escalation_cost(None, 6), str)
+
+
+
+def test_master_tool_exposure_toggle_blocks_and_restores():
+    defs = [
+        {"function": {"name": "web_search"}},
+        {"function": {"name": "read_file"}},
+    ]
+    assert tool_is_disabled("read_file", {"tool_exposure_enabled": False}) is True
+    assert filter_definitions(defs, {"tool_exposure_enabled": False}) == []
+    assert tool_is_disabled("read_file", {"tool_exposure_enabled": True, "disabled_tools": ["web_search"]}) is False
+    assert [d["function"]["name"] for d in filter_definitions(defs, {"tool_exposure_enabled": True, "disabled_tools": ["web_search"]})] == ["read_file"]
+
+
+def test_subagent_token_caps_load_save_and_warnings():
+    from System.budget_limits import (
+        check_subagent_limit_warnings,
+        get_subagent_max_tokens,
+        load_subagent_token_caps,
+    )
+
+    app = types.SimpleNamespace(config={}, budget_tracker=None)
+    vd = {
+        "tool_exposure_enabled_var": _Var(False),
+        "subagent_cap_vars": {
+            "1": _Var("12000"),
+            "2": _Var("20000"),
+            "5": _Var("40000"),
+        },
+    }
+    applied = save_budget_vars(app, vd, writeback=True)
+    assert app.config["tool_exposure_enabled"] is False
+    assert applied["tool_exposure_enabled"] is False
+    caps = load_subagent_token_caps(app.config)
+    assert caps["per_level"]["1"] == 12000
+    assert caps["per_level"]["2"] == 20000
+    assert caps["per_level"]["5"] == 40000
+    # Explicit Settings caps override subagents.json 420000
+    assert get_subagent_max_tokens(1, {"max_tokens": 420000}, app.config) == 12000
+    assert get_subagent_max_tokens(5, {"max_tokens": 420000}, app.config) == 40000
+
+    warned = set()
+    assert check_subagent_limit_warnings(800, 1000, warned, level=3) == []
+    w85 = check_subagent_limit_warnings(850, 1000, warned, level=3)
+    assert len(w85) == 1 and w85[0][0] == 85 and "never truncated" in w85[0][1]
+    # Does not re-fire 85%
+    assert check_subagent_limit_warnings(900, 1000, warned, level=3) == []
+    w95 = check_subagent_limit_warnings(950, 1000, warned, level=3)
+    assert len(w95) == 1 and w95[0][0] == 95 and "never truncated" in w95[0][1]

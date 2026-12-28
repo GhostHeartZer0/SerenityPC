@@ -4,7 +4,27 @@
 
 ---
 
-## Current Version: [v1.10.5]
+## [2026-12-27] — Tri-Repo Parity: Multi-Instance Subagents, Immediate Delegation UI, Quick Settings Halt, `research_lifecycle`, DMN Scan & KV Cache Hit %
+- **Multi-Instance Subagent Contexts (`System/orchestration_manager.py`, `System/tool_registry.py`)**: Added `InstanceContextStore` for task-specific disk context (`Lvl 1_1`, `Lvl 1_2`, `new`, `reset`) with per-orchestrator ownership isolation (`Lvl 7` override) and `delegate_subtask` `instance_id`/`context_action` args.
+- **Immediate Delegation Preview (`main.py`)**: `_handle_tool_call_ui_start` renders `delegate_subtask` level, `instance_id`, `task_description`, `search_query`, and `context_slice` into the dropdown body immediately on dispatch.
+- **Quick Settings Halt Behavior (`main.py`, `System/settings_tabs.py`, `System/settings_ui.py`)**: Added `halt_behavior` (`off`/`wrapup`/`autocont`/`respond`) to Quick Settings popup + Additional Settings checkboxes.
+- **`research_lifecycle` Handler & DMN Workspace Scan Fix (`main.py`)**: Registered `"research_lifecycle"` in `ui_handlers` + `_handle_research_lifecycle`, and added `_scan_dmn_workspace_nodes` using relative path parts so `C:\Users\...` workspaces no longer simmer on `0` nodes.
+- **KV Cache Hit Rate % Tracking (`System/budget_limits.py`, `System/settings_tabs.py`, `main.py`)**: Added `BudgetTracker.record_kv_cache_hit()` / `kv_cache_session_hit_pct()`, `kv_cache_hit_pct` HUD metric, and `_compute_kv_prefix_match()` prefix tracking in `_open_guarded_chat_stream`.
+- **Verified**: `py_compile` clean; `pytest` 5 suites (**59 passed, 0 failed**).
+
+## [2026-12-25] — Settings Reorganization (`Security, Access & Limits`), Subagent Limits + 85%/95% Warnings, Master Tool Exposure & 2026-12-25 Parity Port
+- **2026-12-25 Parity Port from Environment M (`System/thought_isolation.py`, `System/fluff_trimmer.py`, `System/synthesis_handler.py`, `System/vision_handler.py`, `System/autonomy_core.py`, `System/budget_limits.py`, `System/orchestration_manager.py`, `System/tool_registry.py`, `System/tool_trace.py`, `main.py`)**:
+  - Synced thought-leak isolation + quoted-marker protection (`protect_quoted_markers` / `strip_reasoning`), unconditional `_NEVER_STOP_STRINGS` inline-think stop-string hygiene + `_is_pos_in_code` backtick holding, line-based generous tool limits (`truncate_by_lines`, `read_file` 2000/4000, `list_directory` 1000, `tool_output_token_cap=32768`), and subagent auto-continuation (`out_meta` `finish_reason`/`tokens_generated`).
+- **Subagent Token Limits (Never Truncated + 85%/95% Warnings), Master Tool Exposure & Settings Reorganization (`System/budget_limits.py`, `System/orchestration_manager.py`, `System/tool_registry.py`, `System/autonomy_ui_wiring.py`, `System/settings_tabs.py`, `System/settings_ui.py`, `main.py`)**:
+  - Added L1–L6 Subagent Token Limits in Settings with live 85%/95% warnings and zero-truncation (`_run_until_complete` up to 64 continuations, `delegate_subtask` bypasses `tool_output_guard`/`enforce_tool_cap`/`_cap_obs`).
+  - Renamed Tab 5 to **Security, Access & Limits** (`"Security,\nAccess & Limits"`) with **Tool Call Access Tier (0-5)**, **Budget & Limits**, **Subagent Token Limits**, and **Tool Call Exposure** + **Master Toggle** (`tool_exposure_enabled`); moved **Normal Generation Formatting** and **Deep Cook Formatting / Stream Pacing** to Tab 2 (**Inference & Execution**).
+- **Verified**: `py_compile` clean; 10 targeted pytest suites (**136 passed, 0 failed**).
+
+## Current Version: [v1.10.6]
+
+- **Persona-Aware S2S Sender Identity — packet #58 (ported from SerenityPC v1.10.6)**: `persona_sender_name()` in the Local Legacy courier resolves S2S sender `name` via `_LOCAL_LVL_CANON` so Lvl↔Lvl messages show the persona (e.g. "Serenity Lvl 3 (Collaborator)") instead of the EnvM user handle; U2U keeps the user handle by design; relay hops carry the original persona. py_compile clean + functional verification. Active on app restart; historical packet re-stamp pending EnvM unlock.
+
+### Version: [v1.10.5]
 
 - **Operation Security Unrestriction — LES009 (`main.py`, `System/autonomy_core.py`, `System/autonomy_ui_wiring.py`, `System/budget_limits.py`, `System/tool_registry.py`, `System/settings_tabs.py`, `System/tests/test_les009_security_unrestriction.py`)**:
   - Byte-identical `System/tool_registry.py` parity with `SerenityPC` (SHA-256 `a2fac8d4f1314c9c...`).

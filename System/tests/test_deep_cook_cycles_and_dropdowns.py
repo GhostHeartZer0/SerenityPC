@@ -5,7 +5,7 @@ import re
 import threading
 
 from serenity_resources import THEME
-from System.settings_tabs import build_agents_tab
+from System.settings_tabs import build_agents_tab, build_inference_tab
 from System.settings_ui import open_settings_window
 
 
@@ -131,7 +131,7 @@ class TestDeepCookCyclesAndDropdowns(unittest.TestCase):
                 "Inference &\nExecution",
                 "Agents &\nDeep Cook",
                 "Additional\nSettings",
-                "Security,\nUsers & P2P",
+                "Security,\nAccess & Limits",
                 "Personalize\n& Theme"
             ]
             for exp in expected_submenus:
@@ -154,11 +154,27 @@ class TestDeepCookCyclesAndDropdowns(unittest.TestCase):
             "deep_cook_cycles_var": tk.StringVar(value="4"),
             "deep_cook_coop_var": tk.StringVar(value="otl_per_step"),
             "deep_cook_format_var": tk.StringVar(value="per_step"),
-            "normal_format_var": tk.StringVar(value="chunked")
+            "normal_format_var": tk.StringVar(value="chunked"),
+            "hao_var": tk.StringVar(value="Auto"),
+            "repeat_mode_var": tk.StringVar(value="lazy"),
+            "reasoning_var": tk.StringVar(value="medium"),
+            "ratio_var": tk.IntVar(value=4),
+            "overfill_behavior_var": tk.StringVar(value="wrapup"),
+            "halt_behavior_var": tk.StringVar(value="off"),
+            "stream_var": tk.StringVar(value="Buffered"),
+            "v_behavior": tk.StringVar(value="oneshot"),
+            "swa_var": tk.StringVar(value="Auto"),
+            "k_cache_var": tk.StringVar(value="q8_0"),
+            "v_cache_var": tk.StringVar(value="q8_0"),
+            "history_mode_var": tk.StringVar(value="TurboVec"),
+            "history_usage_var": tk.StringVar(value="all"),
+            "history_lookup_var": tk.StringVar(value="targeted"),
         }
 
         tab = build_agents_tab(parent, self.app, win, vars_dict)
         self.assertIsInstance(tab, tk.Frame)
+        inf_tab = build_inference_tab(parent, self.app, win, vars_dict)
+        self.assertIsInstance(inf_tab, tk.Frame)
 
         vars_dict["deep_cook_cycles_var"].set("16")
         self.assertEqual(str(vars_dict["deep_cook_cycles_var"].get()), "16")

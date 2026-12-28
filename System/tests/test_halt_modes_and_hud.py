@@ -17,7 +17,7 @@ if str(ROOT_DIR) not in sys.path:
 from main import ChatbotApp
 from System.orchestration_manager import OrchestrationManager
 from System.semantic_vault import SemanticVault
-from System.settings_tabs import build_agents_tab
+from System.settings_tabs import build_agents_tab, build_users_tab
 from System.tool_registry import GemmaToolRegistry, run_shell_command
 
 
@@ -27,22 +27,20 @@ def test_hud_2line_and_serenitydev_nested_ui():
     try:
         app = SimpleNamespace(
             config={"hud_budget_metrics": ["session_tok", "ctx_budget"], "serenitydev_exposed": True},
-            fonts={"bold": ("Arial", 9, "bold"), "ui_label": ("Arial", 9), "ui_small": ("Arial", 8)},
+            fonts={"bold": ("Arial", 9, "bold"), "ui_label": ("Arial", 9), "ui_small": ("Arial", 8), "ui_button": ("Arial", 9)},
         )
         win = tk.Toplevel(root)
         parent = tk.Frame(win)
         vars_dict = {
-            "delegation_enabled_var": tk.BooleanVar(value=True),
-            "delegation_model_mode_var": tk.StringVar(value="lvl6_7_model"),
-            "cecilia_mode_var": tk.StringVar(value="shadow_wizard"),
-            "delegation_routing_var": tk.StringVar(value="orchestrator"),
-            "delegation_custom_workflow_var": tk.StringVar(value="verify_adjust_implement"),
-            "deep_cook_cycles_var": tk.StringVar(value="3"),
-            "deep_cook_coop_var": tk.StringVar(value="otl_per_step"),
-            "deep_cook_format_var": tk.StringVar(value="per_step"),
-            "normal_format_var": tk.StringVar(value="inline"),
+            "username_var": tk.StringVar(value="Default"),
+            "user_profiles_list": ["Default"],
+            "show_def_var": tk.BooleanVar(value=True),
+            "show_pub_var": tk.BooleanVar(value=True),
+            "user_pref_name_var": tk.StringVar(value=""),
+            "user_addr_style_var": tk.StringVar(value="Direct / Plain"),
+            "auto_lock_var": tk.StringVar(value="0"),
         }
-        tab = build_agents_tab(parent, app, win, vars_dict)
+        tab = build_users_tab(parent, app, win, vars_dict)
         win.update_idletasks()
 
         # Verify HUD Readout label and checkboxes are on separate rows (different parents)

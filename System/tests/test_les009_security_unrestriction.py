@@ -88,7 +88,7 @@ def test_access_tier_six_levels_aliases_and_l5_bypass():
 def test_autonomy_ui_wiring_allows_tier_5_and_syncs_warning():
     from System.autonomy_ui_wiring import (
         init_autonomy_settings_vars,
-        inject_agents_tab_autonomy_controls,
+        inject_access_tier_controls,
         save_autonomy_settings_vars,
     )
 
@@ -112,7 +112,8 @@ def test_autonomy_ui_wiring_allows_tier_5_and_syncs_warning():
         assert vars_dict["max_access_tier_var"].get() == "5"
 
         parent = tk.Frame(root)
-        inject_agents_tab_autonomy_controls(parent, app, root, vars_dict)
+        tier_lf = inject_access_tier_controls(parent, app, vars_dict)
+        assert "Tool Call Access Tier" in str(tier_lf.cget("text"))
         vars_dict["max_access_tier_var"].set("5")
         save_autonomy_settings_vars(app, vars_dict)
         assert app.config["max_subagent_access_tier"] == 5
